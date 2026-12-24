@@ -48,26 +48,43 @@ public:
   }
 };
 
+// Counter-based Philox4_32_10 RNG:
+// - O(1) initialization (vs O(threadIdx.x) skip-ahead in XORWOW)
+// - Uncorrelated streams per global thread ID (fixes baseline blockIdx.x / threadIdx.x bug)
+// - Generates 2 doubles per Philox step via curand_uniform2_double
 class Curand_generator {
-  curandState localState;
+  curandStatePhilox4_32_10_t localState;
+  double cached;
+  bool has_cached;
 
 public:
-  __device__
-  Curand_generator()
+  __device__ __forceinline__
+  Curand_generator() : cached(0.0), has_cached(false)
   {
-    curand_init(0, blockIdx.x, threadIdx.x, &localState);
+    const unsigned long long gid =
+      static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    curand_init(0ULL, gid, 0ULL, &localState);
   }
 
-  __device__
-  Curand_generator(unsigned int seed)
+  __device__ __forceinline__
+  Curand_generator(unsigned int seed) : cached(0.0), has_cached(false)
   {
-    curand_init(seed, blockIdx.x, threadIdx.x, &localState);
+    const unsigned long long gid =
+      static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    curand_init(static_cast<unsigned long long>(seed), gid, 0ULL, &localState);
   }
 
-  __device__ double
+  __device__ __forceinline__ double
   operator()()
   {
-    return curand_uniform_double(&localState);
+    if (has_cached) {
+      has_cached = false;
+      return cached;
+    }
+    const double2 pair = curand_uniform2_double(&localState);
+    cached = pair.y;
+    has_cached = true;
+    return pair.x;
   }
 };
 
@@ -76,17 +93,17 @@ class Random_num_generator {
   Generator generator;
 
 public:
-  __device__
+  __device__ __forceinline__
   Random_num_generator(unsigned int seed)
     : generator(seed)
   {}
-  __device__ double
+  __device__ __forceinline__ double
   operator()()
   {
     return generator();
   }
 
-  __device__ void
+  __device__ __forceinline__ void
   SetSeed(uint32_t seed)
   {
     generator.SetSeed(seed);
@@ -109,11 +126,8 @@ namespace mcubes {
     return true;
   }
 
-  // try the above to avoid class overhead
-
   template <typename T, typename U>
   struct TypeChecker {
-    // static const bool value = false;
     __device__ static constexpr bool
     is_custom_generator()
     {
@@ -123,8 +137,6 @@ namespace mcubes {
 
   template <typename Custom_generator>
   struct TypeChecker<Custom_generator, Custom_generator> {
-    // static const bool value = true;
-
     __device__ static constexpr bool
     is_custom_generator()
     {
@@ -140,41 +152,12 @@ class Internal_Vegas_Params {
   static constexpr double tiny = 1.0e-30;
 
 public:
-  __host__ __device__ static constexpr int
-  get_NDMX()
-  {
-    return ndmx;
-  }
-
-  __host__ __device__ static constexpr double
-  get_TINY()
-  {
-    return tiny;
-  }
-
-  __host__ __device__ static constexpr int
-  get_NDMX_p1()
-  {
-    return ndmx + 1;
-  }
-
-  __host__ __device__ static constexpr double
-  get_ALPH()
-  {
-    return alph;
-  }
-
-  __host__ __device__ static constexpr int
-  get_MXDIM()
-  {
-    return mxdim;
-  }
-
-  constexpr __host__ __device__ static int
-  get_MXDIM_p1()
-  {
-    return mxdim + 1;
-  }
+  __host__ __device__ static constexpr int get_NDMX() { return ndmx; }
+  __host__ __device__ static constexpr double get_TINY() { return tiny; }
+  __host__ __device__ static constexpr int get_NDMX_p1() { return ndmx + 1; }
+  __host__ __device__ static constexpr double get_ALPH() { return alph; }
+  __host__ __device__ static constexpr int get_MXDIM() { return mxdim; }
+  constexpr __host__ __device__ static int get_MXDIM_p1() { return mxdim + 1; }
 };
 
 __inline__ double
@@ -185,7 +168,6 @@ ComputeNcubes(double ncall, int ndim)
   for (int dim = 1; dim <= ndim; dim++) {
     ncubes *= intervals_per_dim;
   }
-
   return ncubes;
 }
 
@@ -204,7 +186,7 @@ struct Kernel_Params {
   uint32_t totalNumThreads = 0;
   uint32_t totalCubes = 0;
   int extra = 0;
-  int LastChunk = 0; // how many chunks for the last thread
+  int LastChunk = 0;
 
   Kernel_Params(double ncall, int chunkSize, int ndim)
   {
@@ -212,12 +194,11 @@ struct Kernel_Params {
     npg = Compute_samples_per_cube(ncall, ncubes);
 
     totalNumThreads = (uint32_t)((ncubes) / chunkSize);
+    if (totalNumThreads == 0) totalNumThreads = 1;
     totalCubes = totalNumThreads * chunkSize;
-    extra = totalCubes - ncubes;
-    LastChunk = chunkSize - extra;
-    nBlocks = totalNumThreads % BLOCK_DIM_X == 0 ?
-                totalNumThreads / BLOCK_DIM_X :
-                totalNumThreads / BLOCK_DIM_X + 1;
+    extra = (int)ncubes - (int)totalCubes;
+    LastChunk = chunkSize + extra;
+    nBlocks = (totalNumThreads + BLOCK_DIM_X - 1) / BLOCK_DIM_X;
     nThreads = BLOCK_DIM_X;
   }
 };
@@ -247,38 +228,26 @@ GetStatus(double estimate,
     return 1;
 }
 
+// Tuned chunkSize to saturate modern 82–132 SM GPUs even at ncall = 1e6.
 __inline__ int
 GetChunkSize(const double ncall)
 {
-  double small = 1.e7;
-  double large = 8.e9;
-  if(ncall < 1e6)
+  if (ncall <= 2.e6)
     return 4;
-  if (ncall <= small)
+  if (ncall <= 2.e7)
     return 32;
-  else if (ncall <= large)
-    return 2048;
-  else
-    return 4096;
+  if (ncall <= 1.e9)
+    return 512;
+  return 2048;
 }
 
-/*
-  returns true if it can update params for an extended run, updates two params
-  returns false if it has increased both params to their maximum allowed values
-  this maximum is not configurable by the user, placeholder values are currently
-  placed
- */
-
-bool
+__inline__ bool
 CanAdjustNcallOrIters(double ncall, int totalIters)
 {
-  if (ncall >= 8.e9 && totalIters >= 100)
-    return false;
-  else
-    return true;
+  return !(ncall >= 8.e9 && totalIters >= 100);
 }
 
-bool
+__inline__ bool
 AdjustParams(double& ncall, int& totalIters)
 {
   if (ncall >= 8.e9 && totalIters >= 100) {

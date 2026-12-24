@@ -1,6 +1,9 @@
 /* python bindings */
 
 #include <string>
+#include <vector>
+#include <cmath>
+#include <algorithm>
 #include <omp.h>
 
 #include <pybind11/pybind11.h>
@@ -10,21 +13,28 @@ namespace py = pybind11;
 
 #include "interpolator.cuh"
 #include "integrate.cuh"
+#include "matter.cuh"
 
 //------------------------------------------------------------------------------
 
-// from m-CUBES
-// Macro for checking cuda errors following a cuda launch or api call
 #define cudaCheckError()                                                       \
-{                                                                            \
-  cudaError_t e = cudaGetLastError();                                        \
-  if (e != cudaSuccess) {                                                    \
-    printf("Cuda failure %s:%d: '%s'\n",                                     \
-           __FILE__,                                                         \
-           __LINE__,                                                         \
-           cudaGetErrorString(e));                                           \
-    exit(EXIT_FAILURE);                                                      \
-  }                                                                          \
+{                                                                              \
+  cudaError_t e = cudaGetLastError();                                          \
+  if (e != cudaSuccess) {                                                      \
+    printf("Cuda failure %s:%d: '%s'\n",                                       \
+           __FILE__,                                                           \
+           __LINE__,                                                           \
+           cudaGetErrorString(e));                                             \
+    exit(EXIT_FAILURE);                                                        \
+  }                                                                            \
+}
+
+static int choose_worker_count(int num_gpus, int n_tasks) {
+  int max_omp = omp_get_max_threads();
+  // Cap per-GPU worker streams so many-core hosts (64-256 threads) do not
+  // oversubscribe a single GPU with redundant contexts/streams.
+  int cap = std::max(1, num_gpus * 4);
+  return std::max(1, std::min({max_omp, cap, std::max(1, n_tasks)}));
 }
 
 //------------------------------------------------------------------------------
@@ -35,214 +45,238 @@ py::array_t<double>& log_plin, py::array_t<double>& log_klin, const int size,
 double lambda, std::string term, double epsrel, double epsabs, bool epsabs_scale,
 int print_results, int n_calls) {
 
-	// computes N-loop power spectrum
-  std::vector<double> results(len_logk_eval);
+  std::vector<double> results(len_logk_eval, 0.0);
+  if (len_logk_eval <= 0) {
+    return py::array_t<double>(0);
+  }
 
-  int num_gpus;
+  int num_gpus = 0;
   cudaGetDeviceCount(&num_gpus);
 
-  auto buf_log_klin  =  log_klin.unchecked<1>();
-  auto buf_log_plin  =  log_plin.unchecked<1>();
+  auto buf_log_klin  = log_klin.unchecked<1>();
+  auto buf_log_plin  = log_plin.unchecked<1>();
   auto buf_logk_eval = logk_eval.unchecked<1>();
 
-  // make a stack here so we can return the numpy array while still freeing the python GIL
+  std::vector<double> h_logk(size);
+  std::vector<double> h_logp(size);
+  std::vector<double> h_logk_eval(len_logk_eval);
+  for (int i = 0; i < size; i++) {
+    h_logk[i] = buf_log_klin(i);
+    h_logp[i] = buf_log_plin(i);
+  }
+  for (int i = 0; i < len_logk_eval; i++) {
+    h_logk_eval[i] = buf_logk_eval(i);
+  }
+
+  // Host spectrum for fast O(1) P_lin(k) lookup (fixes baseline /size bug -> /(size-1))
+  int_data host_spec = int_init_host(h_logk.data(), h_logp.data(), size, lambda);
+
   {
-  py::gil_scoped_release release;
+    py::gil_scoped_release release;
 
-  #pragma omp parallel
-  {
-  // threads are initialized, now we can set the data on the GPUs
-  int thread_id = omp_get_thread_num(); // get OMP thread number
-  int gpu_id = thread_id % num_gpus;    // map thread number to GPU number
-  cudaSetDevice(gpu_id);                // set the active GPU to the GPU number
+    // Allocate one shared read-only GPU spectrum table per GPU (not per thread!)
+    std::vector<int_data> gpu_idata(num_gpus);
+    for (int g = 0; g < num_gpus; g++) {
+      cudaSetDevice(g);
+      gpu_idata[g] = int_init(h_logk.data(), h_logp.data(), size, lambda);
+    }
 
-  cudaDeviceSetLimit(cudaLimitStackSize, 2048); // required to be set on all devices
-  // If more than two loops, may need to increase stack size.
+    const bool print_chi2 = (print_results >= 2);
+    const int n_workers = choose_worker_count(num_gpus, len_logk_eval);
 
-  // read in the logk and logp
-  double* logk = (double*)malloc(size*sizeof(double));
-  double* logp = (double*)malloc(size*sizeof(double));
+    #pragma omp parallel num_threads(n_workers)
+    {
+      const int thread_id = omp_get_thread_num();
+      const int gpu_id = thread_id % num_gpus;
+      cudaSetDevice(gpu_id);
 
-  for (int i = 0; i<size; i++) {
-    logk[i] = buf_log_klin(i);
-    logp[i] = buf_log_plin(i);
+      int_data local_idata = gpu_idata[gpu_id];
+      cudaStream_t stream;
+      cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+
+      VegasWorkspace ws;
+
+      #pragma omp for schedule(dynamic)
+      for (int i = 0; i < len_logk_eval; i++) {
+        local_idata.logk1_eval = h_logk_eval[i];
+
+        if (print_results >= 1) {
+          printf("k[%d] = %f\n", i, exp(h_logk_eval[i]));
+        }
+
+        double _epsabs = epsabs;
+        if (epsabs_scale) {
+          _epsabs = epsabs * exp(lin_interp(&host_spec, h_logk_eval[i]));
+          if (print_results >= 2) { printf("epsabs = %f\n", _epsabs); }
+        }
+
+        if ("1" == term) {
+          results[i] = integrate_1loop(&local_idata, epsrel, _epsabs, n_calls, stream, print_chi2, 5000, 5, &ws);
+        } else if ("2" == term) {
+          results[i] = integrate_2loop(&local_idata, epsrel, _epsabs, n_calls, stream, print_chi2, 10000, 20, &ws);
+        } else if ("quad" == term) {
+          results[i] = integrate_quad(&local_idata, epsrel, _epsabs, n_calls, stream, print_chi2, 5000, 5, &ws);
+        } else {
+          printf("Term not allowed\n");
+        }
+      }
+
+      cudaStreamSynchronize(stream);
+      ws.release();
+      cudaStreamDestroy(stream);
+    }
+
+    for (int g = 0; g < num_gpus; g++) {
+      cudaSetDevice(g);
+      int_free(gpu_idata[g]);
+    }
   }
 
-  // Verbose level
-  bool print_chi2 = false;
-  if (print_results >= 2) { print_chi2 = true;}
-
-  // set up static integration data and malloc on GPU
-  int_data  h_idata = int_init(logk, logp, size, lambda);
-  int_data* d_idata;
-  cudaMalloc(&d_idata, sizeof(int_data));
-
-  // stream that the integration will run on.
-  cudaStream_t stream;
-  cudaStreamCreate(&stream);
-
-  // OMP loop with load balancing (the dynamic part)
-	#pragma omp for schedule(dynamic)
-  for (int i=0; i<len_logk_eval; i++) {
-    h_idata.logk1_eval=buf_logk_eval(i); // set the logk_eval
-
-    // Verbosity level
-    if (print_results >= 1){ printf("k[%d] = %f\n", i, exp(buf_logk_eval(i)));}
-
-    // copy the host idata to the device version we mallocd earlier
-    cudaMemcpyAsync(d_idata, &h_idata, sizeof(int_data), cudaMemcpyHostToDevice, stream);
-    cudaCheckError(); // safety, but should be find and consistent.
-
-    // if epsabs_scale means to set epsabs -> epsabs * p_lin(k)
-    double _epsabs;
-    if (epsabs_scale) {
-      double step_size = (logk[size-1] - logk[0])/size;
-      int idx = floor((h_idata.logk1_eval-logk[0])/step_size);
-      idx = max(0, min(idx, size-2));
-      double slope = (logp[idx+1] - logp[idx])/step_size;
-      _epsabs = epsabs * exp(logp[idx] + (h_idata.logk1_eval-logk[idx]) * slope);
-      if (print_results >= 2) {printf("epsabs = %f\n", _epsabs);}
-    }
-    else {_epsabs = epsabs;}
-
-    if ("1"==term) { 
-    	results[i] = integrate_1loop(d_idata, epsrel, _epsabs, n_calls, stream, print_chi2);
-    }
-    else if ("2"==term) {
-      results[i] = integrate_2loop(d_idata, epsrel, _epsabs, n_calls, stream, print_chi2);
-    }
-    else if ("quad"==term) {
-      results[i] =  integrate_quad(d_idata, epsrel, _epsabs, n_calls, stream, print_chi2);
-    }
-    else{printf("Term not allowed\n");}
-  }
-
-  cudaStreamSynchronize(stream); // wait for all streams to finish
-  cudaFree(d_idata);             // cuda free the device int_data
-  cudaStreamDestroy(stream);     // destroy the streams
-
-  int_free(h_idata); // free the host int_data
-
-  // free the mallocd arrays
-  free(logk);
-  free(logp);
-  }
-  }
-
+  int_free_host(host_spec);
   return py::array_t<double>(len_logk_eval, results.data());
 }
 
+//------------------------------------------------------------------------------
+
 py::array_t<double> b_mmm(
-py::array_t<double>& logk1_eval, py::array_t<double>& logk2_eval, 
-py::array_t<double>& k2_theta_eval, 
-//py::array_t<double>& logk3_eval,
+py::array_t<double>& logk1_eval, py::array_t<double>& logk2_eval,
+py::array_t<double>& k2_theta_eval,
 const int len_logk_eval,
 py::array_t<double>& log_plin, py::array_t<double>& log_klin, const int size,
 double lambda, std::string term, double epsrel, double epsabs, bool epsabs_scale,
 int print_results, int n_calls) {
-  // computes 1-loop bispectrum
-  std::vector<double> results(len_logk_eval);
 
-  int num_gpus;
-  cudaGetDeviceCount(&num_gpus);
+  std::vector<double> results(len_logk_eval, 0.0);
+  if (len_logk_eval <= 0) {
+    return py::array_t<double>(0);
+  }
 
   auto buf_log_klin      = log_klin.unchecked<1>();
   auto buf_log_plin      = log_plin.unchecked<1>();
   auto buf_logk1_eval    = logk1_eval.unchecked<1>();
   auto buf_logk2_eval    = logk2_eval.unchecked<1>();
   auto buf_k2_theta_eval = k2_theta_eval.unchecked<1>();
-  //auto buf_logk3_eval    = logk3_eval.unchecked<1>();
 
-  // make a stack here so we can return the numpy array while still freeing the python GIL
-  {
-  py::gil_scoped_release release;
-
-  #pragma omp parallel
-  {
-  // threads are initialized, now we can set the data on the GPUs
-  int thread_id = omp_get_thread_num(); // get OMP thread number
-  int gpu_id = thread_id % num_gpus;    // map thread number to GPU number
-  cudaSetDevice(gpu_id);                // set the active GPU to the GPU number
-
-  cudaDeviceSetLimit(cudaLimitStackSize, 2048); // required to be set on all devices
-  // If more than two loops, may need to increase stack size.
-
-  // read in the logk and logp
-  double* logk = (double*)malloc(size*sizeof(double));
-  double* logp = (double*)malloc(size*sizeof(double));
-
-  for (int i = 0; i<size; i++) {
-    logk[i] = buf_log_klin(i);
-    logp[i] = buf_log_plin(i);
+  std::vector<double> h_logk(size);
+  std::vector<double> h_logp(size);
+  std::vector<double> h_k1(len_logk_eval), h_k2(len_logk_eval), h_th(len_logk_eval);
+  for (int i = 0; i < size; i++) {
+    h_logk[i] = buf_log_klin(i);
+    h_logp[i] = buf_log_plin(i);
+  }
+  for (int i = 0; i < len_logk_eval; i++) {
+    h_k1[i] = buf_logk1_eval(i);
+    h_k2[i] = buf_logk2_eval(i);
+    h_th[i] = buf_k2_theta_eval(i);
   }
 
-  // set up static integration data and malloc on GPU
-  int_data  h_idata = int_init(logk, logp, size, lambda);
-  int_data* d_idata;
-  cudaMalloc(&d_idata, sizeof(int_data));
+  int_data host_spec = int_init_host(h_logk.data(), h_logp.data(), size, lambda);
 
-  // stream that the integration will run on.
-  cudaStream_t stream;
-  cudaStreamCreate(&stream);
+  // Fast host-only path for all 0-loop tree / counterterm bispectrum evaluations!
+  if (term != "1") {
+    {
+      py::gil_scoped_release release;
+      for (int i = 0; i < len_logk_eval; i++) {
+        host_spec.logk1_eval = h_k1[i];
+        host_spec.logk2_eval = h_k2[i];
+        host_spec.k2_theta   = h_th[i];
+        if (print_results >= 1) {
+          printf("k1[%d] = %f, k2[%d] = %f, k2theta[%d] = %f\n",
+                 i, exp(h_k1[i]), i, exp(h_k2[i]), i, h_th[i]);
+        }
+        if ("0" == term)               results[i] = bispectrum_0loop(&host_spec);
+        else if ("soundspeed" == term) results[i] = bispectrum_soundspeed_0loop(&host_spec);
+        else if ("quad1" == term)      results[i] = bispectrum_quadratic1_0loop(&host_spec);
+        else if ("quad2" == term)      results[i] = bispectrum_quadratic2_0loop(&host_spec);
+        else if ("quad3" == term)      results[i] = bispectrum_quadratic3_0loop(&host_spec);
+      }
+    }
+    int_free_host(host_spec);
+    return py::array_t<double>(len_logk_eval, results.data());
+  }
 
-  // Verbose level
-  bool print_chi2 = false;
-  if (print_results > 1) { print_chi2 = true;}
+  int num_gpus = 0;
+  cudaGetDeviceCount(&num_gpus);
 
-  // OMP loop with load balancing (the dynamic part)
-  #pragma omp for schedule(dynamic)
-  for (int i=0; i<len_logk_eval; i++) {
-    h_idata.logk1_eval = buf_logk1_eval(i); // set the logk1_eval
-    h_idata.logk2_eval = buf_logk2_eval(i); // set the logk2_eval
-    h_idata.k2_theta   = buf_k2_theta_eval(i); // set the theta_eval
-    //h_idata.logk3_eval = buf_logk3_eval(i); // set the logk3_eval
+  {
+    py::gil_scoped_release release;
 
-    // Verbosity level
-    if (print_results >= 1){ 
-      //printf("k1[%d] = %f, k2[%d] = %f, k3[%d] = %f\n", i, exp(buf_logk1_eval(i)), i, exp(buf_logk2_eval(i)), i, exp(buf_logk3_eval(i)));
-      printf("k1[%d] = %f, k2[%d] = %f, k2theta[%d] = %f\n", i, exp(buf_logk1_eval(i)), i, exp(buf_logk2_eval(i)), i, buf_k2_theta_eval(i));
+    std::vector<int_data> gpu_idata(num_gpus);
+    for (int g = 0; g < num_gpus; g++) {
+      cudaSetDevice(g);
+      gpu_idata[g] = int_init(h_logk.data(), h_logp.data(), size, lambda);
     }
 
-    // copy the host idata to the device version we mallocd earlier
-    cudaMemcpyAsync(d_idata, &h_idata, sizeof(int_data), cudaMemcpyHostToDevice, stream);
-    cudaCheckError(); // safety, but should be find and consistent.
+    const bool print_chi2 = (print_results > 1);
+    const int n_workers = choose_worker_count(num_gpus, len_logk_eval);
 
-    // if epsabs_scale means to set epsabs -> epsabs * p_lin(k)
-    double _epsabs;
-    if (epsabs_scale) {
-      _epsabs = epsabs * abs(evaluate_bispectrum_0loop(d_idata));
-      if (print_results >= 2) {printf("epsabs = %f\n", _epsabs);}
+    #pragma omp parallel num_threads(n_workers)
+    {
+      const int thread_id = omp_get_thread_num();
+      const int gpu_id = thread_id % num_gpus;
+      cudaSetDevice(gpu_id);
+
+      int_data local_idata = gpu_idata[gpu_id];
+      int_data local_host  = host_spec;
+      cudaStream_t stream;
+      cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+
+      VegasWorkspace ws;
+
+      #pragma omp for schedule(dynamic)
+      for (int i = 0; i < len_logk_eval; i++) {
+        local_idata.logk1_eval = h_k1[i];
+        local_idata.logk2_eval = h_k2[i];
+        local_idata.k2_theta   = h_th[i];
+
+        if (print_results >= 1) {
+          printf("k1[%d] = %f, k2[%d] = %f, k2theta[%d] = %f\n",
+                 i, exp(h_k1[i]), i, exp(h_k2[i]), i, h_th[i]);
+        }
+
+        double _epsabs = epsabs;
+        if (epsabs_scale) {
+          local_host.logk1_eval = h_k1[i];
+          local_host.logk2_eval = h_k2[i];
+          local_host.k2_theta   = h_th[i];
+          _epsabs = epsabs * std::abs(bispectrum_0loop(&local_host));
+          if (print_results >= 2) { printf("epsabs = %f\n", _epsabs); }
+        }
+
+        results[i] = integrate_bispectrum_1loop(&local_idata, epsrel, _epsabs, n_calls, stream, print_chi2, 100000, 5, &ws);
+      }
+
+      cudaStreamSynchronize(stream);
+      ws.release();
+      cudaStreamDestroy(stream);
     }
-    else {_epsabs = epsabs;}
 
-
-
-    if ("0" == term) { results[i] = evaluate_bispectrum_0loop(d_idata);}
-    if ("1" == term) { results[i] = integrate_bispectrum_1loop(d_idata, epsrel, _epsabs, n_calls, stream, print_chi2);}
-    if ("soundspeed" == term) { results[i] = evaluate_bispectrum_soundspeed_0loop(d_idata);}
-    if ("quad1" == term) { results[i] = evaluate_bispectrum_quad1_0loop(d_idata);}
-    if ("quad2" == term) { results[i] = evaluate_bispectrum_quad2_0loop(d_idata);}
-    if ("quad3" == term) { results[i] = evaluate_bispectrum_quad3_0loop(d_idata);}
+    for (int g = 0; g < num_gpus; g++) {
+      cudaSetDevice(g);
+      int_free(gpu_idata[g]);
+    }
   }
 
-  cudaStreamSynchronize(stream); // wait for all streams to finish
-  cudaFree(d_idata);             // cuda free the device int_data
-  cudaStreamDestroy(stream);     // destroy the streams
-
-  int_free(h_idata); // free the host int_data
-
-  // free the mallocd arrays
-  free(logk);
-  free(logp);
-  }
-  }
-
+  int_free_host(host_spec);
   return py::array_t<double>(len_logk_eval, results.data());
 }
 
-
-
 PYBIND11_MODULE(pycudeft, m) {
-  m.def("p_mm",  &p_mm,  "Computes matter-matter power spectrum",    py::return_value_policy::move);
-  m.def("b_mmm", &b_mmm, "Computes matter-matter-matter bispectrum", py::return_value_policy::move);
+  m.def("p_mm", &p_mm, "Computes matter-matter power spectrum",
+        py::arg("logk_eval"), py::arg("len_logk_eval"),
+        py::arg("log_plin"), py::arg("log_klin"), py::arg("size"),
+        py::arg("lambda"), py::arg("term"),
+        py::arg("epsrel") = 1e-3, py::arg("epsabs") = 1e-12,
+        py::arg("epsabs_scale") = true, py::arg("print_results") = 0,
+        py::arg("n_calls") = 100000,
+        py::return_value_policy::move);
+  m.def("b_mmm", &b_mmm, "Computes matter-matter-matter bispectrum",
+        py::arg("logk1_eval"), py::arg("logk2_eval"), py::arg("k2_theta_eval"),
+        py::arg("len_logk_eval"),
+        py::arg("log_plin"), py::arg("log_klin"), py::arg("size"),
+        py::arg("lambda"), py::arg("term"),
+        py::arg("epsrel") = 1e-3, py::arg("epsabs") = 1e-12,
+        py::arg("epsabs_scale") = true, py::arg("print_results") = 0,
+        py::arg("n_calls") = 100000,
+        py::return_value_policy::move);
 }
