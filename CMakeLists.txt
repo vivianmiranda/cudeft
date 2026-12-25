@@ -55,11 +55,7 @@ if(CUDEFT_GPU)
   find_package(CUDAToolkit REQUIRED)
 
   add_library(cudeft_cuda STATIC source/cuda/cuda_batch.cu)
-  target_include_directories(cudeft_cuda PRIVATE
-    source
-    source/cuda
-    source/externals/gpuintegration/cuda
-    source/externals/gpuintegration)
+  target_include_directories(cudeft_cuda PRIVATE source source/cuda)
   target_compile_options(cudeft_cuda PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:-O3 -Xcompiler=-fopenmp>)
   target_compile_definitions(cudeft_cuda PUBLIC CUDEFT_HAS_BATCH_GPU)
