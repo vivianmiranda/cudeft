@@ -2378,6 +2378,7 @@ static int upload(
                                 s->stream), "copying the input");
 }
 
+// download: from the GPU to the processor (family block above upload)
 static int download(           // target is complete after wait_for
     gpu_state* s,              // the worker, for its stream
     void* target,              // on the processor
@@ -2389,6 +2390,7 @@ static int download(           // target is complete after wait_for
                                 s->stream), "copying the sums");
 }
 
+// clear: zero bytes of the GPU (family block above upload)
 static int clear(
     gpu_state* s,              // the worker, for its stream
     void* target,              // on the GPU

@@ -205,14 +205,10 @@ or `--device gpu` chooses the device.
 python matter_power.py
 ```
 
-It prints the time of each term, writes four tables to the folder
-`matter_boost_tables/`, one for each redshift (`matter_boost_z0p0.dat` to
-`matter_boost_z2p0.dat`), and the figure `matter_power.png`. On the RTX 3090 of
-[The times](#times) the output is
-
-```text
-{{MAIN_EXAMPLE_OUTPUT}}
-```
+It prints the growth factors $`D(z)`$ and the time of each term, writes four
+tables to the folder `matter_boost_tables/`, one for each redshift
+(`matter_boost_z0p0.dat` to `matter_boost_z2p0.dat`), and the figure
+`matter_power.png`.
 
 **Step :three:** Read a table in Python. Its columns are $`k`$, the linear
 spectrum, the three loop terms at that redshift, and three ratios to the linear
@@ -350,9 +346,8 @@ A100, H100 and H200, everything runs in 64 bits.
 
 # Speed <a name="speed"></a>
 
-The package computes the 93 integrals of the main example in
-{{SPEED_SUMMARY}}. None of its steps changes the integrands. The speed has four
-reasons:
+The main example asks for 93 integrals: three terms at 31 wavenumbers. None of
+the steps below changes the integrands. The speed has four reasons:
 
 - the loop momenta are measured in units of $`k`$, so one set of samples serves up
   to 64 wavenumbers;
@@ -363,17 +358,18 @@ reasons:
 
 ## The times <a name="times"></a>
 
-**Table 4.** Time of each term of the main example ([Running the main
-example](#main_example)): 31 wavenumbers, $`\Lambda = 10`$ h/Mpc, `epsrel=1.0e-3`,
-`n_calls` 100,000 for one loop and quad and 1,000,000 for two loops. Medians of
-{{NRUNS}} runs of `matter_power.py`, which prints these times, on a machine that
-did nothing else.
+`matter_power.py` measures the time of each term after a short call that starts
+the threads and, on a GPU, the CUDA context. To compare the devices, run it once
+with each, on a computer that does nothing else:
 
-{{TIMES_TABLE}}
+```bash
+python matter_power.py --device cpu
+python matter_power.py --device gpu
+```
 
-The processor is an AMD EPYC 7452, limited to {{NCORES}} cores. The two-loop term
-takes most of the time, because its kernels have five legs and its integral five
-variables.
+The two-loop term takes most of the time, because its kernels have five legs and
+its integral five variables. On the processor, the time falls with the number of
+cores ([FAQ: How many threads does a calculation use?](#threads)).
 
 ## Momenta in units of k <a name="units_of_k"></a>
 
