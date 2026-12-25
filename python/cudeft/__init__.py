@@ -83,7 +83,7 @@ def p_mm(
     )
     # A copy, because the memory of out belongs to Armadillo: CARMA 0.7.0
     # crashes if an array that it owns is freed when Python exits.
-    return np.array(out, dtype=np.float64).ravel()
+    return np.array(np.ravel(out), dtype=np.float64)
 
 
 def b_mmm(
@@ -125,4 +125,4 @@ def b_mmm(
     )
     # A copy, because the memory of out belongs to Armadillo: CARMA 0.7.0
     # crashes if an array that it owns is freed when Python exits.
-    return np.array(out, dtype=np.float64).ravel()
+    return np.array(np.ravel(out), dtype=np.float64)

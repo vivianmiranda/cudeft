@@ -30,7 +30,8 @@ int cudeft_spectrum_init(
 {
   memset(spec, 0, sizeof(*spec));
   if (nrows < 2 || NULL == log_klin || NULL == log_plin) {
-    log_error("cudeft: the linear spectrum needs 2 rows or more, not %d", nrows);
+    log_error("cudeft: the linear spectrum needs 2 rows or more, not %d",
+              nrows);
     return CUDEFT_ERROR;
   }
   const double range = log_klin[nrows - 1] - log_klin[0];
@@ -95,11 +96,13 @@ static int check_spectrum(
   )
 {
   if (!(lambda > MIN_LAMBDA)) {
-    log_error("cudeft: lambda = %g must be larger than %g h/Mpc", lambda, MIN_LAMBDA);
+    log_error("cudeft: lambda = %g must be larger than %g h/Mpc", lambda,
+              MIN_LAMBDA);
     return CUDEFT_ERROR;
   }
   if (nrows < 2 || NULL == log_klin || NULL == log_plin) {
-    log_error("cudeft: the linear spectrum needs 2 rows or more, not %d", nrows);
+    log_error("cudeft: the linear spectrum needs 2 rows or more, not %d",
+              nrows);
     return CUDEFT_ERROR;
   }
   return CUDEFT_OK;
@@ -110,8 +113,8 @@ static int check_options(const cudeft_options* options)
   if (options->epsrel < 0.0 ||
       options->epsabs < 0.0 ||
       (0.0 == options->epsrel && 0.0 == options->epsabs)) {
-    log_error("cudeft: epsrel = %g and epsabs = %g must be 0 or larger, and not "
-      "both 0", options->epsrel, options->epsabs);
+    log_error("cudeft: epsrel = %g and epsabs = %g must be 0 or larger, and "
+              "not both 0", options->epsrel, options->epsabs);
     return CUDEFT_ERROR;
   }
   if (options->n_calls < 1) {
@@ -148,7 +151,8 @@ int cudeft_check_bispec_request(
     const cudeft_options* options
   )
 {
-  if (request->term < CUDEFT_BISPEC_0LOOP || request->term > CUDEFT_BISPEC_QUAD3) {
+  if (request->term < CUDEFT_BISPEC_0LOOP
+      || request->term > CUDEFT_BISPEC_QUAD3) {
     log_error("cudeft: unknown term %d of the bispectrum", request->term);
     return CUDEFT_ERROR;
   }

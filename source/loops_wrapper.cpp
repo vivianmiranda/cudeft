@@ -63,13 +63,15 @@ vector p_mm_cpp(
   request.log_plin  = log_plin.memptr();
   request.nk        = static_cast<int>(logk_eval.n_elem);
   request.logk_eval = logk_eval.memptr();
-  const cudeft_options options = make_options(epsrel, epsabs, epsabs_scale, n_calls);
+  const cudeft_options options = make_options(epsrel, epsabs, epsabs_scale,
+                                              n_calls);
 
   vector results(logk_eval.n_elem, arma::fill::zeros);
   int status;
   {
     const pybind11::gil_scoped_release other_threads_can_run;
-    status = cudeft_pmm_batch(&request, &options, device.c_str(), results.memptr());
+    status = cudeft_pmm_batch(&request, &options, device.c_str(),
+                              results.memptr());
   }
   check_status(status);
   debug("{}: ends", fname);
@@ -104,13 +106,15 @@ vector b_mmm_cpp(
   request.logk1_eval    = logk1_eval.memptr();
   request.logk2_eval    = logk2_eval.memptr();
   request.k2_theta_eval = k2_theta_eval.memptr();
-  const cudeft_options options = make_options(epsrel, epsabs, epsabs_scale, n_calls);
+  const cudeft_options options = make_options(epsrel, epsabs, epsabs_scale,
+                                              n_calls);
 
   vector results(logk1_eval.n_elem, arma::fill::zeros);
   int status;
   {
     const pybind11::gil_scoped_release other_threads_can_run;
-    status = cudeft_bispec_batch(&request, &options, device.c_str(), results.memptr());
+    status = cudeft_bispec_batch(&request, &options, device.c_str(),
+                              results.memptr());
   }
   check_status(status);
   debug("{}: ends", fname);

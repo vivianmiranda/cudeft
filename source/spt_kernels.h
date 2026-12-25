@@ -68,7 +68,8 @@ KERNEL void SPT(add_split)(
     const REAL inverse = (REAL) 1.0/(a.norm2*b.norm2);
     const REAL alpha_a = (REAL) 0.5*((REAL) 1.0 + dot*(b.norm2*inverse));
     const REAL alpha_b = (REAL) 0.5*((REAL) 1.0 + dot*(a.norm2*inverse));
-    const REAL beta    = (REAL) 0.5*dot*(a.norm2 + b.norm2 + (REAL) 2.0*dot)*inverse;
+    const REAL sum2    = a.norm2 + b.norm2 + (REAL) 2.0*dot;
+    const REAL beta    = (REAL) 0.5*dot*sum2*inverse;
     const REAL alpha_term = a.g*alpha_a*b.f + a.f*alpha_b*b.g;
     const REAL beta_term  = a.g*beta*b.g;
     total->f += factor*(f_alpha*alpha_term + f_beta*beta_term);
@@ -109,7 +110,8 @@ KERNEL void SPT(add_order5)(  // factor 2/5 for (1,4), 1/5 for (2,3)
   )
 {
   SPT(add_split)(total, a, b, dot, factor,
-    (REAL) (11.0/52.0), (REAL) (1.0/26.0), (REAL) (3.0/52.0), (REAL) (5.0/26.0));
+    (REAL) (11.0/52.0), (REAL) (1.0/26.0),
+    (REAL) (3.0/52.0), (REAL) (5.0/26.0));
 }
 
 KERNEL SPT(group) SPT(pair)(
@@ -263,16 +265,24 @@ KERNEL REAL SPT(F5_closed)(
   const REAL pm2 = K + Q1 + Q2 + (REAL) 2.0*(A - B - C);   // |k + q1 - q2|^2
   const REAL mp2 = K + Q1 + Q2 + (REAL) 2.0*(-A + B - C);  // |k - q1 + q2|^2
   const REAL mm2 = K + Q1 + Q2 + (REAL) 2.0*(-A - B + C);  // |k - q1 - q2|^2
-  const SPT(group) pp = SPT(triple)(pp2, K, Q1, Q2,  A,  B,  C, k_1.plus,  k_2.plus,  q1_2.plus);
-  const SPT(group) pm = SPT(triple)(pm2, K, Q1, Q2,  A, -B, -C, k_1.plus,  k_2.minus, q1_2.minus);
-  const SPT(group) mp = SPT(triple)(mp2, K, Q1, Q2, -A,  B, -C, k_1.minus, k_2.plus,  q1_2.minus);
-  const SPT(group) mm = SPT(triple)(mm2, K, Q1, Q2, -A, -B,  C, k_1.minus, k_2.minus, q1_2.plus);
+  const SPT(group) pp = SPT(triple)(pp2, K, Q1, Q2,  A,  B,  C,
+    k_1.plus, k_2.plus, q1_2.plus);
+  const SPT(group) pm = SPT(triple)(pm2, K, Q1, Q2,  A, -B, -C,
+    k_1.plus, k_2.minus, q1_2.minus);
+  const SPT(group) mp = SPT(triple)(mp2, K, Q1, Q2, -A,  B, -C,
+    k_1.minus, k_2.plus, q1_2.minus);
+  const SPT(group) mm = SPT(triple)(mm2, K, Q1, Q2, -A, -B,  C,
+    k_1.minus, k_2.minus, q1_2.plus);
 
   // k + q1, k - q1, k + q2 and k - q2, each with the other closed pair
-  const SPT(group) p1 = SPT(quadruple)(k_1.plus.norm2,  k_2, q1_2,                A, Q2, pp, pm);
-  const SPT(group) m1 = SPT(quadruple)(k_1.minus.norm2, k_2, SPT(opposite)(q1_2), -A, Q2, mp, mm);
-  const SPT(group) p2 = SPT(quadruple)(k_2.plus.norm2,  k_1, q2_1,                B, Q1, pp, mp);
-  const SPT(group) m2 = SPT(quadruple)(k_2.minus.norm2, k_1, SPT(opposite)(q2_1), -B, Q1, pm, mm);
+  const SPT(group) p1 = SPT(quadruple)(k_1.plus.norm2, k_2,
+    q1_2, A, Q2, pp, pm);
+  const SPT(group) m1 = SPT(quadruple)(k_1.minus.norm2, k_2,
+    SPT(opposite)(q1_2), -A, Q2, mp, mm);
+  const SPT(group) p2 = SPT(quadruple)(k_2.plus.norm2, k_1,
+    q2_1, B, Q1, pp, mp);
+  const SPT(group) m2 = SPT(quadruple)(k_2.minus.norm2, k_1,
+    SPT(opposite)(q2_1), -B, Q1, pm, mm);
 
   const REAL one_four  = (REAL) 0.4;
   const REAL two_three = (REAL) 0.2;
@@ -285,10 +295,14 @@ KERNEL REAL SPT(F5_closed)(
   SPT(add_order5)(&sum, k_1.minus, q1_2.closed,  A - Q1, two_three);
   SPT(add_order5)(&sum, k_2.plus,  q2_1.closed, -B - Q2, two_three);
   SPT(add_order5)(&sum, k_2.minus, q2_1.closed,  B - Q2, two_three);
-  SPT(add_order5)(&sum, q1_2.plus,  mm,  A + B - Q1 - Q2 - (REAL) 2.0*C, two_three);
-  SPT(add_order5)(&sum, q1_2.plus,  pp, -A - B - Q1 - Q2 - (REAL) 2.0*C, two_three);
-  SPT(add_order5)(&sum, q1_2.minus, mp,  A - B - Q1 - Q2 + (REAL) 2.0*C, two_three);
-  SPT(add_order5)(&sum, q1_2.minus, pm, -A + B - Q1 - Q2 + (REAL) 2.0*C, two_three);
+  SPT(add_order5)(&sum, q1_2.plus,  mm,  A + B - Q1 - Q2 - (REAL) 2.0*C,
+      two_three);
+  SPT(add_order5)(&sum, q1_2.plus,  pp, -A - B - Q1 - Q2 - (REAL) 2.0*C,
+      two_three);
+  SPT(add_order5)(&sum, q1_2.minus, mp,  A - B - Q1 - Q2 + (REAL) 2.0*C,
+      two_three);
+  SPT(add_order5)(&sum, q1_2.minus, pm, -A + B - Q1 - Q2 + (REAL) 2.0*C,
+      two_three);
   return sum.f;
 }
 
@@ -330,7 +344,8 @@ KERNEL SPT(one_loop) SPT(kernels_one_loop)(
   const REAL plus2    = (REAL) 1.0 + (REAL) 2.0*dot_plus + r2;
   const REAL F2_plus  = SPT(pair)(plus2, r2, -dot_plus - r2).f;
   kernel.ln_plus = (REAL) 0.5*LOG(plus2);
-  kernel.plus    = is_quad ? ((REAL) 2.0*F2_plus) : ((REAL) 2.0*F2_plus*F2_plus);
+  kernel.plus    = is_quad ? ((REAL) 2.0*F2_plus)
+                           : ((REAL) 2.0*F2_plus*F2_plus);
 
   const REAL mu_max    = (r > (REAL) 0.5) ? ((REAL) 0.5/r) : (REAL) 1.0;
   const REAL dot_minus = r*(mu*mu_max);
@@ -348,19 +363,20 @@ KERNEL SPT(one_loop) SPT(kernels_one_loop)(
 }
 
 // One entry of P42: s = k - r1 where |s| > r1, with the closed pair r2, -r2
-KERNEL int SPT(entry_P42)(
+KERNEL void SPT(entry_P42)(
     const REAL R1,  // r1^2
     const REAL R2,  // r2^2
     const REAL A,   // k.r1
     const REAL B,   // k.r2
     const REAL C,   // r1.r2
-    REAL* kernel,
-    REAL* ln_s
+    const int e,    // number of the entry, 0 to 3
+    SPT(two_loops)* out
   )
 {
   const REAL region = (REAL) 1.0 - (REAL) 2.0*A;
+  out->has_P42[e] = 0;
   if (region <= (REAL) 0.0) {
-    return 0;
+    return;
   }
   const REAL s2 = region + R1;
   const REAL ab = A - R1;
@@ -369,31 +385,34 @@ KERNEL int SPT(entry_P42)(
   const SPT(group) sum = SPT(pair)(R1, s2, ab);
   const REAL plus2  = sum.norm2 + R2 + (REAL) 2.0*(a.dot + b.dot);
   const REAL minus2 = sum.norm2 + R2 - (REAL) 2.0*(a.dot + b.dot);
-  *kernel = (REAL) 24.0*sum.f*SPT(F4_closed)(sum, a, b, ab, R2, plus2, minus2);
-  *ln_s   = (REAL) 0.5*LOG(s2);
-  return 1;
+  out->P42[e]     = (REAL) 24.0*sum.f
+                    *SPT(F4_closed)(sum, a, b, ab, R2, plus2, minus2);
+  out->ln_P42[e]  = (REAL) 0.5*LOG(s2);
+  out->has_P42[e] = 1;
 }
 
 // One entry of P33: u = k - r1 - r2 where |u| > r2, the longer momentum
-KERNEL int SPT(entry_P33)(
+KERNEL void SPT(entry_P33)(
     const REAL R1,
     const REAL R2,
     const REAL A,
     const REAL B,
     const REAL C,
-    REAL* kernel,
-    REAL* ln_u
+    const int e,
+    SPT(two_loops)* out
   )
 {
-  const REAL region = (REAL) 1.0 + R1 - (REAL) 2.0*A - (REAL) 2.0*B + (REAL) 2.0*C;
+  const REAL two    = (REAL) 2.0;
+  const REAL region = (REAL) 1.0 + R1 - two*A - two*B + two*C;
+  out->has_P33[e] = 0;
   if (region <= (REAL) 0.0) {
-    return 0;
+    return;
   }
   const REAL u2 = region + R2;
   const REAL F3 = SPT(F3)((REAL) 1.0, R1, R2, u2, C, A - R1 - C, B - C - R2);
-  *kernel = (REAL) 9.0*F3*F3;
-  *ln_u   = (REAL) 0.5*LOG(u2);
-  return 1;
+  out->P33[e]     = (REAL) 9.0*F3*F3;
+  out->ln_P33[e]  = (REAL) 0.5*LOG(u2);
+  out->has_P33[e] = 1;
 }
 
 KERNEL SPT(two_loops) SPT(kernels_two_loops)(
@@ -414,15 +433,15 @@ KERNEL SPT(two_loops) SPT(kernels_two_loops)(
   out.closed = (REAL) 60.0*F5 + (REAL) 18.0*F3_1*F3_2;
 
   // The signs of r1 and r2 give the four entries of P42 and of P33.
-  out.has_P42[0] = SPT(entry_P42)(R1, R2,  A, B,  C, &out.P42[0], &out.ln_P42[0]);
-  out.has_P42[1] = SPT(entry_P42)(R1, R2, -A, B, -C, &out.P42[1], &out.ln_P42[1]);
-  out.has_P42[2] = SPT(entry_P42)(R2, R1,  B, A,  C, &out.P42[2], &out.ln_P42[2]);
-  out.has_P42[3] = SPT(entry_P42)(R2, R1, -B, A, -C, &out.P42[3], &out.ln_P42[3]);
+  SPT(entry_P42)(R1, R2,  A, B,  C, 0, &out);
+  SPT(entry_P42)(R1, R2, -A, B, -C, 1, &out);
+  SPT(entry_P42)(R2, R1,  B, A,  C, 2, &out);
+  SPT(entry_P42)(R2, R1, -B, A, -C, 3, &out);
 
-  out.has_P33[0] = SPT(entry_P33)(R1, R2,  A,  B,  C, &out.P33[0], &out.ln_P33[0]);
-  out.has_P33[1] = SPT(entry_P33)(R1, R2, -A,  B, -C, &out.P33[1], &out.ln_P33[1]);
-  out.has_P33[2] = SPT(entry_P33)(R1, R2,  A, -B, -C, &out.P33[2], &out.ln_P33[2]);
-  out.has_P33[3] = SPT(entry_P33)(R1, R2, -A, -B,  C, &out.P33[3], &out.ln_P33[3]);
+  SPT(entry_P33)(R1, R2,  A,  B,  C, 0, &out);
+  SPT(entry_P33)(R1, R2, -A,  B, -C, 1, &out);
+  SPT(entry_P33)(R1, R2,  A, -B, -C, 2, &out);
+  SPT(entry_P33)(R1, R2, -A, -B,  C, 3, &out);
   return out;
 }
 
@@ -470,13 +489,16 @@ KERNEL REAL SPT(bispectrum_closed)(
 
   SPT(group) sum = SPT(pair)(t->k2_2, t->k3_2, t->k2dk3);
   sum.norm2 = t->k1_2;
-  const REAL F4_23 = SPT(F4_closed)(sum, k2, k3, t->k2dk3, q2, x->minus2[0], x->plus2[0]);
+  const REAL F4_23 = SPT(F4_closed)(sum, k2, k3, t->k2dk3, q2, x->minus2[0],
+      x->plus2[0]);
   sum = SPT(pair)(t->k1_2, t->k3_2, t->k1dk3);
   sum.norm2 = t->k2_2;
-  const REAL F4_13 = SPT(F4_closed)(sum, k1, k3, t->k1dk3, q2, x->minus2[1], x->plus2[1]);
+  const REAL F4_13 = SPT(F4_closed)(sum, k1, k3, t->k1dk3, q2, x->minus2[1],
+      x->plus2[1]);
   sum = SPT(pair)(t->k1_2, t->k2_2, t->k1dk2);
   sum.norm2 = t->k3_2;
-  const REAL F4_12 = SPT(F4_closed)(sum, k1, k2, t->k1dk2, q2, x->minus2[2], x->plus2[2]);
+  const REAL F4_12 = SPT(F4_closed)(sum, k1, k2, t->k1dk2, q2, x->minus2[2],
+      x->plus2[2]);
 
   REAL total = t->c1*k1.closed.f + t->c2*k2.closed.f + t->c3*k3.closed.f;
   total += (REAL) 24.0*(t->P2P3*F4_23 + t->P1P3*F4_13 + t->P1P2*F4_12);
@@ -502,29 +524,36 @@ KERNEL REAL SPT(bispectrum_open)(
   REAL total = (REAL) 0.0;
   if (m2 > q2) {
     const REAL F2  = SPT(pair)(q2, m2, d2 - q2).f;
-    const REAL F3a = SPT(F3)(t->k1_2, t->k3_2, q2, m2, d3, t->k2dk3 - d3, d2 - q2);
-    const REAL F3b = SPT(F3)(t->k3_2, t->k1_2, q2, m2, d1, t->k1dk2 - d1, d2 - q2);
+    const REAL F3a = SPT(F3)(t->k1_2, t->k3_2, q2, m2, d3,
+                               t->k2dk3 - d3, d2 - q2);
+    const REAL F3b = SPT(F3)(t->k3_2, t->k1_2, q2, m2, d1,
+                               t->k1dk2 - d1, d2 - q2);
     total += (REAL) 12.0*F2*x->P_minus[1]*(F3a*t->P3 + F3b*t->P1);
   }
   if (m3 > q2) {
     const REAL F2  = SPT(pair)(q2, m3, d3 - q2).f;
-    const REAL F3a = SPT(F3)(t->k1_2, t->k2_2, q2, m3, d2, t->k2dk3 - d2, d3 - q2);
-    const REAL F3b = SPT(F3)(t->k2_2, t->k1_2, q2, m3, d1, t->k1dk3 - d1, d3 - q2);
+    const REAL F3a = SPT(F3)(t->k1_2, t->k2_2, q2, m3, d2,
+                               t->k2dk3 - d2, d3 - q2);
+    const REAL F3b = SPT(F3)(t->k2_2, t->k1_2, q2, m3, d1,
+                               t->k1dk3 - d1, d3 - q2);
     total += (REAL) 12.0*F2*x->P_minus[2]*(F3a*t->P2 + F3b*t->P1);
   }
   if (m1 > q2) {
     const REAL F2  = SPT(pair)(q2, m1, d1 - q2).f;
-    const REAL F3a = SPT(F3)(t->k2_2, t->k3_2, q2, m1, d3, t->k1dk3 - d3, d1 - q2);
-    const REAL F3b = SPT(F3)(t->k3_2, t->k2_2, q2, m1, d2, t->k1dk2 - d2, d1 - q2);
+    const REAL F3a = SPT(F3)(t->k2_2, t->k3_2, q2, m1, d3,
+                               t->k1dk3 - d3, d1 - q2);
+    const REAL F3b = SPT(F3)(t->k3_2, t->k2_2, q2, m1, d2,
+                               t->k1dk2 - d2, d1 - q2);
     total += (REAL) 12.0*F2*x->P_minus[0]*(F3a*t->P3 + F3b*t->P2);
   }
 
   // P222: each region counts the points where its two momenta are the longer
   const int minus3_longer = (m3 > q2);
   const int plus2_longer  = (p2 > q2);
-  const int region_a = (minus3_longer && plus2_longer) || ((q2 > m3) && (q2 > p2));
-  const int region_b = minus3_longer && (p1 > m3);
-  const int region_c = plus2_longer && (m1 > p2);
+  const int q_longer      = (q2 > m3) && (q2 > p2);
+  const int region_a      = (minus3_longer && plus2_longer) || q_longer;
+  const int region_b      = minus3_longer && (p1 > m3);
+  const int region_c      = plus2_longer && (m1 > p2);
 
   REAL F2_m3 = (REAL) 0.0;  // F_2(k3 - q, q)
   if (region_a || region_b) {
