@@ -13,7 +13,7 @@
 
 #define REAL double
 #define SPT(x) cudeft_##x
-#define KERNEL static inline
+#define KERNEL static inline __attribute__((always_inline))  // a call costs 10%
 #define LOG(x) log(x)
 #include "spt_kernels.h"
 
