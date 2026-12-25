@@ -25,6 +25,9 @@
 #define MAX_HORNER 0.10                   // |u| up to which exp(u) is a
                                           // polynomial
 #define NO_ERROR_EXCESS 8.0               // excess if no error is allowed
+#define NPARTS 16                         // parts of a replicate in a round:
+                                          // a fixed number, so that the
+                                          // threads do not change the sums
 
 // Steps of the lattice in units of 2^-64: 1/g, 1/g^2, ... with g the
 // generalized golden ratio of each dimension
@@ -655,53 +658,52 @@ static void add_samples(
 // [SECTION] THE INTEGRATION
 // ============================================================================
 
-// Add the samples first ... last - 1 of every replicate
-static int add_round(
+// Add the samples first ... last - 1 of every replicate. The threads share the
+// parts, and the parts are added in a fixed order: the result does not depend
+// on the number of threads.
+static void add_round(
     const integrand* f,
     const uint64_t first,
     const uint64_t last,
     const int do_adapt,
-    double* sums,                                        // [CUDEFT_NREP][n]
-    int64_t hits[CUDEFT_MAX_BATCH_K],
-    double cells[CUDEFT_MAX_NDIM][CUDEFT_GRID_NCELLS]
+    sample_sums* parts,          // workspace [CUDEFT_NREP*NPARTS]
+    double* sums,                // output [CUDEFT_NREP][f->n]
+    sample_sums* all             // output: sums of all replicates
   )
 {
-  const int n = f->n;
-  for (int i=0; i<CUDEFT_NREP*n; i++) {
-    sums[i] = 0.0;
-  }
-  memset(hits, 0, CUDEFT_MAX_BATCH_K*sizeof(int64_t));
-  memset(cells, 0, sizeof(double)*CUDEFT_MAX_NDIM*CUDEFT_GRID_NCELLS);
-
-  #pragma omp parallel
-  {
-    sample_sums mine;
-    memset(&mine, 0, sizeof(mine));
-    double mine_of_replicate[CUDEFT_NREP*CUDEFT_MAX_BATCH_K] = {0.0};
-    #pragma omp for schedule(static)
-    for (int r=0; r<CUDEFT_NREP; r++) {
-      memset(mine.sum, 0, sizeof(mine.sum));
-      add_samples(f, r, first, last, do_adapt, &mine);
-      for (int j=0; j<n; j++) {
-        mine_of_replicate[r*n + j] = mine.sum[j];
-      }
+  #pragma omp parallel for collapse(2) schedule(dynamic,1)
+  for (int r=0; r<CUDEFT_NREP; r++) {
+    for (int p=0; p<NPARTS; p++) {
+      const uint64_t begin = first + (last - first)*(uint64_t) p/NPARTS;
+      const uint64_t end   = first + (last - first)*(uint64_t) (p + 1)/NPARTS;
+      sample_sums part;
+      memset(&part, 0, sizeof(part));
+      add_samples(f, r, begin, end, do_adapt, &part);
+      parts[r*NPARTS + p] = part;
     }
-    #pragma omp critical
-    {
-      for (int i=0; i<CUDEFT_NREP*n; i++) {
-        sums[i] += mine_of_replicate[i];
+  }
+
+  memset(all, 0, sizeof(*all));
+  for (int r=0; r<CUDEFT_NREP; r++) {
+    double* sum = sums + r*f->n;
+    for (int j=0; j<f->n; j++) {
+      sum[j] = 0.0;
+    }
+    for (int p=0; p<NPARTS; p++) {
+      const sample_sums* part = &parts[r*NPARTS + p];
+      for (int j=0; j<f->n; j++) {
+        sum[j]       += part->sum[j];
+        all->hits[j] += part->hits[j];
       }
-      for (int j=0; j<n; j++) {
-        hits[j] += mine.hits[j];
-      }
-      for (int d=0; d<CUDEFT_MAX_NDIM; d++) {
-        for (int c=0; c<CUDEFT_GRID_NCELLS; c++) {
-          cells[d][c] += mine.cells[d][c];
+      if (do_adapt) {
+        for (int d=0; d<f->ndim; d++) {
+          for (int c=0; c<CUDEFT_GRID_NCELLS; c++) {
+            all->cells[d][c] += part->cells[d][c];
+          }
         }
       }
     }
   }
-  return CUDEFT_OK;
 }
 
 // All integrals of f to the requested error. logk and P_k are those of a
@@ -722,11 +724,15 @@ static int integrate(
   double weight[CUDEFT_MAX_BATCH_K];
   double sums[CUDEFT_NREP*CUDEFT_MAX_BATCH_K];
   double total[CUDEFT_NREP*CUDEFT_MAX_BATCH_K] = {0.0};
-  int64_t hits[CUDEFT_MAX_BATCH_K];
-  double cells[CUDEFT_MAX_NDIM][CUDEFT_GRID_NCELLS];
+  sample_sums all;
   cudeft_bucket bucket;
   cudeft_grid grid;
   cudeft_lattice lattice;
+  sample_sums* parts = (sample_sums*) malloc(CUDEFT_NREP*NPARTS*sizeof(sample_sums));
+  if (NULL == parts) {
+    log_error("cudeft: no memory for the sums of %d parts", CUDEFT_NREP*NPARTS);
+    return CUDEFT_ERROR;
+  }
 
   cudeft_make_uniform_grid(&grid);
   f->grid    = &grid;
@@ -744,22 +750,20 @@ static int integrate(
   // --- 1. ADAPT THE IMPORTANCE GRID ---
   for (int a=0; a<rounds->nadapt; a++) {
     cudeft_make_lattice(&lattice, f->ndim, rounds->seed, (uint64_t) (a + 1));
-    if (CUDEFT_OK != add_round(f, 0ULL, rounds->npoints, 1, sums, hits, cells)) {
-      return CUDEFT_ERROR;
-    }
+    add_round(f, 0ULL, rounds->npoints, 1, parts, sums, &all);
 
     int d = 0;
     if (CUDEFT_PMM_2LOOP == f->term) {
       // The two radial variables are alike and share one axis of the grid.
       for (int c=0; c<CUDEFT_GRID_NCELLS; c++) {
-        cells[0][c] = 0.5*(cells[0][c] + cells[1][c]);
+        all.cells[0][c] = 0.5*(all.cells[0][c] + all.cells[1][c]);
       }
-      cudeft_refine_axis(grid.edge[0], cells[0]);
+      cudeft_refine_axis(grid.edge[0], all.cells[0]);
       memcpy(grid.edge[1], grid.edge[0], sizeof(grid.edge[0]));
       d = 2;
     }
     for (; d<f->ndim; d++) {
-      cudeft_refine_axis(grid.edge[d], cells[d]);
+      cudeft_refine_axis(grid.edge[d], all.cells[d]);
     }
 
     if (NULL != logk) {
@@ -784,9 +788,7 @@ static int integrate(
       cudeft_fill_bucket(&bucket, logk, P_k, active, nactive, NULL, CUDEFT_LOG_QMIN,
                          log_cutoff);
     }
-    if (CUDEFT_OK != add_round(f, done, goal, 0, sums, hits, cells)) {
-      return CUDEFT_ERROR;
-    }
+    add_round(f, done, goal, 0, parts, sums, &all);
     done = goal;
 
     double max_excess = 0.0;
@@ -798,7 +800,7 @@ static int integrate(
       }
       const double error   = cudeft_replicate_error(total + i, n, done, &result[i]);
       const double allowed = cudeft_allowed_error(result[i], epsrel, epsabs[i]);
-      if (error <= allowed && (error > 0.0 || hits[a] > 0)) {
+      if (error <= allowed && (error > 0.0 || all.hits[a] > 0)) {
         continue;
       }
       const double excess = (allowed > 0.0) ? error/allowed : NO_ERROR_EXCESS;
@@ -810,6 +812,7 @@ static int integrate(
     goal    = cudeft_next_goal(done, max_excess, rounds->max_points);
   }
   f->n = n;
+  free(parts);
   return CUDEFT_OK;
 }
 
