@@ -16,60 +16,33 @@ static constexpr int MLMC_STRIDE   = 64;  // 1-in-64 exact FP64 control-variate 
 static constexpr int MLMC_MASK     = MLMC_STRIDE - 1;
 static constexpr uint32_t MAX_HARD_CAP = 2097152u; // 16 MB compacted hard buffer (chunks guarantee zero overflow)
 
+#define MAX_HORNER 0.10  // |u| up to which exp(u) is a polynomial
+
 // The importance grid in 32 bits
 typedef struct
 {
   float edge[CUDEFT_MAX_NDIM][GRID_NCELLS + 1];
 } grid_float;
 
-// Fast exact-FP64 P(k) evaluator: stores {P_i = exp(logP_i), slope_i} (same 16 B as {logP_i, slope_i}!).
-// Since exp(logP_i + u) = P_i * exp(u) with |u| <= dk*|slope| (~0.06 on 1024-pt grids),
-// an 8-FMA Horner polynomial for |u| <= 0.10 matches exp(u) to < 3e-15 (full FP64 precision)
-// at ~6x lower latency than libm exp(double) on RTX GPUs!
-struct LinearSpectrumPView64 {
-  const double2* __restrict__ ps_P; // .x = exp(logP[i]), .y = d(logP)/d(logk)
-  double logk0;
-  double dk;
-  double inv_dk;
-  int max_idx;
+// The linear spectrum in 64 bits
+typedef struct
+{
+  const double2* row;  // P of each row, and d ln P/d ln k after it [nrows]
+  double logk0;        // ln k of the first row
+  double dk;           // spacing in ln k
+  double inv_dk;       // 1/dk
+  int max_idx;         // last interval, nrows - 2
+} spectrum_double;
 
-  __device__ __forceinline__ double eval_P(double logk) const {
-    const double rel = logk - logk0;
-    int idx = static_cast<int>(floor(rel * inv_dk));
-    idx = (idx < 0) ? 0 : ((idx > max_idx) ? max_idx : idx);
-    const double2 ab = __ldg(&ps_P[idx]);
-    const double u = (rel - static_cast<double>(idx) * dk) * ab.y;
-    if (fabs(u) <= 0.10) {
-      double e = fma(u, 1.0 / 40320.0, 1.0 / 5040.0);
-      e = fma(u, e, 1.0 / 720.0);
-      e = fma(u, e, 1.0 / 120.0);
-      e = fma(u, e, 1.0 / 24.0);
-      e = fma(u, e, 1.0 / 6.0);
-      e = fma(u, e, 0.5);
-      e = fma(u, e, 1.0);
-      e = fma(u, e, 1.0);
-      return ab.x * e;
-    }
-    return ab.x * exp(u);
-  }
-};
-
-// Compact FP32 linear spectrum view for fast-path RTX evaluation
-struct LinearSpectrumView32 {
-  const float2* __restrict__ ps;
+// The linear spectrum in 32 bits
+typedef struct
+{
+  const float2* row;   // ln P of each row, and d ln P/d ln k after it [nrows]
   float logk0;
   float dk;
   float inv_dk;
   int max_idx;
-
-  __device__ __forceinline__ float eval(float logk) const {
-    const float rel = logk - logk0;
-    int idx = __float2int_rd(rel * inv_dk);
-    idx = (idx < 0) ? 0 : ((idx > max_idx) ? max_idx : idx);
-    const float2 ab = __ldg(&ps[idx]);
-    return fmaf(rel - static_cast<float>(idx) * dk, ab.y, ab.x);
-  }
-};
+} spectrum_float;
 
 // Active-k descriptor stored in device memory and cooperatively loaded into __shared__
 // (keeps kernel parameter block < 1 KB for CUDA 11.x+ compatibility and lower launch overhead!)

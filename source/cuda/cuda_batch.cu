@@ -84,6 +84,47 @@ static inline BispecTriangle32 make_bispec_triangle32(const cudeft_triangle& t) 
   return s;
 }
 
+// P(k) in 64 bits: exp(u) of the step u inside an interval is a polynomial of
+// order 8, exact to 3e-15 for |u| <= MAX_HORNER
+static __device__ __forceinline__ double linear_spectrum_double(
+    const spectrum_double& spec,
+    const double logk
+  )
+{
+  const double x = logk - spec.logk0;
+  int i = (int) floor(x*spec.inv_dk);
+  i = (i < 0) ? 0 : i;
+  i = (i > spec.max_idx) ? spec.max_idx : i;
+  const double2 row = __ldg(&spec.row[i]);
+  const double u    = (x - (double) i*spec.dk)*row.y;
+  if (fabs(u) <= MAX_HORNER) {
+    double e = fma(u, 1.0/40320.0, 1.0/5040.0);
+    e = fma(u, e, 1.0/720.0);
+    e = fma(u, e, 1.0/120.0);
+    e = fma(u, e, 1.0/24.0);
+    e = fma(u, e, 1.0/6.0);
+    e = fma(u, e, 0.5);
+    e = fma(u, e, 1.0);
+    e = fma(u, e, 1.0);
+    return row.x*e;
+  }
+  return row.x*exp(u);
+}
+
+// ln P(k) in 32 bits
+static __device__ __forceinline__ float ln_spectrum_float(
+    const spectrum_float& spec,
+    const float logk
+  )
+{
+  const float x = logk - spec.logk0;
+  int i = __float2int_rd(x*spec.inv_dk);
+  i = (i < 0) ? 0 : i;
+  i = (i > spec.max_idx) ? spec.max_idx : i;
+  const float2 row = __ldg(&spec.row[i]);
+  return fmaf(x - (float) i*spec.dk, row.y, row.x);
+}
+
 __device__ __forceinline__ double warp_sum(double v) {
   v += __shfl_down_sync(0xffffffffu, v, 16);
   v += __shfl_down_sync(0xffffffffu, v, 8);
@@ -181,31 +222,31 @@ static __device__ __forceinline__ void map_point_float(
 __device__ __forceinline__ void eval_1loop_mu_point(
     int is_quad,
     double rv, double r2, double mu,
-    double& k_f3, double& k_m, double& k_p,
-    double& ln_sm, double& ln_sp)
+    double* k_f3, double* k_m, double* k_p,
+    double* ln_sm, double* ln_sp)
 {
   // +q branch: smooth on [0, 1]
   const double rd_p = rv * mu;
   const double sp2 = 1.0 + 2.0 * rd_p + r2;
-  ln_sp = 0.5 * log(sp2);
+  *ln_sp = 0.5 * log(sp2);
   const double f2p = spt_fast::f2_from_dots(sp2, r2, -rd_p - r2);
-  k_p = is_quad ? (2.0 * f2p) : (2.0 * f2p * f2p);
+  *k_p = is_quad ? (2.0 * f2p) : (2.0 * f2p * f2p);
 
   // -q branch: exact smooth remap onto [0, min(1, 1/(2r))] (identical to mu for r <= 0.5!)
   const double mu_max = (rv > 0.5) ? (0.5 / rv) : 1.0;
   const double mu_m = mu * mu_max;
   const double rd_m = rv * mu_m;
   const double sm2 = (1.0 - 2.0 * rd_m) + r2;
-  ln_sm = 0.5 * log(sm2);
+  *ln_sm = 0.5 * log(sm2);
   const double f2m = spt_fast::f2_from_dots(sm2, r2, rd_m - r2);
-  k_m = mu_max * (is_quad ? (2.0 * f2m) : (2.0 * f2m * f2m));
+  *k_m = mu_max * (is_quad ? (2.0 * f2m) : (2.0 * f2m * f2m));
 
-  k_f3 = is_quad ? 0.0 : (6.0 * spt_fast::f3_closed_from_dots(1.0, r2, rd_p));
+  *k_f3 = is_quad ? 0.0 : (6.0 * spt_fast::f3_closed_from_dots(1.0, r2, rd_p));
 }
 
 __global__ void qmc_1loop_batch_kernel(
     int is_quad,
-    LinearSpectrumPView64 spec,
+    spectrum_double spec,
     const BatchKDesc* __restrict__ d_bk,
     const cudeft_grid* __restrict__ d_grid,
     cudeft_lattice lat,
@@ -291,11 +332,11 @@ __global__ void qmc_1loop_batch_kernel(
       const double rv = exp(lnr);
       const double r2 = rv * rv;
 
-      eval_1loop_mu_point(is_quad, rv, r2, mu_a, kf3_a, km_a, kp_a, lsm_a, lsp_a);
+      eval_1loop_mu_point(is_quad, rv, r2, mu_a, &kf3_a, &km_a, &kp_a, &lsm_a, &lsp_a);
       const double j1a = w1a * static_cast<double>(GRID_NCELLS);
       kf3_a *= j1a; km_a *= j1a; kp_a *= j1a;
 
-      eval_1loop_mu_point(is_quad, rv, r2, mu_b, kf3_b, km_b, kp_b, lsm_b, lsp_b);
+      eval_1loop_mu_point(is_quad, rv, r2, mu_b, &kf3_b, &km_b, &kp_b, &lsm_b, &lsp_b);
       const double j1b = w1b * static_cast<double>(GRID_NCELLS);
       kf3_b *= j1b; km_b *= j1b; kp_b *= j1b;
 
@@ -309,10 +350,10 @@ __global__ void qmc_1loop_batch_kernel(
         const double lk = s_bk.logk[ak];
         const double lnq = lk + lnr;
         if (lnq >= s_bk.log_qmin && lnq <= s_bk.log_cutoff) {
-          const double P_q = spec.eval_P(lnq);
+          const double P_q = linear_spectrum_double(spec, lnq);
           double inner = (kf3_a + kf3_b) * s_bk.P_k[ak];
-          inner += km_a * spec.eval_P(lk + lsm_a) + kp_a * spec.eval_P(lk + lsp_a);
-          inner += km_b * spec.eval_P(lk + lsm_b) + kp_b * spec.eval_P(lk + lsp_b);
+          inner += km_a * linear_spectrum_double(spec, lk + lsm_a) + kp_a * linear_spectrum_double(spec, lk + lsp_a);
+          inner += km_b * linear_spectrum_double(spec, lk + lsm_b) + kp_b * linear_spectrum_double(spec, lk + lsp_b);
           val = jac_r * s_bk.k3[ak] * P_q * inner;
           if (do_adapt) {
             adapt_energy += val * val * s_bk.adapt_w[ak];
@@ -380,22 +421,22 @@ __device__ __forceinline__ bool is_hard_2loop_f(
 }
 
 __device__ __forceinline__ double eval_2loop_k_from_kernels64(
-    const LinearSpectrumPView64& spec,
+    const spectrum_double& spec,
     const two_loops_double& ker,
     double logk, double P_k, double lnr1, double lnr2)
 {
-  const double P12 = spec.eval_P(logk + lnr1) * spec.eval_P(logk + lnr2);
+  const double P12 = linear_spectrum_double(spec, logk + lnr1) * linear_spectrum_double(spec, logk + lnr2);
   double inner = ker.closed * P_k;
   #pragma unroll
   for (int j = 0; j < 4; j++) {
     if (ker.has_P42 & (1u << j)) {
-      inner += ker.P42[j] * spec.eval_P(logk + ker.ln_P42[j]);
+      inner += ker.P42[j] * linear_spectrum_double(spec, logk + ker.ln_P42[j]);
     }
   }
   #pragma unroll
   for (int j = 0; j < 4; j++) {
     if (ker.has_P33 & (1u << j)) {
-      inner += ker.P33[j] * spec.eval_P(logk + ker.ln_P33[j]);
+      inner += ker.P33[j] * linear_spectrum_double(spec, logk + ker.ln_P33[j]);
     }
   }
   return P12 * inner;
@@ -403,7 +444,7 @@ __device__ __forceinline__ double eval_2loop_k_from_kernels64(
 
 // Pure-FP32 2-loop per-k evaluation: ZERO FP64 exp(), overflow-proof via P(s)/P(k) factoring!
 __device__ __forceinline__ float eval_2loop_k_from_kernels32_pure(
-    const LinearSpectrumView32& spec32,
+    const spectrum_float& spec32,
     const two_loops_float& ker,
     float logk, float log_Pk, float log_jac, float lnr1, float lnr2)
 {
@@ -411,16 +452,16 @@ __device__ __forceinline__ float eval_2loop_k_from_kernels32_pure(
   #pragma unroll
   for (int j = 0; j < 4; j++) {
     if (ker.has_P42 & (1u << j)) {
-      inner = fmaf(ker.P42[j], __expf(spec32.eval(logk + ker.ln_P42[j]) - log_Pk), inner);
+      inner = fmaf(ker.P42[j], __expf(ln_spectrum_float(spec32, logk + ker.ln_P42[j]) - log_Pk), inner);
     }
   }
   #pragma unroll
   for (int j = 0; j < 4; j++) {
     if (ker.has_P33 & (1u << j)) {
-      inner = fmaf(ker.P33[j], __expf(spec32.eval(logk + ker.ln_P33[j]) - log_Pk), inner);
+      inner = fmaf(ker.P33[j], __expf(ln_spectrum_float(spec32, logk + ker.ln_P33[j]) - log_Pk), inner);
     }
   }
-  const float log_p = log_jac + 6.0f * logk + spec32.eval(logk + lnr1) + spec32.eval(logk + lnr2) + log_Pk;
+  const float log_p = log_jac + 6.0f * logk + ln_spectrum_float(spec32, logk + lnr1) + ln_spectrum_float(spec32, logk + lnr2) + log_Pk;
   return inner * __expf(log_p);
 }
 
@@ -430,33 +471,33 @@ __device__ __forceinline__ bool map_and_check_2loop32(
     const grid_float& grid32,
     float lnr_lo_f, float L_f,
     int r, uint64_t gidx,
-    float& lnr1_f, float& lnr2_f, float& r1f, float& r2f,
-    float& Af, float& Bf, float& Cf, float& log_jac_f)
+    float* lnr1_f, float* lnr2_f, float* r1f, float* r2f,
+    float* Af, float* Bf, float* Cf, float* log_jac_f)
 {
   constexpr float PREF_2L_HALF_F = static_cast<float>(0.5 / (4.0 * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI));
   float x[5], gjac;
   map_point_float(5, lat, grid32, r, gidx, x, &gjac);
   const float ua = fmaf(L_f, x[0], lnr_lo_f);
   const float ub = fmaf(L_f, x[1], lnr_lo_f);
-  lnr1_f = fminf(ua, ub);
-  lnr2_f = fmaxf(ua, ub);
+  *lnr1_f = fminf(ua, ub);
+  *lnr2_f = fmaxf(ua, ub);
   const float mu1 = x[2];
   const float mu2 = fmaf(2.0f, x[3], -1.0f);
   const float cphi = __cosf(3.14159265358979323846f * x[4]);
   const float s1 = sqrtf(fmaxf(0.0f, 1.0f - mu1 * mu1));
   const float s2 = sqrtf(fmaxf(0.0f, 1.0f - mu2 * mu2));
-  r1f = __expf(lnr1_f);
-  r2f = __expf(lnr2_f);
-  Af = r1f * mu1;
-  Bf = r2f * mu2;
-  Cf = r1f * r2f * fmaf(s1 * s2, cphi, mu1 * mu2);
-  log_jac_f = __logf(PREF_2L_HALF_F * L_f * L_f * gjac) + 3.0f * (lnr1_f + lnr2_f);
-  return is_hard_2loop_f(r1f, r2f, Af, Bf, Cf);
+  *r1f = __expf((*lnr1_f));
+  *r2f = __expf((*lnr2_f));
+  *Af = (*r1f) * mu1;
+  *Bf = (*r2f) * mu2;
+  *Cf = (*r1f) * (*r2f) * fmaf(s1 * s2, cphi, mu1 * mu2);
+  *log_jac_f = __logf(PREF_2L_HALF_F * L_f * L_f * gjac) + 3.0f * ((*lnr1_f) + (*lnr2_f));
+  return is_hard_2loop_f((*r1f), (*r2f), (*Af), (*Bf), (*Cf));
 }
 
 // Pure-FP64 2-loop multi-k batched QMC kernel (used on fast-FP64 GPUs AND for adaptation)
 __global__ void qmc_2loop_batch_fp64_kernel(
-    LinearSpectrumPView64 spec,
+    spectrum_double spec,
     const BatchKDesc* __restrict__ d_bk,
     const cudeft_grid* __restrict__ d_grid,
     cudeft_lattice lat,
@@ -575,7 +616,7 @@ __global__ void qmc_2loop_batch_fp64_kernel(
 // Kernel 1 (RTX fast FP32 path): ZERO double trig/exp/SPT!
 // Evaluates !hard samples in pure FP32; warp-compacts hard (r, gidx) into d_hard_buf!
 __global__ void qmc_2loop_batch_fp32_compact_kernel(
-    LinearSpectrumView32 spec32,
+    spectrum_float spec32,
     const BatchKDesc* __restrict__ d_bk,
     const grid_float* __restrict__ d_grid32,
     cudeft_lattice lat,
@@ -623,7 +664,7 @@ __global__ void qmc_2loop_batch_fp32_compact_kernel(
       float r1f, r2f, Af, Bf, Cf;
       const bool hard = map_and_check_2loop32(
           lat, s_grid32, s_bk.lnr_lo_f, s_bk.L_f, r, gidx,
-          lnr1_f, lnr2_f, r1f, r2f, Af, Bf, Cf, log_jac_f);
+          &lnr1_f, &lnr2_f, &r1f, &r2f, &Af, &Bf, &Cf, &log_jac_f);
       // Skip points outside [log_qmin, log_cutoff] for ALL active k in this sorted bucket!
       const bool in_range = (s_bk.logk_f[nk - 1] + lnr1_f >= s_bk.log_qmin_f - 1e-4f) &&
                             (s_bk.logk_f[0]      + lnr2_f <= s_bk.log_cutoff_f + 1e-4f);
@@ -681,7 +722,7 @@ __global__ void qmc_2loop_batch_fp32_compact_kernel(
 
 // Kernel 2 (Compacted FP64 hard points ONLY): 100% active lanes + spp_h batching (8x fewer block loads & atomics!)
 __global__ void qmc_2loop_hard_fp64_kernel(
-    LinearSpectrumPView64 spec,
+    spectrum_double spec,
     const BatchKDesc* __restrict__ d_bk,
     const cudeft_grid* __restrict__ d_grid,
     cudeft_lattice lat,
@@ -769,8 +810,8 @@ __global__ void qmc_2loop_hard_fp64_kernel(
 // Kernel 3 (Dedicated strided 1-in-MLMC_STRIDE control variate):
 // Launches ONLY n_corr = n_pts / MLMC_STRIDE points -> 100% active warp lanes (64x fewer warps!)
 __global__ void qmc_2loop_mlmc_diff_kernel(
-    LinearSpectrumPView64 spec,
-    LinearSpectrumView32 spec32,
+    spectrum_double spec,
+    spectrum_float spec32,
     const BatchKDesc* __restrict__ d_bk,
     const cudeft_grid* __restrict__ d_grid,
     const grid_float* __restrict__ d_grid32,
@@ -820,7 +861,7 @@ __global__ void qmc_2loop_mlmc_diff_kernel(
       float r1f, r2f, Af, Bf, Cf;
       const bool hard = map_and_check_2loop32(
           lat, s_grid32, s_bk.lnr_lo_f, s_bk.L_f, r, gidx,
-          lnr1_f, lnr2_f, r1f, r2f, Af, Bf, Cf, log_jac_f);
+          &lnr1_f, &lnr2_f, &r1f, &r2f, &Af, &Bf, &Cf, &log_jac_f);
       if (!hard) {
         do_diff = true;
         kernels_two_loops_float(r1f, r2f, Af, Bf, Cf, &ker32);
@@ -892,7 +933,7 @@ __global__ void qmc_2loop_mlmc_diff_kernel(
 // -----------------------------------------------------------------------------
 
 __device__ __forceinline__ double eval_bispec_sym64(
-    const LinearSpectrumPView64& spec, const cudeft_triangle& t,
+    const spectrum_double& spec, const cudeft_triangle& t,
     double u, double mu, double cphi, double L)
 {
   const double q = exp(u);
@@ -909,13 +950,13 @@ __device__ __forceinline__ double eval_bispec_sym64(
   const double m2 = t.k2_2 + q2 - 2.0 * d2, p2 = t.k2_2 + q2 + 2.0 * d2;
   const double m3 = t.k3_2 + q2 - 2.0 * d3, p3 = t.k3_2 + q2 + 2.0 * d3;
 
-  const double P_q = spec.eval_P(u);
-  const double Pm1 = (m1 > 0.0) ? spec.eval_P(0.5 * log(m1)) : 0.0;
-  const double Pm2 = (m2 > 0.0) ? spec.eval_P(0.5 * log(m2)) : 0.0;
-  const double Pm3 = (m3 > 0.0) ? spec.eval_P(0.5 * log(m3)) : 0.0;
-  const double Pp1 = (p1 > 0.0) ? spec.eval_P(0.5 * log(p1)) : 0.0;
-  const double Pp2 = (p2 > 0.0) ? spec.eval_P(0.5 * log(p2)) : 0.0;
-  const double Pp3 = (p3 > 0.0) ? spec.eval_P(0.5 * log(p3)) : 0.0;
+  const double P_q = linear_spectrum_double(spec, u);
+  const double Pm1 = (m1 > 0.0) ? linear_spectrum_double(spec, 0.5 * log(m1)) : 0.0;
+  const double Pm2 = (m2 > 0.0) ? linear_spectrum_double(spec, 0.5 * log(m2)) : 0.0;
+  const double Pm3 = (m3 > 0.0) ? linear_spectrum_double(spec, 0.5 * log(m3)) : 0.0;
+  const double Pp1 = (p1 > 0.0) ? linear_spectrum_double(spec, 0.5 * log(p1)) : 0.0;
+  const double Pp2 = (p2 > 0.0) ? linear_spectrum_double(spec, 0.5 * log(p2)) : 0.0;
+  const double Pp3 = (p3 > 0.0) ? linear_spectrum_double(spec, 0.5 * log(p3)) : 0.0;
 
   double acc = bispectrum_closed_double(
       t.k1_2, t.k2_2, t.k3_2, t.k1dk2, t.k1dk3, t.k2dk3,
@@ -934,13 +975,13 @@ __device__ __forceinline__ double eval_bispec_sym64(
 // Deterministic FP32 bispectrum point mapper + is_hard + evaluator (ZERO double ops!)
 // Called identically in Kernel 1 (fp32_compact) and Kernel 3 (mlmc_diff) -> 100% exact partition!
 __device__ __forceinline__ bool eval_bispec_point32(
-    const LinearSpectrumView32& spec32,
+    const spectrum_float& spec32,
     const BispecTriangle32& t,
     const cudeft_lattice& lat,
     const grid_float& grid32,
     float xl_f, float L_f,
     int r, uint64_t gidx,
-    float& val_out)
+    float* val_out)
 {
   float x[3], gjac;
   map_point_float(3, lat, grid32, r, gidx, x, &gjac);
@@ -967,17 +1008,17 @@ __device__ __forceinline__ bool eval_bispec_point32(
   const float sc = fmaxf(t.kmax2_s, q2) * 5e-5f;
   if (q_s < 0.015f * t.kmin_s || q_s > 45.0f * t.kmax_s ||
       m1 < sc || m2 < sc || m3 < sc || p1 < sc || p2 < sc || p3 < sc) {
-    val_out = 0.0f;
+    *val_out = 0.0f;
     return true; // hard!
   }
 
-  const float P_q = __expf(spec32.eval(u));
-  const float Pm1 = (m1 > 0.0f) ? __expf(spec32.eval(t.lnk1 + 0.5f * __logf(m1))) * t.pscale : 0.0f;
-  const float Pm2 = (m2 > 0.0f) ? __expf(spec32.eval(t.lnk1 + 0.5f * __logf(m2))) * t.pscale : 0.0f;
-  const float Pm3 = (m3 > 0.0f) ? __expf(spec32.eval(t.lnk1 + 0.5f * __logf(m3))) * t.pscale : 0.0f;
-  const float Pp1 = (p1 > 0.0f) ? __expf(spec32.eval(t.lnk1 + 0.5f * __logf(p1))) * t.pscale : 0.0f;
-  const float Pp2 = (p2 > 0.0f) ? __expf(spec32.eval(t.lnk1 + 0.5f * __logf(p2))) * t.pscale : 0.0f;
-  const float Pp3 = (p3 > 0.0f) ? __expf(spec32.eval(t.lnk1 + 0.5f * __logf(p3))) * t.pscale : 0.0f;
+  const float P_q = __expf(ln_spectrum_float(spec32, u));
+  const float Pm1 = (m1 > 0.0f) ? __expf(ln_spectrum_float(spec32, t.lnk1 + 0.5f * __logf(m1))) * t.pscale : 0.0f;
+  const float Pm2 = (m2 > 0.0f) ? __expf(ln_spectrum_float(spec32, t.lnk1 + 0.5f * __logf(m2))) * t.pscale : 0.0f;
+  const float Pm3 = (m3 > 0.0f) ? __expf(ln_spectrum_float(spec32, t.lnk1 + 0.5f * __logf(m3))) * t.pscale : 0.0f;
+  const float Pp1 = (p1 > 0.0f) ? __expf(ln_spectrum_float(spec32, t.lnk1 + 0.5f * __logf(p1))) * t.pscale : 0.0f;
+  const float Pp2 = (p2 > 0.0f) ? __expf(ln_spectrum_float(spec32, t.lnk1 + 0.5f * __logf(p2))) * t.pscale : 0.0f;
+  const float Pp3 = (p3 > 0.0f) ? __expf(ln_spectrum_float(spec32, t.lnk1 + 0.5f * __logf(p3))) * t.pscale : 0.0f;
 
   float acc = bispectrum_closed_float(
       1.0f, t.k2_2, t.k3_2, t.k1dk2, t.k1dk3, t.k2dk3,
@@ -990,13 +1031,13 @@ __device__ __forceinline__ bool eval_bispec_point32(
       1.0f, t.k2_2, t.k3_2, t.k1dk2, t.k1dk3, t.k2dk3, t.P1s, t.P2s, t.P3s,
       q2, -d1, -d2, -d3, p1, p2, p3, m1, m2, Pp1, Pp2, Pp3, Pm1, Pm2);
 
-  val_out = gjac * (L_f * static_cast<float>(1.0 / (4.0 * CUDEFT_PI * CUDEFT_PI))) * (q * q * q) * P_q * (acc * t.inv_pscale2);
+  *val_out = gjac * (L_f * static_cast<float>(1.0 / (4.0 * CUDEFT_PI * CUDEFT_PI))) * (q * q * q) * P_q * (acc * t.inv_pscale2);
   return false; // not hard
 }
 
 // Pure-FP64 batched 3D bispectrum QMC kernel (used on fast-FP64 GPUs AND for adaptation)
 __global__ void qmc_bispec_fp64_kernel(
-    LinearSpectrumPView64 spec,
+    spectrum_double spec,
     const cudeft_triangle* __restrict__ tris,
     const cudeft_grid* __restrict__ grids,
     const int* __restrict__ active_ids,
@@ -1072,7 +1113,7 @@ __global__ void qmc_bispec_fp64_kernel(
 // Pure FP32, compact registers, warp-compacts the ~1.5% hard points into d_hard_buf!
 __global__ __launch_bounds__(BLOCK_THREADS, 3)
 void qmc_bispec_fp32_compact_kernel(
-    LinearSpectrumView32 spec32,
+    spectrum_float spec32,
     const BispecTriangle32* __restrict__ tris32,
     const grid_float* __restrict__ grids32,
     const int* __restrict__ active_ids,
@@ -1112,7 +1153,7 @@ void qmc_bispec_fp32_compact_kernel(
     bool is_hard = false;
     if (active) {
       float vf = 0.0f;
-      is_hard = eval_bispec_point32(spec32, t, lat, s_grid32, xl_f, L_f, r, gidx, vf);
+      is_hard = eval_bispec_point32(spec32, t, lat, s_grid32, xl_f, L_f, r, gidx, &vf);
       if (!is_hard && isfinite(vf)) {
         acc_t += static_cast<double>(vf);
       }
@@ -1142,7 +1183,7 @@ void qmc_bispec_fp32_compact_kernel(
 
 // Bispectrum Kernel 2 (Compacted FP64 hard points ONLY): 100% warp lane utilization!
 __global__ void qmc_bispec_hard_fp64_kernel(
-    LinearSpectrumPView64 spec,
+    spectrum_double spec,
     const cudeft_triangle* __restrict__ tris,
     const cudeft_grid* __restrict__ grids,
     const int* __restrict__ active_ids,
@@ -1191,8 +1232,8 @@ __global__ void qmc_bispec_hard_fp64_kernel(
 // Bispectrum Kernel 3 (Dedicated strided 1-in-MLMC_STRIDE control variate):
 // Launches ONLY n_corr = n_pts / 64 points -> 100% active warp lanes (64x fewer warps!)
 __global__ void qmc_bispec_mlmc_diff_kernel(
-    LinearSpectrumPView64 spec,
-    LinearSpectrumView32 spec32,
+    spectrum_double spec,
+    spectrum_float spec32,
     const cudeft_triangle* __restrict__ tris,
     const BispecTriangle32* __restrict__ tris32,
     const cudeft_grid* __restrict__ grids,
@@ -1235,7 +1276,7 @@ __global__ void qmc_bispec_mlmc_diff_kernel(
     const uint64_t gidx = i_start + coff * static_cast<uint64_t>(MLMC_STRIDE);
 
     float vf = 0.0f;
-    const bool hard = eval_bispec_point32(spec32, t32, lat, s_grid32, xl_f, L_f, r, gidx, vf);
+    const bool hard = eval_bispec_point32(spec32, t32, lat, s_grid32, xl_f, L_f, r, gidx, &vf);
     if (!hard) {
       double x[3], gjac;
       int cell[3];
@@ -1424,8 +1465,8 @@ static inline void compute_rep_stats(
 // Solve a single bucket of <= MAX_BATCH_K wavenumbers for term "1", "quad", or "2"
 static inline void run_pmm_bucket(
     int gpu_id, PmmWorkerCache& wc,
-    const LinearSpectrumPView64& spec64,
-    const LinearSpectrumView32& spec32,
+    const spectrum_double& spec64,
+    const spectrum_float& spec32,
     const std::vector<double>& logk_b,
     const std::vector<double>& Pk_b,
     const std::vector<double>& epsabs_b,
@@ -1834,8 +1875,8 @@ static inline int run_pmm_batched(
     const int gpu_id = tid % num_gpus;
     cudaSetDevice(gpu_id);
 
-    LinearSpectrumPView64 sv64{cache.spec[gpu_id].d_ps64, logk0, step, inv_dk, size - 2};
-    LinearSpectrumView32 sv32{cache.spec[gpu_id].d_ps32, static_cast<float>(logk0), static_cast<float>(step), static_cast<float>(inv_dk), size - 2};
+    spectrum_double sv64{cache.spec[gpu_id].d_ps64, logk0, step, inv_dk, size - 2};
+    spectrum_float sv32{cache.spec[gpu_id].d_ps32, static_cast<float>(logk0), static_cast<float>(step), static_cast<float>(inv_dk), size - 2};
     PmmWorkerCache& wc = cache.pmm[tid];
 
     #pragma omp for schedule(dynamic)
@@ -1900,8 +1941,8 @@ static inline int run_bispec_1loop_chunk(
   cudaMemcpyAsync(bc.d_tris, tris.data(), n_tri * sizeof(cudeft_triangle), cudaMemcpyHostToDevice, stream);
   cudaMemcpyAsync(bc.d_tris32, tris32.data(), n_tri * sizeof(BispecTriangle32), cudaMemcpyHostToDevice, stream);
 
-  LinearSpectrumPView64 sv64{cache.spec[gpu_id].d_ps64, logk0, step, inv_dk, size - 2};
-  LinearSpectrumView32 sv32{cache.spec[gpu_id].d_ps32, static_cast<float>(logk0), static_cast<float>(step), static_cast<float>(inv_dk), size - 2};
+  spectrum_double sv64{cache.spec[gpu_id].d_ps64, logk0, step, inv_dk, size - 2};
+  spectrum_float sv32{cache.spec[gpu_id].d_ps32, static_cast<float>(logk0), static_cast<float>(step), static_cast<float>(inv_dk), size - 2};
 
   cudeft_grid uniform;
   cudeft_make_uniform_grid(&uniform);
