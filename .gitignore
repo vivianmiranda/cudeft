@@ -1,25 +1,14 @@
 # Products of the build
 build/
 dist/
-*.egg-info/
-_deps/
-CMakeCache.txt
-CMakeFiles/
-CMakeScripts/
-Testing/
-Makefile
-cmake_install.cmake
-install_manifest.txt
-compile_commands.json
-CTestTestfile.cmake
-CMakeLists.txt.user
-CMakeUserPresets.json
 
 # Python
 __pycache__/
 *.pyc
-*.so
-.pytest_cache/
+
+# Figures and tables of the examples
+python/examples/*.png
+python/examples/matter_boost_tables/
 
 # macOS and synchronization programs
 .DS_Store

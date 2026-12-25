@@ -42,15 +42,13 @@ if(CUDEFT_GPU)
   endif()
   enable_language(CUDA)
   set(CMAKE_CUDA_STANDARD 17)
-  set(CMAKE_CUDA_SEPARABLE_COMPILATION OFF)
-  find_package(CUDAToolkit REQUIRED)
 
   add_library(cudeft_cuda STATIC source/cuda/cuda_batch.cu)
   target_include_directories(cudeft_cuda PRIVATE source source/cuda)
   target_compile_options(cudeft_cuda PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:-O3 -Xcompiler=-fopenmp>)
+    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
   target_compile_definitions(cudeft_cuda PUBLIC CUDEFT_HAS_BATCH_GPU)
-  target_link_libraries(cudeft_cuda PUBLIC CUDA::cudart OpenMP::OpenMP_CXX)
+  target_link_libraries(cudeft_cuda PRIVATE OpenMP::OpenMP_CXX)
 endif()
 
 # --- 2. THE PYTHON MODULE (_cudeft) ---

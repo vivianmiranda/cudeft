@@ -12,24 +12,7 @@ if(IS_DIRECTORY "$ENV{ROOTDIR}/.local")
   list(APPEND CMAKE_PREFIX_PATH "$ENV{ROOTDIR}/.local")
 endif()
 
-# Help CMake locate Homebrew libomp / armadillo / spdlog on macOS
-if(APPLE)
-  foreach(_brew_root /opt/homebrew /usr/local)
-    if(IS_DIRECTORY "${_brew_root}")
-      list(APPEND CMAKE_PREFIX_PATH "${_brew_root}")
-    endif()
-    if(IS_DIRECTORY "${_brew_root}/opt/libomp" AND NOT OpenMP_C_FLAGS)
-      list(APPEND CMAKE_PREFIX_PATH "${_brew_root}/opt/libomp")
-      set(OpenMP_C_FLAGS "-Xpreprocessor -fopenmp -I${_brew_root}/opt/libomp/include")
-      set(OpenMP_CXX_FLAGS "-Xpreprocessor -fopenmp -I${_brew_root}/opt/libomp/include")
-      set(OpenMP_C_LIB_NAMES "omp")
-      set(OpenMP_CXX_LIB_NAMES "omp")
-      set(OpenMP_omp_LIBRARY "${_brew_root}/opt/libomp/lib/libomp.dylib")
-    endif()
-  endforeach()
-endif()
-
-find_package(Python 3.10 REQUIRED
+find_package(Python 3.10...<3.13 REQUIRED
   COMPONENTS Interpreter Development.Module NumPy)
 find_package(pybind11 CONFIG REQUIRED)
 find_package(OpenMP REQUIRED COMPONENTS C CXX)
@@ -53,8 +36,9 @@ if(CUDEFT_ALLOW_FETCHCONTENT AND NOT CARMA_INCLUDE_DIR)
 endif()
 
 if(NOT CARMA_INCLUDE_DIR)
-  message(FATAL_ERROR "CARMA header (carma.h) not found. Add its folder to "
-    "CMAKE_PREFIX_PATH, or enable CUDEFT_ALLOW_FETCHCONTENT=ON.")
+  message(FATAL_ERROR "The header of CARMA (carma.h) was not found. Add its "
+    "folder to the environment variable CMAKE_PREFIX_PATH, or let the build "
+    "download it: remove -Ccmake.define.CUDEFT_ALLOW_FETCHCONTENT=OFF")
 endif()
 
 add_library(cudeft_dependencies INTERFACE)
