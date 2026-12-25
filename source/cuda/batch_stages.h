@@ -75,7 +75,7 @@ typedef struct
 
 // ---------------------------------------------------------------------------
 // The loop momenta of a sample of two loops, from its point x after the
-// importance grid (source/README.md, section The variables of the samples)
+// importance grid (source/README.md, section The two-loop samples)
 //
 // The five variables, each in [0, 1]:
 //   - x[0], x[1]: ln r_a and ln r_b, each lnr_lo + lnr_range x on the range

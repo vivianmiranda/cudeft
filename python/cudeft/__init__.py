@@ -57,7 +57,8 @@ Units
 -----
 Every input is a logarithm: ln k with k in h/Mpc, and ln P with P in
 (Mpc/h)^3. The results are in (Mpc/h)^3 for p_mm and in (Mpc/h)^6 for
-b_mmm, with every factor of the integrals included. They belong to the
+the terms "0" and "1" of b_mmm (its shapes have two more powers of k, so
+(Mpc/h)^4), with every factor of the integrals included. They belong to the
 linear spectrum of the call, so to its redshift.
 
 Samples and errors
@@ -310,7 +311,8 @@ def p_mm(
                      error if there is none.
 
                      The processor uses all its cores through OpenMP, a
-                     library that divides loops among them. Set the
+                     standard of compiler directives and a run-time library
+                     that divides loops among threads. Set the
                      environment variable OMP_NUM_THREADS before Python
                      starts to use fewer. Its results have the same bits for
                      any number of threads.
@@ -444,7 +446,8 @@ def b_mmm(
 
     Returns:
       a new 1D float64 array [ntri]: the term of each triangle, in the order
-      of the input, in (Mpc/h)^6, with every factor included.
+      of the input, in (Mpc/h)^6 for "0" and "1" and in (Mpc/h)^4 for the
+      shapes, with every factor included.
 
     Raises:
       ValueError from this module for an unknown term, an argument without

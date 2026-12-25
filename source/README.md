@@ -18,13 +18,17 @@ its own, [cuda/README.md](cuda/README.md).
     2. [The power spectrum at one loop](#one_loop)
     3. [The power spectrum at two loops](#two_loops)
     4. [The bispectrum](#bispectrum)
-    5. [Open momenta and their regions](#regions)
+    5. [Counterterm shapes of the bispectrum](#shapes)
+    6. [Open momenta and their regions](#regions)
+    7. [The images of B222](#images)
 3. [The samples](#part_samples)
     1. [Momenta in units of k](#units_of_k)
     2. [The variables of the samples](#variables)
-    3. [Buckets of wavenumbers](#buckets)
-    4. [The lattice rule](#lattice)
-    5. [The kernels as groups of momenta](#groups)
+    3. [The two-loop samples](#two_loop_samples)
+    4. [The bispectrum samples](#bispectrum_samples)
+    5. [Buckets of wavenumbers](#buckets)
+    6. [The lattice rule](#lattice)
+    7. [The kernels as groups of momenta](#groups)
 4. [Errors, rounds and the importance grid](#part_accuracy)
     1. [Replicates and errors](#errors)
     2. [Rounds](#rounds)
@@ -99,7 +103,7 @@ function by function.
 | `p_mm` | `"2"` | 2 | two loops, $`P_{15} + P_{24} + P_{33a} + P_{33b}`$, equations (8) to (11) | 5 |
 | `b_mmm` | `"0"` | 0 | tree level, equation (13) | none |
 | `b_mmm` | `"1"` | 1 | one loop, $`B_{222} + B_{321a} + B_{321b} + B_{411}`$, equations (14) to (17) | 3 |
-| `b_mmm` | `"soundspeed"`, `"quad1"`, `"quad2"`, `"quad3"` | 2 to 5 | shapes of the counterterms, equations (18) to (20) | none |
+| `b_mmm` | `"soundspeed"`, `"quad1"`, `"quad2"`, `"quad3"` | 2 to 5 | shapes of the counterterms, equations (18) to (20) ([Counterterm shapes of the bispectrum](#shapes)) | none |
 
 # The integrals <a name="part_integrals"></a>
 
@@ -145,32 +149,37 @@ puts $`m`$ legs into a group $`\mathbf{a}`$ and the other $`n - m`$ into a group
 $`\mathbf{b}`$. Then
 
 ```math
-F_n = \frac{1}{(2n+3)(n-1)} \sum_{\text{splits}} w_m \left[(2n+1)A + 2B\right] ,
+F_n = \frac{1}{(2n+3)(n-1)} \sum_{\text{splits}} w_m \left[(2n+1)\mathcal{A} + 2\mathcal{B}\right] ,
 \qquad
-G_n = \frac{1}{(2n+3)(n-1)} \sum_{\text{splits}} w_m \left[3A + 2nB\right] ,
+G_n = \frac{1}{(2n+3)(n-1)} \sum_{\text{splits}} w_m \left[3\mathcal{A} + 2n\mathcal{B}\right] ,
 \tag{3}
 ```
 
 ```math
-A = \tfrac{1}{2}\left[G_a F_b \left(1 + \frac{\mathbf{a}\cdot\mathbf{b}}{a^2}\right)
+\mathcal{A} = \tfrac{1}{2}\left[G_a F_b \left(1 + \frac{\mathbf{a}\cdot\mathbf{b}}{a^2}\right)
 + F_a G_b \left(1 + \frac{\mathbf{a}\cdot\mathbf{b}}{b^2}\right)\right] ,
 \qquad
-B = G_a G_b\, \frac{(\mathbf{a}\cdot\mathbf{b})\, |\mathbf{a}+\mathbf{b}|^2}{2 a^2 b^2} ,
+\mathcal{B} = G_a G_b\, \frac{(\mathbf{a}\cdot\mathbf{b})\, |\mathbf{a}+\mathbf{b}|^2}{2 a^2 b^2} ,
 \qquad
 w_m = \frac{2\, m!\, (n-m)!}{n!} .
 \tag{4}
 ```
 
 Here $`F_a`$ and $`G_a`$ are the kernels of the group $`\mathbf{a}`$ with its own
-legs. The weight $`w_m`$ counts how often the split appears among the $`n!`$
-orders of the legs, for a split counted once (not once for each of its two
-orders).
+legs. Of the $`n!`$ orders of the legs, $`m!\,(n-m)!`$ put the legs of
+$`\mathbf{a}`$ first. $`w_m`$ is twice this fraction: the sum lists each split
+once, and the 2 counts its two orders $`(\mathbf{a}, \mathbf{b})`$ and
+$`(\mathbf{b}, \mathbf{a})`$. [spt_kernels.h](spt_kernels.h) writes
+$`\mathcal{A}`$ and $`\mathcal{B}`$ as `A` and `B`. They are not the functions
+$`\alpha`$ and $`\beta`$ of the review arXiv:astro-ph/0112551, which have other
+factors.
 
 **Example.** For $`n = 3`$ the prefactor is $`1/(9 \cdot 2) = 1/18`$, and each
 split into one leg and two has $`w_1 = 2 \cdot 1! \cdot 2!/3! = 2/3`$. So
-$`F_3 = (1/27) \sum [7A + 2B]`$ over the three splits. `finish_order3` of
-[spt_kernels.h](spt_kernels.h) writes this as $`(7/54)\,\alpha + (2/54)\,\beta`$,
-with $`\alpha = 2A`$ and $`\beta = 2B`$ summed over the splits.
+$`F_3 = (1/27) \sum [7\mathcal{A} + 2\mathcal{B}]`$ over the three splits.
+`finish_order3` of [spt_kernels.h](spt_kernels.h) writes this as
+`(7/54)*alpha + (2/54)*beta`, where its sums `alpha` and `beta` hold
+$`2\mathcal{A}`$ and $`2\mathcal{B}`$, summed over the splits.
 
 [The kernels as groups of momenta](#groups) shows how the code evaluates
 equation (3) cheaply.
@@ -187,7 +196,7 @@ P_{mm}(k) = P(k) + P_{\text{1-loop}}(k) + P_{\text{2-loop}}(k) + \text{counterte
 Each order of the series grows with the growth factor $`D(z)`$: the linear term
 as $`D^2`$, one loop as $`D^4`$, two loops as $`D^6`$. The code computes the loops
 at the redshift of the input spectrum, and the caller rescales them
-([README.md](../README.md#main_example)).
+([README.md](../README.md#redshift)).
 
 **One loop, term "1".** $`P_{\text{1-loop}} = P_{22} + P_{13}`$, with
 
@@ -213,8 +222,9 @@ P(q)\, P(|\mathbf{k}-\mathbf{q}|) .
 
 It is a shape, not a part of $`P_{mm}`$: a counterterm of the effective field
 theory multiplies it by a coefficient that a fit or a simulation gives. The
-code computes it with the same samples and code as $`P_{22}`$ and has no closed
-term for it.
+code computes it with the same samples and code as $`P_{22}`$. It has no term like
+$`P_{13}`$, a closed term ([Open momenta and their regions](#regions) defines
+closed and open).
 
 ## The power spectrum at two loops <a name="two_loops"></a>
 
@@ -320,10 +330,16 @@ F_4(\mathbf{q}, -\mathbf{q}, -\mathbf{k}_1, -\mathbf{k}_2)\, P(q) + \text{2 perm
 \tag{17}
 ```
 
-**Counterterm shapes.** These terms have no integral. Each is the shape that a
-coefficient of the effective field theory multiplies; the code returns the shape
-alone. With $`e_{ij}`$ a factor of the pair of sides $`i, j`$, the code writes
-$`S(e) = 2(e_{12} P_1 P_2 + e_{13} P_1 P_3 + e_{23} P_2 P_3)`$, and
+## Counterterm shapes of the bispectrum <a name="shapes"></a>
+
+**What they are.** The terms `"soundspeed"` and `"quad1"` to `"quad3"` have no
+integral. Each is the shape that a coefficient of the effective field theory
+multiplies; the code returns the shape alone, and a fit to simulations or data
+gives the coefficient. Each shape has two more powers of a wavenumber than
+$`B_{	ext{tree}}`$, the gradients of the counterterm.
+
+**The form.** With $`e_{ij}`$ a factor of the pair of sides $`i, j`$, the code
+writes $`S(e) = 2(e_{12} P_1 P_2 + e_{13} P_1 P_3 + e_{23} P_2 P_3)`$, and
 
 ```math
 B_{\text{soundspeed}} = (k_1^2 + k_2^2 + k_3^2)\,
@@ -347,6 +363,20 @@ e_{ij} = \frac{(k_i^2 + \mathbf{k}_i\cdot\mathbf{k}_j)(k_j^2 + \mathbf{k}_i\cdot
 \tag{20}
 ```
 
+In quad1, $`e_{12} = k_3^2 = |\mathbf{k}_1 + \mathbf{k}_2|^2`$: each pair carries the
+squared sum of its two sides. quad2 and quad3 are built from the projections of
+that sum on the two sides. With $`\hat{\mathbf{k}}_i = \mathbf{k}_i/k_i`$,
+
+```math
+e^{\text{quad2}}_{ij} = \tfrac{1}{2}\left[(\hat{\mathbf{k}}_i\cdot(\mathbf{k}_i+\mathbf{k}_j))^2
++ (\hat{\mathbf{k}}_j\cdot(\mathbf{k}_i+\mathbf{k}_j))^2\right] ,
+\qquad
+e^{\text{quad3}}_{ij} = (\hat{\mathbf{k}}_i\cdot(\mathbf{k}_i+\mathbf{k}_j))\,
+(\hat{\mathbf{k}}_j\cdot(\mathbf{k}_i+\mathbf{k}_j))\,
+(\hat{\mathbf{k}}_i\cdot\hat{\mathbf{k}}_j) .
+```
+
+Equations (19) and (20) are these products multiplied out, without square roots.
 `cudeft_eval_bispec_tree` of [structs.c](structs.c) computes equations (13) and
 (18) to (20): the term numbers 0 and 2 to 5 of Table 1.
 
@@ -362,10 +392,12 @@ $`P_{24}`$, $`P_{33b}`$, $`B_{222}`$, $`B_{321a}`$).
 **The infrared problem.** At a small loop momentum $`q`$,
 $`F_2(\mathbf{q}, \mathbf{k} - \mathbf{q})`$ grows like $`k/q`$. So $`P_{22}`$ and
 $`P_{13}`$ each contain a part close to $`\pm k^2 P(k) \int dq\, P(q)`$ (times a
-number), which is large, and which diverges for a spectrum as steep as
-$`P \propto q^{-1}`$ at small $`q`$. The two parts cancel in the sum
-$`P_{22} + P_{13}`$, but only if each sample contains both of them at the same
-$`q`$. The same holds for the open terms at two loops and of the bispectrum.
+number). These parts are large, and they diverge for a spectrum that grows as
+$`q^{-1}`$ or faster towards $`q = 0`$. They cancel in the sum $`P_{22} + P_{13}`$.
+In a sum over samples they cancel only on average if they sit at different
+samples: each sample then adds a large positive or negative number, and the
+error of the mean falls slowly. The same holds for the open terms at two loops
+and of the bispectrum.
 
 **The region where the open momentum is longer.** The integrand of $`P_{22}`$ is
 symmetric under $`\mathbf{q} \to \mathbf{k} - \mathbf{q}`$. So the integral over
@@ -378,10 +410,11 @@ F_2(\mathbf{q}, \mathbf{k}-\mathbf{q})^2\, P(q)\, P(|\mathbf{k}-\mathbf{q}|) .
 \tag{21}
 ```
 
-In this region only $`q`$ can be small, and its divergent part sits at the same
-small $`q`$ as that of $`P_{13}`$. Each sample then contains both parts, and they
-cancel inside the sample. This is the infrared-safe integrand of
-arXiv:1310.0464. The code uses it for every open term:
+In this region only $`q`$ can be small, and the large part of $`P_{22}`$ sits at the
+same small $`q`$ as that of $`P_{13}`$. Each sample then contains both parts, and
+they cancel inside the sample, so the samples scatter little. This is the
+infrared-safe integrand of arXiv:1310.0464. The code uses it for every open
+term:
 
 - $`P_{22}`$ and quad: $`|\mathbf{k} - \mathbf{q}| > q`$ (`kernels_one_loop`).
 - $`P_{24}`$: $`|\mathbf{k} - \mathbf{q}_1| > q_1`$ for the open momentum, with a
@@ -389,26 +422,57 @@ arXiv:1310.0464. The code uses it for every open term:
 - $`P_{33b}`$: the open momentum $`\mathbf{k} - \mathbf{q}_1 - \mathbf{q}_2`$ is
   the longest of the three. The integrand is symmetric in the three momenta, so
   this region carries a factor 3 (`entry_P33`).
-- $`B_{321a}`$: $`|\mathbf{k}_i - \mathbf{q}| > q`$ (`open_side`).
-- $`B_{222}`$: three images of each sample, one for each choice of the two open
-  momenta, with masks that make the images cover each point once. The first keeps
-  the points where $`q`$ is the shortest or the longest of its three momenta; the
-  other two keep the points where $`q`$ is the shortest and the two open momenta
-  come in one order, such as
-  $`q < |\mathbf{k}_3 - \mathbf{q}| < |\mathbf{k}_1 + \mathbf{q}|`$
-  (`bispectrum_open`).
+- $`B_{321a}`$: $`|\mathbf{k}_i - \mathbf{q}| > q`$, with a factor 2: the 6 of
+  equation (15) becomes 12 (`open_side`).
+- $`B_{222}`$: three images ([The images of B222](#images), `bispectrum_open`).
 
-**The branches of one loop.** At one loop, $`\mu`$ is the cosine of the angle
+**The branches of one loop.** At one loop, let $`c`$ be the cosine of the angle
 between $`\mathbf{q}`$ and $`\mathbf{k}`$, and $`r = q/k`$. The condition
-$`|\mathbf{k} - \mathbf{q}| > q`$ reads $`\mu < 1/(2r)`$. The code covers it in two
-branches, each with a variable $`\mu \in [0, 1]`$:
+$`|\mathbf{k} - \mathbf{q}| > q`$ reads $`c < 1/(2r)`$. The code covers it in two
+branches, each with a variable $`\mu \in [0, 1]`$ (the argument `mu` of
+`kernels_one_loop`):
 
-- the branch "plus" is $`\mu' = -\mu \le 0`$, always in the region: the open
+- the branch "plus" is $`c = -\mu \le 0`$, always in the region: the open
   momentum is $`|\mathbf{k} + \mathbf{q}|`$;
-- the branch "minus" is $`\mu' = \mu\, \mu_{\max}`$ with
+- the branch "minus" is $`c = \mu\, \mu_{\max}`$ with
   $`\mu_{\max} = \min(1, 1/(2r))`$: the open momentum is
   $`|\mathbf{k} - \mathbf{q}|`$, and the factor $`\mu_{\max}`$ is the Jacobian of
   the map.
+
+Together the two branches cover the region of equation (21) once.
+
+## The images of B222 <a name="images"></a>
+
+**Images.** An image is the same integrand after a change of the
+loop momentum. The code writes equation (14) with $`\mathbf{k}_1`$ and
+$`\mathbf{k}_3`$ exchanged and $`\mathbf{q} \to -\mathbf{q}`$, which gives the
+same integral:
+
+```math
+B_{222} = 8 \int_{\mathbf q}
+F_2(\mathbf{k}_3-\mathbf{q}, \mathbf{q})\,
+F_2(\mathbf{k}_2+\mathbf{q}, -\mathbf{q})\,
+F_2(\mathbf{k}_3-\mathbf{q}, \mathbf{k}_2+\mathbf{q})\,
+P(q)\, P(|\mathbf{k}_3-\mathbf{q}|)\, P(|\mathbf{k}_2+\mathbf{q}|) .
+\tag{21b}
+```
+
+The three lengths $`q`$, $`|\mathbf{k}_3-\mathbf{q}|`$ and $`|\mathbf{k}_2+\mathbf{q}|`$
+come in six orders. The code wants the shortest of them to be the variable of the
+samples, so it adds three images:
+
+- image a, equation (21b) itself, at the points where $`q`$ is the shortest or the
+  longest of the three: four of the six orders;
+- image b, for the order $`|\mathbf{k}_3-\mathbf{q}| < q < |\mathbf{k}_2+\mathbf{q}|`$:
+  the new loop momentum $`\mathbf{q}' = \mathbf{k}_3-\mathbf{q}`$ is the shortest,
+  and in $`\mathbf{q}'`$ the momenta are $`\mathbf{q}'`$, $`\mathbf{k}_3-\mathbf{q}'`$
+  and $`\mathbf{k}_1+\mathbf{q}'`$. So image b adds the integrand at the samples
+  where $`q < |\mathbf{k}_3-\mathbf{q}| < |\mathbf{k}_1+\mathbf{q}|`$;
+- image c, for the order $`|\mathbf{k}_2+\mathbf{q}| < q < |\mathbf{k}_3-\mathbf{q}|`$,
+  in the same way with $`\mathbf{q}' = -(\mathbf{k}_2+\mathbf{q})`$.
+
+The masks `region_a`, `region_b` and `region_c` select these points, and together
+the three images cover each order of the three lengths once.
 
 # The samples <a name="part_samples"></a>
 
@@ -450,7 +514,7 @@ the integral above it.
 ## The variables of the samples <a name="variables"></a>
 
 A sample is a point $`x`$ of the unit cube, $`0 < x_d < 1`$. The code maps it to
-the loop momenta. $`\lambda_{\mathrm{lo}}`$ and $`L`$ are the lower end and the
+the loop momenta. $`\ell_{\mathrm{lo}}`$ and $`L`$ are the lower end and the
 length of the range of $`\ln r`$ (`lnr_lo` and `L` of `cudeft_bucket`; see
 [Buckets of wavenumbers](#buckets)). The importance grid moves each $`x_d`$
 before this map ([The importance grid](#grid)).
@@ -458,7 +522,7 @@ before this map ([The importance grid](#grid)).
 **One loop: two variables** (`fill_one_loop` of [batch.c](batch.c)).
 
 ```math
-\ln r = \lambda_{\mathrm{lo}} + L\, x_0 , \qquad \mu = x_1 ,
+\ln r = \ell_{\mathrm{lo}} + L\, x_0 , \qquad \mu = x_1 ,
 \tag{23}
 ```
 
@@ -472,24 +536,33 @@ integrand does not depend on it. With $`d^3q = k^3 r^3\, d\ln r\, d\mu\, d\phi`$
 
 **The mirror point.** Each point is evaluated twice: at its lattice coordinate
 $`u_1`$ and at the mirror $`1 - u_1`$, and the importance grid maps each of them to
-a cosine $`x_1`$. On a uniform grid the two cosines are $`\mu`$ and $`1 - \mu`$. The
-two values are two samples of the same integral over $`\mu \in [0, 1]`$, so their
-sum counts twice, and `front` of `fill_one_loop` carries a factor $`1/2`$ for it.
-Where the integrand rises along $`\mu`$, one value of the pair lies above the mean
-and the other below, so the sum of the pair scatters less than two independent
-samples.
+$`x_1`$. On a uniform grid the two cosines are $`\mu`$ and $`1 - \mu`$. The two
+values are two samples of the same integral over $`\mu \in [0, 1]`$, so the sum of
+the pair is twice the average over $`[0, 1]`$. Where the integrand rises along
+$`\mu`$, one value of the pair lies above the mean and the other below, so the
+sum of the pair scatters less than two independent samples.
 
-**Example.** For $`P_{13}`$, the kernel of a branch point is
-$`6 F_3(\mathbf{k}, \mathbf{q}, -\mathbf{q})`$ (`closed`). $`F_3`$ is even in
-$`\mu`$, so $`\int_{-1}^{1} = 2\int_0^1`$, and the mirror pair gives the 2. For
-$`P_{22}`$, each branch has the kernel $`2F_2^2`$ (the 2 of equation (6)), and the
-two branches with the mirror pair give the 4 of equation (21).
+**The factors of one loop.** `front` of `fill_one_loop` is
+$`0.5/(2\pi^2) = 1/(4\pi^2)`$. Read it as three factors:
 
-**Two loops: five variables** (`place_two_loops` of [batch.c](batch.c)).
+- $`1/(4\pi^2)`$, the factor of equation (24);
+- 2, because $`\mu \in [0, 1]`$ stands for all cosines: the closed term
+  $`6F_3(\mathbf{k}, \mathbf{q}, -\mathbf{q})`$ of $`P_{13}`$ is even in the
+  cosine, so $`\int_{-1}^{1} = 2\int_0^1`$, and the two branches of the open
+  terms cover the region of equation (21), which counts twice;
+- $`1/2`$ for the mirror pair, whose sum counts twice.
+
+So each branch of $`P_{22}`$ carries the kernel $`2F_2^2`$, the 2 of equation (6),
+and with the 2 of the region this gives the 4 of equation (21). The term quad
+carries $`2F_2`$ in each branch, and no closed term.
+
+## The two-loop samples <a name="two_loop_samples"></a>
+
+**Five variables** (`place_two_loops` of [batch.c](batch.c)).
 
 ```math
-\ln r_a = \lambda_{\mathrm{lo}} + L x_0 , \quad
-\ln r_b = \lambda_{\mathrm{lo}} + L x_1 , \quad
+\ln r_a = \ell_{\mathrm{lo}} + L x_0 , \quad
+\ln r_b = \ell_{\mathrm{lo}} + L x_1 , \quad
 \mu_1 = x_2 , \quad \mu_2 = 2x_3 - 1 , \quad \varphi = \pi x_4 ,
 \tag{25}
 ```
@@ -507,7 +580,10 @@ C = \mathbf{r}_1\cdot\mathbf{r}_2 = r_1 r_2 \left(\mu_1\mu_2 + \sqrt{1-\mu_1^2}\
 \tag{26}
 ```
 
-**The volume of a two-loop sample.** Three symmetries reduce the volume:
+These $`A`$, $`B`$, $`C`$ are the arguments of `kernels_two_loops`; they are not the
+$`\mathcal{A}`$, $`\mathcal{B}`$ of equation (4).
+
+**The volume of a sample.** Three symmetries reduce the volume:
 
 1. The angle of $`\mathbf{r}_1`$ around $`\mathbf{k}`$ is free: a factor $`2\pi`$.
 2. The integrand is even in $`\varphi`$: $`[0, \pi]`$ counts twice.
@@ -524,29 +600,34 @@ $`2\pi \times 2 \times 2 \times 2 \times \pi = 16\pi^2`$, and
 \tag{27}
 ```
 
-**The sorted pair.** The kernels of a sample are symmetric in the two loop
-momenta: the closed terms by themselves, and the open terms because their
-entries put each momentum in each role. So sorting $`(r_a, r_b)`$ changes nothing
-in the integral. It only makes $`\mathbf{r}_1`$ the shorter momentum, which the
-regions and the choice of precision use.
-
-**The factors.** `front` of `place_two_loops` is $`0.5/(4\pi^4)`$, and the
-kernels carry factors that the 0.5 halves (Table 2).
+**The sorted pair.** Sorting puts every sample into the half $`r_1 \le r_2`$ of the
+plane of the two lengths, and each point of this half comes from two points of
+the square of $`(x_0, x_1)`$. Equation (27) counts both, and so gives the integral
+over all momenta: the kernels of a sample are symmetric in the two loop momenta,
+the closed terms by themselves and the open terms because their entries (the
+choices of the open momentum, Table 2) put each momentum in each role. The code counts the half once instead: `front` of
+`place_two_loops` is $`0.5/(4\pi^4)`$, and every kernel carries twice the factor
+that it has on all momenta (Table 2). The product is the same. Sorting also makes
+$`\mathbf{r}_1`$ the shorter momentum, which the regions and the choice of
+precision use.
 
 **Table 2.** The factors of the two-loop kernels. An entry is one choice of the
-open momentum: its sign and its role.
+open momentum: its sign and its role. On the half $`r_1 \le r_2`$ each total is
+twice its value on all momenta.
 
-| Term | Factor in the code | Entries | Times 0.5 | Equations (8) to (11) with the regions of [Open momenta and their regions](#regions) |
+| Term | Factor in the code | Entries | Total on the half | On all momenta: equations (8) to (11) with the regions of [Open momenta and their regions](#regions) |
 | --- | --- | --- | --- | --- |
-| $`P_{15}`$ | 60 | 1 | 30 | 30 |
-| $`P_{33a}`$ | 18 | 1 | 9 | 9 |
-| $`P_{24}`$ | 24 | 4: $`\pm\mathbf{r}_1`$ and $`\pm\mathbf{r}_2`$ open | $`4 \times 12 = 48`$ | $`24 \times 2 = 48`$ on the region $`\vert\mathbf{k}-\mathbf{q}_1\vert > q_1`$ |
-| $`P_{33b}`$ | 9 | 4: the signs of $`\mathbf{r}_1`$ and $`\mathbf{r}_2`$ | $`4 \times 4.5 = 18`$ | $`6 \times 3 = 18`$ on the region where the open momentum is the longest |
+| $`P_{15}`$ | 60 | 1 | 60 | 30 |
+| $`P_{33a}`$ | 18 | 1 | 18 | 9 |
+| $`P_{24}`$ | 24 | 4: $`\pm\mathbf{r}_1`$ and $`\pm\mathbf{r}_2`$ open | $`4 \times 24 = 96`$ | $`24 \times 2 = 48`$ on the region $`\vert\mathbf{k}-\mathbf{q}_1\vert > q_1`$ |
+| $`P_{33b}`$ | 9 | 4: the signs of $`\mathbf{r}_1`$ and $`\mathbf{r}_2`$ | $`4 \times 9 = 36`$ | $`6 \times 3 = 18`$ on the region where the open momentum is the longest |
 
-Each entry is the same integral over all momenta, after a change of sign or an
-exchange of the two momenta. So the four entries give four times one entry.
+Each entry is the same integral, after a change of sign or an exchange of the two
+momenta, so the four entries give four times one entry.
 
-**The bispectrum: three variables** (`add_bispectrum` of [batch.c](batch.c)).
+## The bispectrum samples <a name="bispectrum_samples"></a>
+
+**Three variables** (`add_bispectrum` of [batch.c](batch.c)).
 
 ```math
 \ln q = \ln q_{\min} + (\ln\Lambda - \ln q_{\min})\, x_0 , \qquad
@@ -576,8 +657,8 @@ wavenumber in it, from the smallest momentum at the largest $`k`$ to the cutoff
 at the smallest $`k`$ (`cudeft_fill_bucket`):
 
 ```math
-\lambda_{\mathrm{lo}} = \ln\frac{q_{\min}}{k_{\max}} , \qquad
-\lambda_{\mathrm{lo}} + L = \ln\frac{\Lambda}{k_{\min}} .
+\ell_{\mathrm{lo}} = \ln\frac{q_{\min}}{k_{\max}} , \qquad
+\ell_{\mathrm{lo}} + L = \ln\frac{\Lambda}{k_{\min}} .
 \tag{29}
 ```
 
@@ -588,7 +669,9 @@ bucket is skipped before its kernels are computed.
 
 **Why at most $`\ln 4`$.** A wider bucket shares the kernels among more
 wavenumbers. But its range of $`\ln r`$ grows, so more samples fall outside the
-range of each wavenumber and add zero there. The factor 4 balances the two.
+range of each wavenumber and add zero there. The factor 4 balances the two: with
+$`\Lambda = 10`$ h/Mpc the range of one wavenumber,
+$`\ln(\Lambda/q_{\min}) = 11.5`$, grows by at most $`\ln 4 = 1.4`$, or 12%.
 
 **Example.** The main example has 31 wavenumbers, 15 per decade from 0.005 to
 0.5 $`h/\mathrm{Mpc}`$. Nine steps of $`\log_{10} k`$ make $`9/15 = 0.6`$ decades, a
@@ -608,13 +691,13 @@ wavenumbers only, so a round costs less as the wavenumbers finish.
 coordinates
 
 ```math
-x_d(i) = \mathrm{frac}\left(s_d + i\,\alpha_d\right) , \qquad d = 0, \dots, n-1 ,
+x_d(i) = \mathrm{frac}\left(o_d + i\,\alpha_d\right) , \qquad d = 0, \dots, n-1 ,
 \tag{30}
 ```
 
-where $`\mathrm{frac}`$ keeps the part after the decimal point, $`s_d`$ is a shift
-and $`\alpha_d`$ a fixed step. This is a Kronecker sequence, the simplest lattice
-rule. Its points fill the cube more evenly than random points, so for a smooth
+where $`\mathrm{frac}`$ keeps the part after the decimal point, $`o_d`$ is a shift
+and $`\alpha_d`$ a fixed step. This is a Kronecker sequence, a close relative of the
+lattice rules. Its points fill the cube more evenly than random points, so for a smooth
 integrand the error falls faster than the $`1/\sqrt{N}`$ of random samples.
 
 **The steps.** $`\alpha_d = g^{-(d+1)}`$, with $`g`$ the generalized golden ratio
@@ -623,12 +706,14 @@ dimensions have $`g = 1.3247`$, $`\alpha_0 = 0.7549`$ and $`\alpha_1 = 0.5698`$
 (`ALPHA_2D` of [batch.c](batch.c)). These numbers are badly approximated by
 fractions, so the points never fall onto a few lines.
 
-**Integers.** The code stores $`s_d`$ and $`\alpha_d`$ in units of $`2^{-64}`$ as
+**Integers.** The code stores $`o_d`$ and $`\alpha_d`$ in units of $`2^{-64}`$ as
 64-bit unsigned integers. An unsigned sum that passes $`2^{64}`$ wraps around,
 which is exactly the modulo 1 of equation (30), and it has no rounding error.
 `lattice_point` keeps the upper 52 bits and adds half a step:
 $`x = (\lfloor p/2^{12}\rfloor + 0.5)\, 2^{-52}`$ for the integer position $`p`$.
-So $`x`$ is never 0 or 1, and $`\ln r`$ stays finite at the edges.
+So a coordinate $`u`$ is never 0 or 1: its cell $`\lfloor 64 u\rfloor`$ of the
+importance grid stays below 64, and the mirror point $`1 - u`$ stays inside the
+interval.
 
 **Shifts.** `cudeft_make_lattice` draws the shifts of all replicates from the
 generator splitmix64, started from the seed and the number of the round. The
@@ -654,16 +739,16 @@ sample (`length`) from $`A`$, $`B`$ and $`C`$ of equation (26), and hands the
 group to every kernel that contains it. The divisions, the slowest of these
 operations, happen only there.
 
-**Legs.** A leg (the struct `leg`) is a momentum $`\mathbf{a}`$ with a closed pair
-$`\mathbf{p}, -\mathbf{p}`$: the groups $`\mathbf{a}`$, $`\mathbf{a}+\mathbf{p}`$,
+**Legs.** The struct `leg` holds one leg $`\mathbf{a}`$ of a kernel together with
+the groups it forms with a closed pair $`\mathbf{p}, -\mathbf{p}`$: the groups $`\mathbf{a}`$, $`\mathbf{a}+\mathbf{p}`$,
 $`\mathbf{a}-\mathbf{p}`$ and $`\{\mathbf{a}, \mathbf{p}, -\mathbf{p}\}`$. The
 kernels of closed terms, such as $`F_3(\mathbf{k}, \mathbf{q}, -\mathbf{q})`$ and
 $`F_5(\mathbf{k}, \mathbf{q}_1, -\mathbf{q}_1, \mathbf{q}_2, -\mathbf{q}_2)`$, are
 built from legs. A split with the group $`\{\mathbf{p}, -\mathbf{p}\}`$ as one of
 its parts has a group of momentum zero and gives zero, so the code leaves it out.
 
-**Zero lengths.** A squared length below $`10^{-12}`$ (`SPT_MIN_NORM2`) counts as
-zero. Its inverse is set to 0 and its kernels to 0, so the splits that contain
+**Zero lengths.** A squared length at or below $`10^{-12}`$ (`SPT_MIN_NORM2`)
+counts as zero. Its inverse is set to 0 and its kernels to 0, so the splits that contain
 this group add nothing.
 This avoids a division by zero at a sample where two momenta cancel, such as
 $`\mathbf{r}_1 = \hat{\mathbf{k}}`$ in $`\hat{\mathbf{k}} - \mathbf{r}_1`$.
@@ -681,7 +766,9 @@ adds samples until the error is small enough.
 
 **Replicates.** The code runs the lattice of equation (30) with
 $`R = 16`$ different random shifts (`CUDEFT_NREP`). Each shifted lattice is a
-replicate, and each gives an estimate of the integral from its $`N`$ samples:
+replicate, and each gives an estimate of the integral from its $`N`$ samples. A
+point is a number $`i`$ of the lattice; with 16 replicates, each point gives 16
+samples, one in each replicate.
 
 ```math
 I_\rho = \frac{1}{N} \sum_{i=0}^{N-1} J(x_i^{\rho})\, f(x_i^{\rho}) , \qquad
@@ -781,8 +868,8 @@ to its cell on every axis (`add_cells`). `cudeft_refine_axis` then, for each
 axis:
 
 1. smooths the weights over each cell and its two neighbors;
-2. damps them: a cell with the fraction $`f`$ of the total weight gets
-   $`\left((1-f)/(-\ln f)\right)^{1.5}`$, which keeps one large cell from taking
+2. damps them: a cell with the fraction $`\eta`$ of the total weight gets
+   $`\left((1-\eta)/(-\ln \eta)\right)^{1.5}`$, which keeps one large cell from taking
    all samples;
 3. moves the edges so that each cell holds an equal share of the damped weight.
 
@@ -807,8 +894,8 @@ it continues the first and the last line (`cudeft_spectrum_logp` of
 [structs.c](structs.c)):
 
 ```math
-\ln P(k) = \ln P_i + s_i\, (\ln k - \ln k_i) , \qquad
-s_i = \frac{\ln P_{i+1} - \ln P_i}{\Delta} ,
+\ln P(k) = \ln P_i + \gamma_i\, (\ln k - \ln k_i) , \qquad
+\gamma_i = \frac{\ln P_{i+1} - \ln P_i}{\Delta} ,
 \tag{35}
 ```
 
@@ -826,7 +913,8 @@ sample and wavenumber: equation (35) costs an exponential each time. So
   rows, $`P = P_j\, e^{u}`$ with $`|u| \le 0.1`$, and `exp_small` evaluates $`e^u`$ with
   a short Taylor series: terms up to $`u^8`$ in 64 bits (relative error below
   $`3.1\times10^{-15}`$), up to $`u^4`$ in 32 bits (below $`10^{-7}`$).
-- The table reaches from below $`q_{\min}`$ to past the largest momentum of the
+- The table reaches from $`q_{\min}/4`$ (power spectrum) or $`q_{\min}`$
+  (bispectrum) to past the largest momentum of the
   request: $`4(k_{\max} + 2\Lambda)`$ for the power spectrum, and $`k_1 + k_2 + \Lambda`$
   for the bispectrum. An open momentum is at most $`k + 2\Lambda`$ at two loops; the
   factor 4 covers the vector lanes of a bucket, whose wavenumbers differ by up to
@@ -931,8 +1019,10 @@ because every addition rounds. If threads added their samples into one sum in
 the order they finish, the last digits would change from run to run.
 
 **Parts in a fixed order.** `add_round` of [batch.c](batch.c) divides the samples
-of each replicate into 16 parts (`NPARTS`), fixed by the sample numbers alone. The
-OpenMP threads share the 16 x 16 parts of all replicates, the next part to the
+of each replicate into 16 parts (`NPARTS`), fixed by the sample numbers alone.
+Threads are paths through the program that run at the same time on different
+cores; OpenMP, a standard of compiler directives (`#pragma omp`) and a run-time
+library, divides a loop among them. The threads share the 16 x 16 parts of all replicates, the next part to the
 first free thread (`schedule(dynamic,1)`), and each part has its own sums.
 Afterwards one thread adds the parts in a fixed order: replicate by replicate,
 part by part. So the same request gives the same bits on any number of threads
@@ -944,7 +1034,8 @@ and in any call. The tests check this with 1, 3 and 8 threads
 source. `-ffp-contract=on` lets it fuse a multiplication and an addition into
 one rounding (an FMA), which does not depend on the threads.
 
-**The GPU** adds its samples with atomic additions, in an order that changes from
+**The GPU** adds its samples with atomic additions (`atomicAdd`: an addition to a
+place in memory that no other thread can interrupt), in an order that changes from
 run to run. Its last digits are not reproducible, and its results agree with the
 processor within the errors ([cuda/README.md](cuda/README.md)).
 
@@ -955,7 +1046,8 @@ and `device="gpu"` (or `"auto"` with a GPU present) sends the loop integrals to
 an NVIDIA GPU. The GPU evaluates the samples and their sums, round by round; the
 processor keeps the buckets, the lattice, the errors, the rounds and the moves of
 the importance grid, with the functions that the CPU path uses (the shared part of
-[batch.h](batch.h)). The GPU differs in three points:
+[batch.h](batch.h)). The GPU differs in these points, among others
+([cuda/README.md](cuda/README.md#reproducible)):
 
 - it reads the spectrum from the rows of the input, with the straight lines of
   equation (35), not from the finer table of the processor;
@@ -983,7 +1075,8 @@ lengths of the arrays, copies them into contiguous 64-bit arrays, and calls
 **C++.** [interface.cpp](interface.cpp) defines the module `_cudeft` with pybind11.
 `p_mm_cpp` of [loops_wrapper.cpp](loops_wrapper.cpp) receives the arrays as
 Armadillo vectors (CARMA converts the NumPy arrays), puts their pointers into a
-`cudeft_pmm_request` and a `cudeft_options`, releases the Python lock, and calls
+`cudeft_pmm_request` and a `cudeft_options`, releases the Python lock (the GIL,
+which lets only one thread run Python at a time), and calls
 `cudeft_pmm_batch`.
 
 **C: the request** (the end of [batch.c](batch.c)):
@@ -1104,13 +1197,14 @@ allowed. To ask for more accuracy, lower `epsrel`.
 
 The wavenumbers of a bucket share their samples, their importance grid and their
 range of $`\ln r`$. Another wavenumber in the request can change the bucket, and with
-it the samples of its neighbors. The result then changes within its error, never
-by more. A request with the same wavenumbers gives the same bits.
+it the samples of its neighbors. The result then changes by an amount of the order
+of its error. On the processor, a request with the same wavenumbers gives the same
+bits.
 
 ## :interrobang: FAQ: What does the code return if an integral does not reach its error? <a name="unfinished"></a>
 
-The rounds stop at the cap of Table 3, and the code returns the value of the last
-round, with no warning. This happens only when `epsrel` and `epsabs` ask for more
+The rounds stop at the cap of Table 3, and the code returns the mean of all
+samples of the main rounds so far, with no warning. This happens only when `epsrel` and `epsabs` ask for more
 than the cap allows. Raise `n_calls` or allow a larger error.
 
 ## :interrobang: FAQ: How can developers follow one integral through the code? <a name="follow"></a>

@@ -103,8 +103,8 @@ maps to it.
   under `# Appendices about <topic>` groups; steps as `**Step :one:**`. Cite a section by its title, never by a
   number. Inline math as $`x`$ on one line, display math in ```` ```math ```` blocks with `\tag{n}`.
 - Python docstrings: `Arguments:`, `Returns:` and `Raises:`, as in `python/cudeft/__init__.py`.
-- Every number in a README comes from a program of the repository (the times from `matter_power.py`) or from a
-  formula of the code. Quote times only from an idle machine.
+- Every number in a README comes from a program of the repository (the times from `matter_power.py`), from a
+  data file that a test reads (`tests/data`), or from a formula of the code. Quote times only from an idle machine.
 
 ## Optimization
 
@@ -125,7 +125,7 @@ maps to it.
   (`add_round`).
 - 32-bit numbers only where source/README.md shows them safe (section The mixed 32-bit and 64-bit
   calculation, and source/cuda/README.md). The kernels cancel, and 32 bits can lose every digit there. Every
-  change of the thresholds of `needs_64_bits` or of the GPU lists of hard samples needs the regression against
+  change of the thresholds of `needs_64_bits` or of the GPU limits of hard samples (`HARD_*` of `cuda/structs_cuda.h`) needs the regression against
   `tests/data/reference.txt` and the comparison with the 64-bit result.
 
 ## Conventions
@@ -136,5 +136,6 @@ maps to it.
 - The shapes `quad`, `soundspeed`, `quad1`, `quad2`, `quad3` come without their coefficients.
 - The triangle of `b_mmm`: k1 along z, k2 at the angle `k2_theta` from k1 in the xz plane, k3 = -k1 - k2.
 - Open terms use the region where the open momentum is longer than the loop momentum (the infrared-safe
-  integrand of arXiv:1310.0464), with the factor of the symmetry in the kernel factors (source/README.md,
-  section Open momenta and their regions).
+  integrand of arXiv:1310.0464), with the factor of the symmetry in the kernel factors; P33b uses the region
+  where the open momentum is the longest of the three, and B222 three images with masks (source/README.md,
+  sections Open momenta and their regions and The images of B222).

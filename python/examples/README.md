@@ -1,11 +1,11 @@
 # The examples of cudeft
 
-Each example is one page of Python, written to be read from top to bottom. It
-takes the linear matter power spectrum of a cosmological model from CAMB,
+The main example, `matter_power.py`, is written to be read from top to bottom.
+It takes the linear matter power spectrum of a cosmological model from CAMB,
 computes loop integrals with `cudeft`, and saves tables and a figure in the
-folder where it runs. The main example, `matter_power.py`, computes what a
-likelihood code needs for the nonlinear matter power spectrum: the loops at
-two loops on a coarse grid of wavenumbers, at four redshifts.
+folder where it runs. It computes what a likelihood code needs for the nonlinear
+matter power spectrum: the loop terms up to two loops on a coarse grid of
+wavenumbers, at four redshifts. The helper `camb_spectrum.py` runs CAMB.
 
 # Table of contents
 1. [Overview](#overview)
@@ -19,7 +19,7 @@ two loops on a coarse grid of wavenumbers, at four redshifts.
     5. [The rescaling and the tables](#tables)
     6. [The figure](#figure)
 5. [The linear spectrum, camb_spectrum.py](#camb_spectrum)
-6. [The call that every example contains](#call)
+6. [The call of the main example, in short](#call)
 
 ### Common questions raised by developers
 
@@ -53,8 +53,10 @@ The folder holds two files:
   the linear and the nonlinear spectra and the growth factor $`D(z)`$;
 - `matter_power.py`, the main example, which imports `matter_spectra`.
 
-`matter_power.py` imports `camb_spectrum.py` from the folder where it runs,
-so it runs in this folder. Each file has a docstring at the top, which
+Python finds `camb_spectrum.py` next to `matter_power.py`. Run the program in
+this folder all the same: it writes its tables and its figure into the working
+folder, and the lines of section
+[The call of the main example, in short](#call) import the helper from there. Each file has a docstring at the top, which
 explains the physics, the symbols, the steps of the code and the output, and
 banners such as `# --- 1. SETTINGS ---` mark the steps.
 
@@ -280,8 +282,10 @@ P_\mathrm{2loop}(k, z) = D(z)^6\, P_\mathrm{2loop}(k, 0) .
 \tag{2}
 ```
 
-This holds exactly in a universe of matter alone, and is a good
-approximation with a cosmological constant. Quad has two factors
+Two approximations enter. The kernels $`F_n`$ of `cudeft` are those of a universe
+of matter alone, which are a good approximation with a cosmological constant.
+With these kernels the rescaling is exact when the growth does not depend on
+$`k`$; massive neutrinos make it depend on $`k`$ a little. Quad has two factors
 $`P_\mathrm{lin}`$, so it scales as $`D(z)^4`$.
 
 ```python
@@ -386,7 +390,7 @@ is evenly spaced in $`\ln k`$, and why it covers $`10^{-4}`$ to 10 h/Mpc.
 Run on its own, the file draws the linear and the nonlinear spectrum at
 redshift 0 into `camb_spectrum.png`.
 
-# The call that every example contains <a name="call"></a>
+# The call of the main example, in short <a name="call"></a>
 
 The lines below show the call of `matter_power.py` in a short form: the
 one-loop and the two-loop terms at $`z = 0`$ and their sum at $`z = 0.5`$.

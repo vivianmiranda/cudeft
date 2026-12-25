@@ -1062,7 +1062,7 @@ typedef struct
 // ---------------------------------------------------------------------------
 // Place the point idx of replicate r as a sample of two loops in 64 bits,
 // with its kernels and its volume (source/README.md, sections The power
-// spectrum at two loops and The variables of the samples)
+// spectrum at two loops and The two-loop samples)
 //
 // Returns 0, without the kernels, if no active wavenumber has both momenta
 // between log_qmin and log_cutoff, and 1 otherwise.

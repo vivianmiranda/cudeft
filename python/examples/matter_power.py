@@ -32,8 +32,10 @@ scales as D(z)^(2m):
     P_1loop(k, z) = D(z)^4 P_1loop(k, 0),
     P_2loop(k, z) = D(z)^6 P_2loop(k, 0).
 
-This holds exactly in a universe of matter alone, and is a good
-approximation with a cosmological constant. The example therefore calls
+Two approximations enter. The kernels F_n of cudeft are those of a universe
+of matter alone, a good approximation with a cosmological constant. With
+these kernels the rescaling is exact when the growth does not depend on k.
+The example therefore calls
 p_mm once for each term, with P_lin(k, 0), and rescales the results to each
 redshift. D(z) comes from CAMB: D(z)^2 = P_lin(k_g, z)/P_lin(k_g, 0) at
 k_g = 0.005 h/Mpc. Massive neutrinos make the growth depend a little on k,

@@ -18,7 +18,8 @@ the Python statement `assert` stops the function with an `AssertionError`.
 2. [Running the tests](#running)
 3. [How the tests compare numbers](#compare)
     1. [Agreement within the requested errors](#within_errors)
-    2. [Agreement in every digit](#every_digit)
+    2. [Agreement up to rounding](#rounding)
+    3. [Agreement in every digit](#every_digit)
 4. [The tests, group by group](#tests)
     1. [Known values](#known_values)
     2. [Digit by digit](#digit_by_digit)
@@ -43,10 +44,12 @@ the Python statement `assert` stops the function with an `AssertionError`.
 `cudeft` computes each loop integral as an average over samples of the loop
 momenta, so each loop integral has a statistical error. The functions `p_mm`
 and `b_mmm` return the values only, without the errors. The tests therefore
-compare numbers in two ways:
+compare numbers in three ways:
 
 - A loop integral and an independent value agree only within the errors that
   the call requests (`epsrel`). These tests allow a few requested errors.
+- A formula without an integral and an independent value of it agree up to
+  rounding.
 - Two calculations with the same samples must give the same numbers, digit
   by digit.
 
@@ -206,10 +209,6 @@ $`(\epsilon + \epsilon_\mathrm{ref}) \lvert x_\mathrm{ref} \rvert`$, so the
 limit is at least 5 standard errors. A wrong kernel or a wrong factor moves a
 result by much more.
 
-**Without an integral.** A term of `b_mmm` other than `"1"` is a formula, and
-the reference has $`\epsilon_\mathrm{ref} = 0`$. The two values may then
-differ by rounding only: the limit is $`10^{-9} \lvert x_\mathrm{ref} \rvert`$.
-
 **Example.** The first row of `reference.txt` gives
 $`x_\mathrm{ref} = -301.968`$ (Mpc/h)³ for the term `"1"` of `p_mm` at
 $`k = 0.05`$ h/Mpc, with $`\epsilon_\mathrm{ref} = 10^{-5}`$. Then
@@ -226,6 +225,18 @@ $`917.5`$ (Mpc/h)³ for quad, so the limit is $`1.83`$ (Mpc/h)³, 5% of the
 term. A limit relative to the term itself would be far tighter than its
 errors allow.
 
+## Agreement up to rounding <a name="rounding"></a>
+
+**Without an integral.** A term of `b_mmm` other than `"1"` is a formula, and
+the reference has $`\epsilon_\mathrm{ref} = 0`$. The two values may then
+differ by rounding only: `assert_reference` uses the limit
+$`10^{-9} \lvert x_\mathrm{ref} \rvert`$.
+
+**The tree-level test.** `test_bispectrum_at_tree_level` allows the relative
+difference $`10^{-4}`$: both sides compute the same formula with the same linear
+spectrum, but in another order, so only rounding differs. The limit is far
+above the rounding, so the test checks the formula and not the last digits.
+
 ## Agreement in every digit <a name="every_digit"></a>
 
 On the processor, the code fixes the order of every sum, so the same samples
@@ -235,11 +246,6 @@ reproducible). `np.array_equal(a, b)` is true only if the two arrays have the
 same shape and every element of `a` equals the same element of `b`. Two equal
 64-bit numbers have the same bits, apart from `0.0` and `-0.0`, which count as
 equal.
-
-The tree-level test of the bispectrum allows the relative difference
-$`10^{-4}`$: both sides compute the same formula with the same linear
-spectrum, but in another order, so only rounding differs. The limit is far
-above the rounding, so the test checks the formula and not the last digits.
 
 # The tests, group by group <a name="tests"></a>
 
@@ -303,8 +309,9 @@ Results that must agree in every bit.
 - Why it holds: the processor divides the samples of each replicate into a
   fixed number of parts and adds them in a fixed order, and the package keeps
   no state from one call to the next.
-- How: OpenMP, the part of the compiler that divides the loops among the
-  threads, reads `OMP_NUM_THREADS` once, when a process starts. The test
+- How: OpenMP, a standard of compiler directives and a run-time library that
+  divides loops among threads, reads `OMP_NUM_THREADS` the first time it starts
+  its threads in a process. The test
   therefore runs the program `PROGRAM` of the file in three new Python
   processes, with 1, 3 and 8 threads (`run_program`). The program computes a
   case A (a two-loop `p_mm` at 31 wavenumbers and a one-loop `b_mmm` of two
@@ -320,7 +327,8 @@ Results that must agree in every bit.
 - What it proves: the order of the wavenumbers and the types of the inputs
   change no digit.
 - How: `p_mm` of the term quad at $`k`$ = 0.3, 0.02, 0.1 and 0.05 h/Mpc, and
-  again with the wavenumbers sorted and the inputs as Python lists. `p_mm`
+  again with the wavenumbers sorted, with $`\ln k`$ of the results and $`\ln P`$
+  as Python lists and the table of $`\ln k`$ as a new float64 array. `p_mm`
   groups the sorted wavenumbers into buckets itself
   ([source/README.md](../source/README.md#buckets), section Buckets of
   wavenumbers), so both calls meet the same samples. The result must own its
@@ -427,7 +435,9 @@ b_mmm 1 0.12 0.15 1.8 1.727591846245e+07 0.0001
 - three columns: for `p_mm`, $`k`$ [h/Mpc] and two dashes; for `b_mmm`,
   $`k_1`$ and $`k_2`$ [h/Mpc] and the angle between the vectors
   $`\mathbf{k}_1`$ and $`\mathbf{k}_2`$ [rad];
-- the value, in (Mpc/h)³ for `p_mm` and (Mpc/h)⁶ for `b_mmm`;
+- the value, in (Mpc/h)³ for `p_mm`, in (Mpc/h)⁶ for the terms `"0"` and `"1"`
+  of `b_mmm`, and in (Mpc/h)⁴ for its shapes `"soundspeed"` and `"quad1"` to
+  `"quad3"`;
 - the requested relative error `epsrel` of the value, 0 for a term without
   an integral.
 
@@ -582,7 +592,8 @@ python -m pytest tests -k gpu
 
 On the processor, each call of `p_mm` and `b_mmm` uses all cores, unless
 `OMP_NUM_THREADS` sets another number of threads. OpenMP reads the variable
-when the process starts, so set it before pytest starts.
+the first time it starts its threads in a process, so set it before pytest
+starts.
 
 **Step :one:** Use four threads in this terminal.
 

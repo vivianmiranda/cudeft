@@ -15,7 +15,8 @@
 #   a b c     p_mm: k [h/Mpc] and two dashes for the unused columns;
 #             b_mmm: k1 [h/Mpc], k2 [h/Mpc] and the angle between the
 #             vectors k1 and k2 [rad]
-#   value     the term, in (Mpc/h)^3 for p_mm and (Mpc/h)^6 for b_mmm
+#   value     the term, in (Mpc/h)^3 for p_mm, (Mpc/h)^6 for the terms 0
+#             and 1 of b_mmm, and (Mpc/h)^4 for its shapes
 #   epsrel    the requested relative error of the value, 0 without integral
 #
 # Example: "p_mm 1 0.05 - - -3.019679915332e+02 1e-05" is P22 + P13 at

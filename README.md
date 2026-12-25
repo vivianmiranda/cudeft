@@ -57,12 +57,12 @@ power spectrum is then a series in the linear power spectrum $`P_\mathrm{lin}`$:
 P_{mm}(k) = P_\mathrm{lin}(k) + P_{\text{1-loop}}(k) + P_{\text{2-loop}}(k) + \text{counterterms} .
 ```
 
-Each loop is an integral over the momenta of the small-scale modes: one
-momentum at one loop, two at two loops. The integrand is a product of kernels,
-fractions of polynomials in the momenta, and of linear spectra at the momenta.
-The effective field theory adds counterterms, which absorb the part of the
-integrals above a cutoff $`\Lambda`$. The bispectrum has the same structure, one
-order lower.
+Each loop is an integral over a momentum that the external wavenumber does not
+fix: one such loop momentum at one loop, two at two loops. The integrand is a
+product of kernels, fractions of polynomials in the momenta, and of linear
+spectra at the momenta. The effective field theory adds counterterms, which
+absorb the part of the integrals above a cutoff $`\Lambda`$. The bispectrum is a
+series of the same kind; `cudeft` computes it up to one loop.
 
 The package has two functions:
 
@@ -190,8 +190,10 @@ computes the loops on such a grid, for one linear spectrum from CAMB (Table 1).
 | requested error | 0.1% of each integral (`epsrel=1.0e-3`) |
 | linear spectrum | CAMB, flat $`\Lambda`$CDM with a massive neutrino, 1200 rows evenly spaced in $`\ln k`$ from $`10^{-4}`$ to 10 h/Mpc |
 
-**Step :one:** Go to the folder of the examples. The examples import the CAMB
-helper `camb_spectrum.py` from this folder.
+**Step :one:** Go to the folder of the examples. The program writes its tables
+and its figure into the folder where it runs, and the short call of
+[The terms and the results](#results) imports the CAMB helper
+`camb_spectrum.py` from there.
 
 ```bash
 cd python/examples
@@ -253,7 +255,7 @@ $`(\mathrm{Mpc}/h)^3`$, or in any other pair of units with the same length.
 | `lambda_` | the cutoff $`\Lambda`$ of the loop momenta |
 | `term` | the term, Table 3 |
 | `epsrel`, `epsabs`, `epsabs_scale` | the requested error ([Accuracy, threads and the GPU](#accuracy)) |
-| `n_calls` | sets the largest number of samples ([source/README.md](source/README.md#rounds)) |
+| `n_calls` | scales the cap of the number of samples: 64 or 32 times `n_calls`, but at least a fixed number ([Known limits](#limits), [source/README.md](source/README.md#rounds)) |
 | `device` | `"auto"`, `"cpu"` or `"gpu"` |
 
 Every array is copied, so the caller's arrays never change. The linear spectrum
@@ -265,7 +267,9 @@ against $`\ln k`$.
 
 **Table 3.** The terms. Each result is a NumPy array with one number per
 wavenumber or triangle, in the units of $`P_\mathrm{lin}`$ for `p_mm` and of
-$`P_\mathrm{lin}^2`$ for `b_mmm` (times $`k^2`$ for a counterterm shape).
+$`P_\mathrm{lin}^2`$ for `b_mmm`, times $`k^2`$ for the shapes `"soundspeed"`
+and `"quad1"` to `"quad3"`. The shape `"quad"` of `p_mm` has the units of
+$`P_\mathrm{lin}`$.
 
 | Function | `term` | Result | Integral |
 | --- | --- | --- | --- |
@@ -273,7 +277,7 @@ $`P_\mathrm{lin}^2`$ for `b_mmm` (times $`k^2`$ for a counterterm shape).
 | `p_mm` | `"quad"` | $`2\int F_2\, P P`$: $`P_{22}`$ with one kernel $`F_2`$ replaced by 1 | 2 variables |
 | `p_mm` | `"2"` | two loops, $`P_{15} + P_{24} + P_{33a} + P_{33b}`$ | 5 variables |
 | `b_mmm` | `"0"` | tree level, $`2 F_2(\mathbf{k}_1, \mathbf{k}_2) P_1 P_2 + 2`$ perms | none |
-| `b_mmm` | `"1"` | one loop, $`B_{222} + B_{321} + B_{411}`$ | 3 variables |
+| `b_mmm` | `"1"` | one loop, $`B_{222} + B_{321a} + B_{321b} + B_{411}`$ | 3 variables |
 | `b_mmm` | `"soundspeed"`, `"quad1"`, `"quad2"`, `"quad3"` | shapes of the counterterms | none |
 
 The loop terms are computed at the redshift of the input spectrum. The
@@ -318,9 +322,8 @@ error is out of reach there. The error comes from the scatter of 16 copies of
 the samples ([source/README.md](source/README.md#errors)).
 
 A smaller error costs more samples: half the error needs two to four times as
-many. The function does not return the error. A request that would need more
-samples than `n_calls` allows stops at that number
-([Known limits](#limits)).
+many. The function does not return the error. A request that needs more samples
+than the cap that `n_calls` sets stops at the cap ([Known limits](#limits)).
 
 **Threads.** On the processor, the calculation uses all cores. The variable
 `OMP_NUM_THREADS` sets a smaller number of threads, and it must be set before
@@ -340,10 +343,11 @@ counterterm shapes of `b_mmm` have no integral and always run on the processor.
 The package asks the GPU how much slower its 64-bit arithmetic is. On GPUs whose
 64-bit arithmetic is 8 times slower or more, such as the RTX cards, two loops
 and the one-loop bispectrum use 32-bit numbers, with the samples that need 64
-bits computed again in 64 bits and a correction from every 64th sample. Two
-loops do this only for wavenumbers with $`\Lambda/k \le 250`$, and a group of
-wavenumbers returns to 64 bits when most of its samples need them. On the A100,
-H100 and H200, everything runs in 64 bits.
+bits computed in 64 bits instead, and a correction from every 64th sample. Two
+loops do this only in a bucket (a group of up to 64 wavenumbers) whose largest
+wavenumber has $`\Lambda/k \le 250`$, and a bucket returns to 64 bits when more
+than 55% of the samples of its first main round need them. On the A100, H100 and
+H200, everything runs in 64 bits.
 [source/cuda/README.md](source/cuda/README.md) explains the GPU code.
 
 # Speed <a name="speed"></a>
@@ -361,8 +365,9 @@ the steps below changes the integrands. The speed has four reasons:
 ## The times <a name="times"></a>
 
 `matter_power.py` measures the time of each term after a short call that starts
-the threads and, on a GPU, the CUDA context. To compare the devices, run it once
-with each, on a computer that does nothing else:
+the threads and, on a GPU, the CUDA context (the state that CUDA builds for a
+program at its first call, with the GPU code loaded). To compare the devices, run
+it once with each, on a computer that does nothing else:
 
 ```bash
 python matter_power.py --device cpu
@@ -404,8 +409,9 @@ and its inverse once per sample, and every kernel that contains the group reuses
 
 ## Vectors and 32-bit numbers <a name="vectors"></a>
 
-The processor computes four samples at once in a vector of four 64-bit numbers
-(SIMD instructions). At two loops it also uses vectors of eight 32-bit numbers for
+The processor computes four samples at once in a vector of four 64-bit numbers,
+with SIMD instructions ("single instruction, multiple data": one instruction for
+several numbers). At two loops it also uses vectors of eight 32-bit numbers for
 the samples where 32 bits keep enough digits, and a correction from every 64th
 sample keeps the average of the 64-bit result
 ([source/README.md](source/README.md#mixed)). On the GPU, thousands of threads
@@ -428,9 +434,11 @@ $`1/\sqrt{N}`$. An importance grid puts more samples where the integrand is larg
 - **No error and no warning.** The functions return the values, not their errors.
   An integral that does not reach the requested error before the largest number of
   samples comes back without a warning.
-- **`n_calls`.** It only sets the largest number of samples, and that number has a
-  lower bound: below 262,144 at one loop, 32,768 at two loops and 524,288 for the
-  bispectrum, `n_calls` has no effect
+- **`n_calls`.** It is not a number of samples. It sets the cap of the samples of
+  each integral, summed over the 16 replicates: $`64\,n_\mathrm{calls}`$ for one
+  loop, quad and the bispectrum, $`32\,n_\mathrm{calls}`$ for two loops, but at
+  least 16,777,216, 33,554,432 and 1,048,576. Below 262,144 at one loop, 524,288
+  for the bispectrum and 32,768 at two loops, `n_calls` therefore has no effect
   ([source/README.md](source/README.md#n_calls)).
 - **NumPy.** The package is built for NumPy 1. A later `pip install` of another
   package that upgrades NumPy to version 2 breaks it: install `cudeft` again, or
@@ -449,9 +457,9 @@ $`1/\sqrt{N}`$. An importance grid puts more samples where the integrand is larg
 pip is the installer of Python packages. Most packages arrive ready to run.
 `cudeft` contains C and C++ code, so pip compiles it on your computer: it is a
 compiled Python package. The compilers need the programs and libraries of
-Table 5.
+Table 4.
 
-**Table 5.** What the installation needs.
+**Table 4.** What the installation needs.
 
 | Requirement | Why |
 | --- | --- |
@@ -465,10 +473,13 @@ Table 5.
 | the CUDA toolkit | only for `CUDEFT_GPU=ON`: the compiler `nvcc` |
 | internet access | pip downloads NumPy and the Python packages of the build, and the build downloads CARMA and SIMDe with git |
 
-A few words of Table 5 need a definition:
+A few words of Table 4 need a definition:
 
-- **OpenMP** is a part of the compiler that divides a loop among all cores of the
-  processor.
+- **OpenMP** is a standard of compiler directives (the lines `#pragma omp`) and a
+  run-time library. The directives tell the compiler to divide a loop among
+  threads, paths through the program that run at the same time on different
+  cores; the library starts the threads and reads `OMP_NUM_THREADS` the first
+  time it does so in a program.
 - **SIMD** instructions compute several numbers with one instruction. SIMDe ("SIMD
   everywhere") writes them for every kind of processor.
 - A **header library** consists of files that the compiler reads. Nothing has to be
@@ -490,13 +501,13 @@ nvcc --version
 **Step :two:** Skip this step on a computer with the GPU and CMake 3.24 or later.
 The build then compiles for the GPU of the computer that builds. On a computer
 without the GPU, such as the login node of a cluster, or with an older CMake, name
-the GPU with its number in Table 6.
+the GPU with its number in Table 5.
 
 ```bash
 export CUDAARCHS=86
 ```
 
-**Table 6.** The values of `CUDAARCHS` for some GPUs.
+**Table 5.** The values of `CUDAARCHS` for some GPUs.
 
 | GPU | `CUDAARCHS` |
 | --- | --- |
@@ -591,7 +602,7 @@ environment installed.
 1. pip creates a temporary Python environment with the build tools that
    `pyproject.toml` names: scikit-build-core, pybind11 and NumPy. It adds CMake and
    Ninja if the computer has no recent version.
-2. CMake finds the compilers and the libraries of Table 5. It downloads CARMA and
+2. CMake finds the compilers and the libraries of Table 4. It downloads CARMA and
    SIMDe if they are missing.
 3. The compilers compile the code of `source/` into one Python module, `_cudeft`,
    and with `CUDEFT_GPU=ON` the GPU code of `source/cuda/` into it.
@@ -693,8 +704,8 @@ and the exception
 ValueError: cudeft: the calculation stopped. The line "ERROR" above, on stderr, gives the reason
 ```
 
-Correct the argument that the line names. Common reasons are a cutoff below
-$`10^{-4}`$ h/Mpc, `epsrel` and `epsabs` both zero, and `device="gpu"` in an
+Correct the argument that the line names. Common reasons are a cutoff of
+$`10^{-4}`$ h/Mpc or less, `epsrel` and `epsabs` both zero, and `device="gpu"` in an
 installation without GPU code. An unknown term, or arrays of unequal lengths, raise
 a `ValueError` in Python itself, with the reason in the message.
 
@@ -716,15 +727,21 @@ threads than cores slow the calculation.
 Pass the linear spectrum of that redshift, or rescale the results at $`z = 0`$ with
 the linear growth factor $`D(z)`$: one loop and quad grow as $`D^4`$, two loops as
 $`D^6`$, the tree-level bispectrum as $`D^4`$ and the one-loop bispectrum as $`D^6`$.
-The main example rescales, so it calls the package once for all redshifts. The
-rescaling is exact for a growth factor that does not depend on $`k`$; with massive
-neutrinos it is an approximation.
+The main example rescales, so it calls the package once for all redshifts.
+
+Two approximations enter here. First, the kernels $`F_n`$ are those of a universe of
+matter alone; with a cosmological constant they are a good approximation, whether
+or not one rescales. Second, with these kernels a loop term computed from
+$`P_\mathrm{lin}(k, z)`$ equals $`D(z)^4`$ or $`D(z)^6`$ times the term from
+$`P_\mathrm{lin}(k, 0)`$ when the growth does not depend on $`k`$. Massive neutrinos
+make it depend on $`k`$ a little, so the rescaling is then an approximation as
+well.
 
 # Appendices about the repository <a name="appendix_repository"></a>
 
 ## :interrobang: FAQ: What do the folders of the repository contain? <a name="folders"></a>
 
-**Table 7.** The folders and the build files.
+**Table 6.** The folders and the build files.
 
 | Folder or file | Content |
 | --- | --- |

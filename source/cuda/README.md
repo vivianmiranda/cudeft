@@ -137,9 +137,9 @@ a short definition of each.
 | --- | --- | --- |
 | host, device | the processor and the GPU. A pointer into the memory of one has no meaning on the other | `cudaMemcpyHostToDevice` |
 | thread | one copy of a GPU function. All threads run the same code, each one on its own samples | `threadIdx.x` |
-| block | a group of threads that start together on one core of the GPU and can share memory | `THREADS_PER_BLOCK` = 128 |
+| block | a group of threads that start together on one streaming multiprocessor and can share memory. Not the block of 256 samples of the processor (`LOOP_BLOCK`) | `THREADS_PER_BLOCK` = 128 |
 | grid of a launch | all blocks of one launch, in rows. Not the importance grid | `dim3`, `blockIdx.x`, `blockIdx.y` |
-| streaming multiprocessor | one core of the GPU. It runs whole blocks | none |
+| streaming multiprocessor (SM) | a group of arithmetic units with its own registers and shared memory; it runs whole blocks. NVIDIA calls each arithmetic unit a CUDA core, so one SM holds many CUDA cores (the RTX 3090 has 82 SMs) | none |
 | warp | 32 threads of a block that execute one instruction together, like a SIMD vector with 32 lanes | `WARP` = 32 |
 | lane | the number of a thread within its warp, 0 to 31 | `t % WARP` |
 | stage | a function marked `__global__`, which the processor starts on the GPU. CUDA calls it a kernel | `sum_two_loops` |
@@ -149,7 +149,7 @@ a short definition of each.
 | shared memory | a small fast memory of each block, which all its threads read and write | `__shared__` |
 | global memory | the main memory of the GPU | `cudaMalloc` |
 | atomic addition | an addition that no other thread can interrupt, so that the additions of many threads all count | `atomicAdd` |
-| occupancy | the number of threads that one core keeps in progress at once | `__launch_bounds__` |
+| occupancy | the number of threads that one SM keeps in progress at once | `__launch_bounds__` |
 | worker | a thread of the processor that drives one stream of one GPU | `gpu_state` |
 | slot | one replicate of one active triangle, a row of blocks of the bispectrum | `blockIdx.y` |
 | chunk | the points of a round that one pass of the mixed calculation holds | `max_chunk` |
@@ -227,8 +227,9 @@ A call of `p_mm` with `device="gpu"` passes through these steps:
    `choose_device` sends it to `cudeft_gpu_pmm_batch`.
 2. `cudeft_gpu_pmm_batch` stores the input spectrum, builds its rows for the
    GPU (`make_spectrum_rows`), and sorts the wavenumbers into buckets.
-3. `integrate_buckets` starts two workers for each GPU, with OpenMP. Each
-   worker opens its stream and memory (`open_state`).
+3. `integrate_buckets` starts two workers for each GPU, with OpenMP, but no
+   more workers than buckets. Each worker opens its stream and memory
+   (`open_state`).
 4. The workers take the buckets one at a time. `integrate_bucket` adapts the
    grid of a bucket, then adds rounds until every error is allowed.
 5. Each worker releases its stream and memory (`close_state`).
@@ -306,7 +307,7 @@ it needs a number from the GPU (`wait_for`):
 **Two workers on one GPU.** While one worker waits, or adapts its grid on the
 processor, the stages of the other keep the GPU busy. Each stream is created
 with `cudaStreamNonBlocking`, so it does not wait for the default stream of
-CUDA.
+CUDA, the stream that a launch or a copy uses when it names none.
 
 ## What comes back <a name="back"></a>
 
@@ -383,7 +384,8 @@ What changes:
 
 - **The point.** `map_point_float` takes the upper 24 bits of the same 64-bit
   lattice position, so the 32-bit and the 64-bit sample of one point lie within
-  about $`2^{-24}`$ of each other in each coordinate.
+  about $`2^{-24}`$ of each other in each lattice coordinate $`u`$. The importance
+  grid can stretch this by the factor $`dx/du`$ of the cell.
 - **The kernels.** [../spt_kernels.h](../spt_kernels.h) is compiled for
   `float` ([FAQ: How does one file give the functions in two precisions?](#two_precisions)).
 - **Logarithms instead of products.** The factors of a value at two loops can
@@ -403,12 +405,15 @@ in units of $`k`$ ([Open momenta and their regions](../README.md#regions)).
 The bracket stays near the size of the kernels.
 
 - **The bispectrum in units of $`k_1`$.** `triangle_float` measures the
-  momenta in units of the side $`k_1`$, and multiplies the spectra of the
-  triangle by $`\mathrm{scale} = 1/\max(1, P_1 + P_2 + P_3)`$. Each term of the
-  integrand has two such spectra, so the sum is divided by
-  $`\mathrm{scale}^2`$ at the end (`make_triangle_float`).
+  momenta in units of the side $`k_1`$, and multiplies every spectrum except
+  $`P(q)`$ by $`\mathrm{scale} = 1/\max(1, P_1 + P_2 + P_3)`$: the spectra
+  $`P_i`$ of the sides and the spectra $`P(|\mathbf{k}_i \pm \mathbf{q}|)`$ of the
+  open momenta. Besides $`P(q)`$, each term of the integrand has two of them, so
+  the sum is divided by $`\mathrm{scale}^2`$ at the end (`make_triangle_float`,
+  `bispectrum_value_float`).
 - **Faster functions.** The 32-bit stages call `__expf`, `__logf` and
-  `__cosf`, intrinsics of CUDA that are faster and slightly less exact than
+  `__cosf`, intrinsics of CUDA (functions that the compiler turns into a few
+  instructions of the GPU) that are faster and slightly less exact than
   `expf`, `logf` and `cosf`.
 - **64-bit sums.** Every 32-bit value is converted to a double before it is
   added. A value that is not finite counts as 0.
@@ -553,13 +558,13 @@ points give more blocks, so that a small round still fills the GPU. Example:
 16,384 points with 4 for each thread, and 65,536 points with 16, both give 32
 blocks for each replicate, 512 blocks in all.
 
-**Shared memory.** A block of `sum_two_loops` holds the bucket (3,136 bytes),
+**Shared memory.** A block of `sum_two_loops` holds the bucket (about 3.1 kB),
 the grid (2,600), the totals of its warps (2,048) and the weights of the cells
 (2,560): about 10 kB.
 
 **Registers.** `sum_bispectrum_32bit` carries `__launch_bounds__(128, 3)`: the
 compiler keeps the registers of a thread few enough that 3 blocks fit on one
-core of the GPU at once.
+SM at once.
 
 ## Sums in a block <a name="block_sums"></a>
 
@@ -569,7 +574,9 @@ The values of the samples reach the sums in three steps:
    `__shfl_down_sync`: lane $`l`$ receives the value of lane $`l + d`$, for
    $`d`$ = 16, 8, 4, 2 and 1. Lane 0 then holds the sum.
 2. Lane 0 of each warp adds this sum to its column of a shared array, and
-   `add_block` adds the four columns of a block in a fixed order.
+   `add_block` of cuda_batch.cu (not the function of the same name in
+   [../batch_samples.h](../batch_samples.h)) adds the four columns of a block in a
+   fixed order.
 3. One thread of the block adds the total to the sums in the memory of the
    GPU, with one `atomicAdd` for each wavenumber or slot.
 
@@ -659,7 +666,8 @@ of the main page lists the values of `CUDAARCHS`. The stages add doubles with
   ([Reproducibility](#reproducible)).
 - **A zero integral of the bispectrum.** A triangle whose replicates all give
   zero has zero error, and on the GPU it leaves the active list after the first
-  round. The processor keeps such an integral active until it has samples.
+  round. The processor keeps such an integral active until a sample gives a
+  nonzero value, or the cap is reached.
 - **No error, no warning.** As on the processor, the functions return the
   values only, and an integral that does not reach its allowed error before the
   cap of the rounds comes back without a warning

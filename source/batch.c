@@ -150,12 +150,12 @@
 // reproducible).
 //
 // THREADS
-// OpenMP is a set of compiler instructions that start threads: several paths
-// through one program that run at the same time on different cores and
-// share its memory. A line that starts with #pragma omp asks the compiler to
-// divide the next loop among them. This file has one such loop, in
-// add_round. A compiler without OpenMP ignores the line, and the loop runs
-// on one thread with the same result.
+// OpenMP is a standard of compiler directives and a run-time library. The
+// library starts threads: several paths through one program that run at the
+// same time on different cores and share its memory. A line that starts with
+// #pragma omp asks the compiler to divide the next loop among them. This
+// file has one such loop, in add_round. A compiler without OpenMP ignores
+// the line, and the loop runs on one thread with the same result.
 //
 // SIDE EFFECTS, THREADS AND ERRORS
 // Every function writes only to its outputs and to the workspace that it
@@ -173,7 +173,7 @@
 //   logarithm of k in these units.
 // - r = q/k: a loop momentum in units of k, so that q = k r.
 // - P: (Mpc/h)^3. The results: (Mpc/h)^3 for the power spectrum, (Mpc/h)^6
-//   for the bispectrum.
+//   for the bispectrum, and (Mpc/h)^4 for its counterterm shapes.
 // - J: the volume of a sample, the factor that turns the integrand at the
 //   sample into its share of the integral. front: the constant part of J.
 // - L = lnr_hi - lnr_lo: the length of the range of ln r of a bucket.
@@ -1385,7 +1385,7 @@ static inline int needs_64_bits(
 // correction sample goes to both, with the volumes N J in m and (1 - N) J in
 // m_f32, N = CORRECTION_STEP.
 //
-// The variables (source/README.md, section The variables of the samples):
+// The variables (source/README.md, section The two-loop samples):
 //   - x0 and x1 map to ln r_a and ln r_b over the range of the bucket. They
 //     are sorted: r1 is the shorter momentum and r2 the longer one. The two
 //     axes therefore share one grid (integrate).
@@ -1405,22 +1405,23 @@ static inline int needs_64_bits(
 // and the variables of the cube give 2 (for mu2) and pi (for phi):
 // 1/(4 pi^4) in all.
 //
-// The sorted pair. The integrand of a sample is symmetric in the two loop
-// momenta: the closed terms by themselves, and the open terms because their
-// entries put each momentum in each role. Sorting (r_a, r_b) therefore
-// changes nothing in the integral. It only makes r1 the shorter momentum,
-// which the regions and the choice of the precision use.
+// The sorted pair. Sorting puts every sample into the half r1 <= r2, and
+// each point of this half comes from two points of the square (x0, x1). The
+// measure above counts both, which gives the integral over all momenta,
+// because the integrand of a sample is symmetric in the two loop momenta:
+// the closed terms by themselves, and the open terms because their entries
+// put each momentum in each role. Sorting also makes r1 the shorter
+// momentum, which the regions and the choice of the precision use.
 //
-// The 0.5 of front. Each entry of P42 and P33b is the same integral over
-// all momenta, after a change of sign or an exchange of the two momenta, so
-// the 4 entries give 4 times one entry. The kernels carry factors that the
-// 0.5 halves (spt_kernels.h; source/README.md, section The variables of the
-// samples, Table 2):
-//   - 60 x 0.5 = 30 for P51, and 18 x 0.5 = 9 for P33a;
-//   - P42: 24 for each of the 4 entries, 4 x 12 = 48, which is the 2 x 24
-//     of the textbook factor on the region |k - q1| > q1;
-//   - P33b: 9 for each of the 4 entries, 4 x 4.5 = 18, which is the 3 x 6
-//     on the region where the open momentum is the longest.
+// The 0.5 of front. The code counts the half r1 <= r2 once: front has the
+// factor 0.5, and every kernel carries twice the factor that it has on all
+// momenta (spt_kernels.h; source/README.md, section The two-loop samples,
+// Table 2):
+//   - 60 = 2 x 30 for P51, and 18 = 2 x 9 for P33a;
+//   - P42: 24 for each of the 4 entries, 96 in all, which is twice the
+//     2 x 24 = 48 of the textbook factor on the region |k - q1| > q1;
+//   - P33b: 9 for each of the 4 entries, 36 in all, which is twice the
+//     3 x 6 = 18 on the region where the open momentum is the longest.
 //
 // The precision of a sample (source/README.md, section The mixed 32-bit
 // and 64-bit calculation):
@@ -2262,7 +2263,8 @@ int cudeft_pmm_batch(
 //   request - the request, with the one-loop term
 //   options - the accuracy and the number of samples
 //   spec    - the input spectrum
-//   results - output: the term of each triangle [(Mpc/h)^6] [ntri]
+//   results - output: the term of each triangle [(Mpc/h)^6, or (Mpc/h)^4
+//             for a shape] [ntri]
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr if there is no
