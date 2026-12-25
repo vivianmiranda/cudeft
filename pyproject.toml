@@ -1,0 +1,38 @@
+# The description of the package for pip (mirrors bias_2L/pyproject.toml):
+#
+#   python -m pip install .                  CPU-only (C99 + OpenMP)
+#   CUDEFT_GPU=ON python -m pip install .    CPU + NVIDIA CUDA GPU
+[build-system]
+requires = ["scikit-build-core>=0.10,<1.3", "pybind11>=2.12,<4", "numpy>=1.26"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "cudeft"
+version = "0.2.0"
+description = "EFT of LSS matter power spectrum (1-loop, quad, 2-loop) and bispectrum (tree, counterterms, 1-loop)"
+readme = "README.md"
+requires-python = ">=3.10"
+keywords = ["cosmology", "EFTofLSS", "perturbation theory", "power spectrum", "bispectrum"]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Astronomy",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[tool.scikit-build]
+minimum-version = "0.10"
+cmake.version = ">=3.20,<5"
+ninja.version = ">=1.11,<2"
+cmake.build-type = "Release"
+wheel.packages = ["python/cudeft", "python/pycudeft"]
+wheel.license-files = ["source/log.c/LICENSE"]
+sdist.exclude = [".claude", "build", "dist", "**/__pycache__"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
