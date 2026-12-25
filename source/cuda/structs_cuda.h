@@ -16,6 +16,8 @@
 #define MAX_TRIANGLES 512      // triangles in one launch, which has a block for
                                // each replicate and at most 65535 in this axis
 
+#define WORKERS_PER_GPU 2      // streams that work on buckets at the same time
+
 // --- SAMPLES IN ONE THREAD ---
 #define FEW_SAMPLES 4
 #define MANY_SAMPLES 16
@@ -93,7 +95,20 @@ typedef struct
   float kmax2_s;
 } triangle_float;
 
-// The arrays of a group of triangles on the processor
+// The arrays of a bucket of wavenumbers on the GPU
+typedef struct
+{
+  gpu_bucket bucket;
+  cudeft_grid grid;
+  grid_float grid_32bit;
+  double sums[CUDEFT_NREP*CUDEFT_MAX_BATCH_K];        // [CUDEFT_NREP][nk]
+  double cells[CUDEFT_MAX_NDIM*CUDEFT_GRID_NCELLS];   // weight of each cell
+  unsigned int hits[CUDEFT_MAX_BATCH_K];              // nonzero samples
+  unsigned int nhard;                                 // length of hard
+  uint64_t hard[MAX_HARD];                            // two loops only
+} bucket_arrays;
+
+// The input of a group of triangles
 typedef struct
 {
   cudeft_triangle triangle[MAX_TRIANGLES];
@@ -101,6 +116,17 @@ typedef struct
   cudeft_grid grid[MAX_TRIANGLES];
   grid_float grid_32bit[MAX_TRIANGLES];
 } triangle_arrays;
+
+// The arrays of a group of triangles on the GPU
+typedef struct
+{
+  triangle_arrays in;
+  int active[MAX_TRIANGLES];                          // active triangles
+  double sums[MAX_TRIANGLES*CUDEFT_NREP];             // [nactive][CUDEFT_NREP]
+  double cells[MAX_TRIANGLES*3*CUDEFT_GRID_NCELLS];   // [n][3][cells]
+  unsigned int nhard;
+  uint64_t hard[MAX_HARD];
+} bispectrum_arrays;
 
 // The integrals of a bucket or of a group of triangles
 typedef struct
@@ -111,5 +137,25 @@ typedef struct
   double epsabs[MAX_TRIANGLES];              // allowed absolute error
   double result[MAX_TRIANGLES];
 } integral_set;
+
+// The arrays of a group of triangles on the processor
+typedef struct
+{
+  triangle_arrays in;
+  integral_set set;
+  double sums[MAX_TRIANGLES*CUDEFT_NREP];
+  double cells[MAX_TRIANGLES*3*CUDEFT_GRID_NCELLS];
+} bispectrum_host;
+
+// What a worker holds during one call
+typedef struct
+{
+  cudaStream_t stream;        // the queue of its stages and copies
+  void* memory;               // bucket_arrays or bispectrum_arrays, and the
+                              // rows of the spectrum after them
+  int slow_double;            // 1 for a GPU that is slow in 64 bits
+  spectrum_double spec;
+  spectrum_float spec_float;
+} gpu_state;
 
 #endif // __CUDEFT_STRUCTS_CUDA_H
