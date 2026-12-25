@@ -70,7 +70,9 @@ def p_mm(
         n_calls=int(n_calls),
         device=str(device),
     )
-    return np.asarray(out, dtype=np.float64).ravel()
+    # A copy, because the memory of out belongs to Armadillo: CARMA 0.7.0
+    # crashes if an array that it owns is freed when Python exits.
+    return np.array(out, dtype=np.float64).ravel()
 
 
 def b_mmm(
@@ -110,4 +112,6 @@ def b_mmm(
         n_calls=int(n_calls),
         device=str(device),
     )
-    return np.asarray(out, dtype=np.float64).ravel()
+    # A copy, because the memory of out belongs to Armadillo: CARMA 0.7.0
+    # crashes if an array that it owns is freed when Python exits.
+    return np.array(out, dtype=np.float64).ravel()
