@@ -12,9 +12,8 @@
 #include <omp.h>
 #include <cuda_runtime.h>
 
+#include "structs.h"
 #include "spt_fast.cuh"
-#include "interpolator.cuh"
-#include "matter.cuh"
 
 namespace cudeft_qmc {
 
@@ -242,7 +241,7 @@ struct BispecTriangle32 {
   float kmax2_s;
 };
 
-static inline BispecTriangle32 make_bispec_triangle32(const BispecTriangle& t) {
+static inline BispecTriangle32 make_bispec_triangle32(const cudeft_triangle& t) {
   BispecTriangle32 s{};
   const double inv_k = 1.0 / t.k1;
   const double inv_k2 = inv_k * inv_k;
@@ -422,7 +421,7 @@ __global__ void qmc_1loop_batch_kernel(
   const uint64_t base_i = tid * static_cast<uint64_t>(spp);
 
   // Antithetic pair halves the Jacobian (0.5 * PREF_1L)
-  constexpr double HALF_PREF_1L = 0.5 / (2.0 * M_PI * M_PI);
+  constexpr double HALF_PREF_1L = 0.5 / (2.0 * CUDEFT_PI * CUDEFT_PI);
 
   for (int s = 0; s < spp; s++) {
     const uint64_t off = base_i + static_cast<uint64_t>(s);
@@ -719,7 +718,7 @@ __device__ __forceinline__ bool map_and_check_2loop32(
     float& lnr1_f, float& lnr2_f, float& r1f, float& r2f,
     float& Af, float& Bf, float& Cf, float& log_jac_f)
 {
-  constexpr float PREF_2L_HALF_F = static_cast<float>(0.5 / (4.0 * M_PI * M_PI * M_PI * M_PI));
+  constexpr float PREF_2L_HALF_F = static_cast<float>(0.5 / (4.0 * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI));
   float x[5], gjac;
   map_lattice_point32<5>(lat, grid32, r, gidx, x, gjac);
   const float ua = fmaf(L_f, x[0], lnr_lo_f);
@@ -779,7 +778,7 @@ __global__ void qmc_2loop_batch_fp64_kernel(
 
   const uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + tx;
   const uint64_t base_i = tid * static_cast<uint64_t>(spp);
-  constexpr double PREF_2L_HALF = 0.5 / (4.0 * M_PI * M_PI * M_PI * M_PI);
+  constexpr double PREF_2L_HALF = 0.5 / (4.0 * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI);
 
   for (int s = 0; s < spp; s++) {
     const uint64_t off = base_i + static_cast<uint64_t>(s);
@@ -987,7 +986,7 @@ __global__ void qmc_2loop_hard_fp64_kernel(
   __syncthreads();
 
   const int nk = s_bk.nk;
-  constexpr double PREF_2L_HALF = 0.5 / (4.0 * M_PI * M_PI * M_PI * M_PI);
+  constexpr double PREF_2L_HALF = 0.5 / (4.0 * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI);
   const uint32_t blk_base = blockIdx.x * static_cast<uint32_t>(spp_h) * BLOCK_THREADS;
 
   for (int s = 0; s < spp_h; s++) {
@@ -1089,7 +1088,7 @@ __global__ void qmc_2loop_mlmc_diff_kernel(
 
   const uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + tx;
   const uint64_t base_c = tid * static_cast<uint64_t>(spp);
-  constexpr double PREF_2L_HALF = 0.5 / (4.0 * M_PI * M_PI * M_PI * M_PI);
+  constexpr double PREF_2L_HALF = 0.5 / (4.0 * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI);
 
   for (int s = 0; s < spp; s++) {
     const uint64_t coff = base_c + static_cast<uint64_t>(s);
@@ -1311,7 +1310,7 @@ __device__ __forceinline__ Real eval_bispec_closed_t(
 }
 
 __device__ __forceinline__ double eval_bispec_sym64(
-    const LinearSpectrumPView64& spec, const BispecTriangle& t,
+    const LinearSpectrumPView64& spec, const cudeft_triangle& t,
     double u, double mu, double cphi, double L)
 {
   const double q = exp(u);
@@ -1347,7 +1346,7 @@ __device__ __forceinline__ double eval_bispec_sym64(
       t.k1_2, t.k2_2, t.k3_2, t.k1dk2, t.k1dk3, t.k2dk3, t.P1, t.P2, t.P3,
       q2, -d1, -d2, -d3, p1, p2, p3, m1, m2, Pp1, Pp2, Pp3, Pm1, Pm2);
 
-  return (L / (4.0 * M_PI * M_PI)) * (q2 * q) * P_q * acc;
+  return (L / (4.0 * CUDEFT_PI * CUDEFT_PI)) * (q2 * q) * P_q * acc;
 }
 
 // Deterministic FP32 bispectrum point mapper + is_hard + evaluator (ZERO double ops!)
@@ -1409,14 +1408,14 @@ __device__ __forceinline__ bool eval_bispec_point32(
       1.0f, t.k2_2, t.k3_2, t.k1dk2, t.k1dk3, t.k2dk3, t.P1s, t.P2s, t.P3s,
       q2, -d1, -d2, -d3, p1, p2, p3, m1, m2, Pp1, Pp2, Pp3, Pm1, Pm2);
 
-  val_out = gjac * (L_f * static_cast<float>(1.0 / (4.0 * M_PI * M_PI))) * (q * q * q) * P_q * (acc * t.inv_pscale2);
+  val_out = gjac * (L_f * static_cast<float>(1.0 / (4.0 * CUDEFT_PI * CUDEFT_PI))) * (q * q * q) * P_q * (acc * t.inv_pscale2);
   return false; // not hard
 }
 
 // Pure-FP64 batched 3D bispectrum QMC kernel (used on fast-FP64 GPUs AND for adaptation)
 __global__ void qmc_bispec_fp64_kernel(
     LinearSpectrumPView64 spec,
-    const BispecTriangle* __restrict__ tris,
+    const cudeft_triangle* __restrict__ tris,
     const ImportanceGrid<3>* __restrict__ grids,
     const int* __restrict__ active_ids,
     double xl, double L,
@@ -1438,7 +1437,7 @@ __global__ void qmc_bispec_fp64_kernel(
   const int at = blockIdx.y / NREP;
   const int r  = blockIdx.y % NREP;
   const int tri_id = active_ids[at];
-  const BispecTriangle t = tris[tri_id];
+  const cudeft_triangle t = tris[tri_id];
 
   coop_load_struct(s_grid, &grids[tri_id], tx);
   if (do_adapt) {
@@ -1562,7 +1561,7 @@ void qmc_bispec_fp32_compact_kernel(
 // Bispectrum Kernel 2 (Compacted FP64 hard points ONLY): 100% warp lane utilization!
 __global__ void qmc_bispec_hard_fp64_kernel(
     LinearSpectrumPView64 spec,
-    const BispecTriangle* __restrict__ tris,
+    const cudeft_triangle* __restrict__ tris,
     const ImportanceGrid<3>* __restrict__ grids,
     const int* __restrict__ active_ids,
     double xl, double L,
@@ -1584,7 +1583,7 @@ __global__ void qmc_bispec_hard_fp64_kernel(
     const int at = slot / NREP;
     const int r  = slot % NREP;
     const int tri_id = active_ids[at];
-    const BispecTriangle t = tris[tri_id];
+    const cudeft_triangle t = tris[tri_id];
 
     // Direct L1-cached read of grids[tri_id] (99.9% of threads in warp read same tri_id!)
     const ImportanceGrid<3>& g = grids[tri_id];
@@ -1612,7 +1611,7 @@ __global__ void qmc_bispec_hard_fp64_kernel(
 __global__ void qmc_bispec_mlmc_diff_kernel(
     LinearSpectrumPView64 spec,
     LinearSpectrumView32 spec32,
-    const BispecTriangle* __restrict__ tris,
+    const cudeft_triangle* __restrict__ tris,
     const BispecTriangle32* __restrict__ tris32,
     const ImportanceGrid<3>* __restrict__ grids,
     const ImportanceGrid32<3>* __restrict__ grids32,
@@ -1635,7 +1634,7 @@ __global__ void qmc_bispec_mlmc_diff_kernel(
   const int at = slot / NREP;
   const int r  = slot % NREP;
   const int tri_id = active_ids[at];
-  const BispecTriangle t64 = tris[tri_id];
+  const cudeft_triangle t64 = tris[tri_id];
   const BispecTriangle32 t32 = tris32[tri_id];
 
   coop_load_struct(s_grid, &grids[tri_id], tx);
@@ -1740,7 +1739,7 @@ struct BispecGpuCache {
   bool inited = false;
   int cap_tri = 0;
   cudaStream_t stream = nullptr;
-  BispecTriangle* d_tris = nullptr;
+  cudeft_triangle* d_tris = nullptr;
   BispecTriangle32* d_tris32 = nullptr;
   ImportanceGrid<3>* d_grids64 = nullptr;
   ImportanceGrid32<3>* d_grids32 = nullptr;
@@ -1776,7 +1775,7 @@ struct BispecGpuCache {
     cap_tri = std::max(n_tri, 64);
     const size_t sums_bytes  = static_cast<size_t>(cap_tri) * NREP * sizeof(double);
     const size_t cells_bytes = static_cast<size_t>(cap_tri) * 3 * GRID_NCELLS * sizeof(double);
-    cudaMalloc(&d_tris,    static_cast<size_t>(cap_tri) * sizeof(BispecTriangle));
+    cudaMalloc(&d_tris,    static_cast<size_t>(cap_tri) * sizeof(cudeft_triangle));
     cudaMalloc(&d_tris32,  static_cast<size_t>(cap_tri) * sizeof(BispecTriangle32));
     cudaMalloc(&d_grids64, static_cast<size_t>(cap_tri) * sizeof(ImportanceGrid<3>));
     cudaMalloc(&d_grids32, static_cast<size_t>(cap_tri) * sizeof(ImportanceGrid32<3>));
@@ -1863,7 +1862,7 @@ static inline void run_pmm_bucket(
   const bool is_quad  = (term == "quad");
   const bool slow_dbl = is_2loop && gpu_is_slow_double(gpu_id);
 
-  const double log_qmin = cudeft_const::LOG_QMIN;
+  const double log_qmin = CUDEFT_LOG_QMIN;
   const double log_cut  = log(lambda);
   cudaStream_t stream   = wc.stream;
 
@@ -2182,7 +2181,7 @@ static inline void run_pmm_bucket(
 // Top-level batched p_mm driver: sorts k into tight ratio buckets (<= 4x, <= MAX_BATCH_K),
 // uses persistent cached GPU workspaces (zero per-call cudaMalloc/cudaHostAlloc!),
 // runs buckets across available GPUs / streams, and writes results in original order.
-static inline void run_pmm_batched(
+static inline int run_pmm_batched(
     const double* h_logk, const double* h_logp, int size,
     const double* h_logk_eval, int len_eval,
     double lambda, const std::string& term,
@@ -2191,30 +2190,25 @@ static inline void run_pmm_batched(
     std::vector<double>& results)
 {
   results.assign(len_eval, 0.0);
-  if (len_eval <= 0) return;
+  if (len_eval <= 0) return 0;
 
-  const double step = (h_logk[size - 1] - h_logk[0]) / (size - 1);
-  const double inv_dk = 1.0 / step;
-  const double logk0 = h_logk[0];
-  std::vector<double2> ps64(size);
+  cudeft_spectrum spec;
+  if (0 != cudeft_spectrum_init(&spec, h_logk, h_logp, size)) return -1;
+  const double step   = spec.dk;
+  const double inv_dk = spec.inv_dk;
+  const double logk0  = spec.logk0;
   std::vector<double2> ps64_P(size);
   std::vector<float2>  ps32(size);
-  for (int i = 0; i < size - 1; i++) {
-    const double slp = (h_logp[i + 1] - h_logp[i]) * inv_dk;
-    ps64[i]   = make_double2(h_logp[i], slp);
-    ps64_P[i] = make_double2(exp(h_logp[i]), slp);
-    ps32[i]   = make_float2(static_cast<float>(h_logp[i]), static_cast<float>(slp));
+  for (int i = 0; i < size; i++) {
+    ps64_P[i] = make_double2(spec.p_val[i], spec.slope[i]);
+    ps32[i]   = make_float2(static_cast<float>(spec.logp[i]), static_cast<float>(spec.slope[i]));
   }
-  const double last_slp = (size >= 2) ? ps64[size - 2].y : 0.0;
-  ps64[size - 1]   = make_double2(h_logp[size - 1], last_slp);
-  ps64_P[size - 1] = make_double2(exp(h_logp[size - 1]), last_slp);
-  ps32[size - 1]   = make_float2(static_cast<float>(h_logp[size - 1]), static_cast<float>(last_slp));
 
   auto eval_host_P = [&](double lk) -> double {
     const double rel = lk - logk0;
     int idx = static_cast<int>(floor(rel * inv_dk));
     idx = std::max(0, std::min(idx, size - 2));
-    return exp(fma(rel - static_cast<double>(idx) * step, ps64[idx].y, ps64[idx].x));
+    return exp(fma(rel - static_cast<double>(idx) * step, spec.slope[idx], spec.logp[idx]));
   };
 
   std::vector<int> order(len_eval);
@@ -2284,41 +2278,37 @@ static inline void run_pmm_batched(
       }
     }
   }
+  cudeft_spectrum_free(&spec);
+  return 0;
 }
 
 // Helper: solve a batch of <= 512 triangles (keeps gridDim.y <= 8192 < 65535 and d_hard_buf overflow-proof!)
-static inline void run_bispec_1loop_chunk(
+static inline int run_bispec_1loop_chunk(
     const double* h_logk, const double* h_logp, int size,
     const double* h_k1, const double* h_k2, const double* h_th, int n_tri,
     double lambda, double epsrel, double epsabs, bool epsabs_scale,
     int print_results, int n_calls,
     double* results_out)
 {
-  if (n_tri <= 0) return;
+  if (n_tri <= 0) return 0;
 
-  const double step = (h_logk[size - 1] - h_logk[0]) / (size - 1);
-  const double inv_dk = 1.0 / step;
-  const double logk0 = h_logk[0];
-  std::vector<double2> ps64(size);
+  cudeft_spectrum spec;
+  if (0 != cudeft_spectrum_init(&spec, h_logk, h_logp, size)) return -1;
+  const double step   = spec.dk;
+  const double inv_dk = spec.inv_dk;
+  const double logk0  = spec.logk0;
   std::vector<double2> ps64_P(size);
   std::vector<float2>  ps32(size);
-  for (int i = 0; i < size - 1; i++) {
-    const double slp = (h_logp[i + 1] - h_logp[i]) * inv_dk;
-    ps64[i]   = make_double2(h_logp[i], slp);
-    ps64_P[i] = make_double2(exp(h_logp[i]), slp);
-    ps32[i]   = make_float2(static_cast<float>(h_logp[i]), static_cast<float>(slp));
+  for (int i = 0; i < size; i++) {
+    ps64_P[i] = make_double2(spec.p_val[i], spec.slope[i]);
+    ps32[i]   = make_float2(static_cast<float>(spec.logp[i]), static_cast<float>(spec.slope[i]));
   }
-  const double last_slp = (size >= 2) ? ps64[size - 2].y : 0.0;
-  ps64[size - 1]   = make_double2(h_logp[size - 1], last_slp);
-  ps64_P[size - 1] = make_double2(exp(h_logp[size - 1]), last_slp);
-  ps32[size - 1]   = make_float2(static_cast<float>(h_logp[size - 1]), static_cast<float>(last_slp));
 
-  LinearSpectrumView host_sv{ps64.data(), logk0, step, inv_dk, size - 2};
-  std::vector<BispecTriangle> tris(n_tri);
+  std::vector<cudeft_triangle> tris(n_tri);
   std::vector<BispecTriangle32> tris32(n_tri);
   std::vector<double> epsabs_v(n_tri);
   for (int i = 0; i < n_tri; i++) {
-    tris[i] = make_bispec_triangle(host_sv, h_k1[i], h_k2[i], h_th[i]);
+    tris[i] = cudeft_make_triangle(&spec, h_k1[i], h_k2[i], h_th[i]);
     tris32[i] = make_bispec_triangle32(tris[i]);
     const double b0 = 2.0 * (tris[i].F2_23 * tris[i].P2P3 + tris[i].F2_13 * tris[i].P1P3 + tris[i].F2_12 * tris[i].P1P2);
     epsabs_v[i] = epsabs_scale ? (epsabs * std::abs(b0)) : epsabs;
@@ -2336,7 +2326,7 @@ static inline void run_bispec_1loop_chunk(
 
   cudaMemcpyAsync(cache.spec[gpu_id].d_ps64, ps64_P.data(), size * sizeof(double2), cudaMemcpyHostToDevice, stream);
   cudaMemcpyAsync(cache.spec[gpu_id].d_ps32, ps32.data(), size * sizeof(float2), cudaMemcpyHostToDevice, stream);
-  cudaMemcpyAsync(bc.d_tris, tris.data(), n_tri * sizeof(BispecTriangle), cudaMemcpyHostToDevice, stream);
+  cudaMemcpyAsync(bc.d_tris, tris.data(), n_tri * sizeof(cudeft_triangle), cudaMemcpyHostToDevice, stream);
   cudaMemcpyAsync(bc.d_tris32, tris32.data(), n_tri * sizeof(BispecTriangle32), cudaMemcpyHostToDevice, stream);
 
   LinearSpectrumPView64 sv64{cache.spec[gpu_id].d_ps64, logk0, step, inv_dk, size - 2};
@@ -2346,7 +2336,7 @@ static inline void run_bispec_1loop_chunk(
   std::vector<int> active(n_tri);
   for (int i = 0; i < n_tri; i++) active[i] = i;
 
-  const double xl = cudeft_const::LOG_QMIN;
+  const double xl = CUDEFT_LOG_QMIN;
   const double L  = log(lambda) - xl;
   const float xl_f = static_cast<float>(xl);
   const float L_f  = static_cast<float>(L);
@@ -2490,11 +2480,13 @@ static inline void run_bispec_1loop_chunk(
     const uint64_t mult = (max_excess > 4.0) ? 8ULL : ((max_excess > 2.0) ? 4ULL : 2ULL);
     goal = std::min(done * mult, max_per_rep);
   }
+  cudeft_spectrum_free(&spec);
+  return 0;
 }
 
 // Top-level batched 1-loop bispectrum QMC driver: chunks into <= 512 triangles per GPU batch
 // so gridDim.y (<= 8192) never hits CUDA's 65535 limit and d_hard_buf never overflows.
-static inline void run_bispec_1loop_batched(
+static inline int run_bispec_1loop_batched(
     const double* h_logk, const double* h_logp, int size,
     const double* h_k1, const double* h_k2, const double* h_th, int n_tri,
     double lambda, double epsrel, double epsabs, bool epsabs_scale,
@@ -2502,16 +2494,18 @@ static inline void run_bispec_1loop_batched(
     std::vector<double>& results)
 {
   results.assign(n_tri, 0.0);
-  if (n_tri <= 0) return;
+  if (n_tri <= 0) return 0;
   constexpr int MAX_BISPEC_BATCH = 512;
   for (int b0 = 0; b0 < n_tri; b0 += MAX_BISPEC_BATCH) {
     const int nb = std::min(MAX_BISPEC_BATCH, n_tri - b0);
-    run_bispec_1loop_chunk(
+    const int status = run_bispec_1loop_chunk(
         h_logk, h_logp, size,
         h_k1 + b0, h_k2 + b0, h_th + b0, nb,
         lambda, epsrel, epsabs, epsabs_scale,
         print_results, n_calls, results.data() + b0);
+    if (0 != status) return status;
   }
+  return 0;
 }
 
 } // namespace cudeft_qmc

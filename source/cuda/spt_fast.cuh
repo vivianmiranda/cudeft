@@ -16,31 +16,6 @@ struct FG {
   Real g;
 };
 
-template <typename Real>
-struct Vec3 {
-  Real x, y, z;
-};
-
-template <typename Real>
-__host__ __device__ __forceinline__ Vec3<Real> vadd(Vec3<Real> a, Vec3<Real> b) {
-  return {a.x + b.x, a.y + b.y, a.z + b.z};
-}
-
-template <typename Real>
-__host__ __device__ __forceinline__ Vec3<Real> vsub(Vec3<Real> a, Vec3<Real> b) {
-  return {a.x - b.x, a.y - b.y, a.z - b.z};
-}
-
-template <typename Real>
-__host__ __device__ __forceinline__ Real vdot(Vec3<Real> a, Vec3<Real> b) {
-  return a.x * b.x + a.y * b.y + a.z * b.z;
-}
-
-template <typename Real>
-__host__ __device__ __forceinline__ Real vnorm2(Vec3<Real> a) {
-  return a.x * a.x + a.y * a.y + a.z * a.z;
-}
-
 // Single combine step for order n with combinatorial multiplier `fac`:
 //   K.f += fac * (K1.g * (g00 * alpha1 * K2.f + g01 * beta * K2.g) + K1.f * g00 * alpha2 * K2.g)
 //   K.g += fac * (K1.g * (g10 * alpha1 * K2.f + g11 * beta * K2.g) + K1.f * g10 * alpha2 * K2.g)
@@ -156,39 +131,11 @@ __host__ __device__ __forceinline__ Real f2_from_dots(Real d11, Real d22, Real d
   return Real(0.0);
 }
 
-template <typename Real>
-__host__ __device__ __forceinline__ Real f2_vecs(Vec3<Real> a, Vec3<Real> b) {
-  const Vec3<Real> s = vadd(a, b);
-  if (s.x == Real(0.0) && s.y == Real(0.0) && s.z == Real(0.0)) return Real(0.0);
-  return f2_from_dots(vnorm2(a), vnorm2(b), vdot(a, b));
-}
-
 // -----------------------------------------------------------------------------
 // Order 3: Closed loop F3(k, q, -q) and (F3, G3) from scalar invariants (k2, q2, kdq)
 // Only 2 non-tadpole splits: {+q}|{k,-q} and {-q}|{k,+q}, factor = 2/3.
 // g00(3)=7/18, g01(3)=1/9, g10(3)=1/6, g11(3)=1/3.
 // -----------------------------------------------------------------------------
-template <typename Real>
-__host__ __device__ __forceinline__ FG<Real> fg3_closed_from_dots(Real k2, Real q2, Real kdq) {
-  if (k2 == Real(0.0)) return {Real(0.0), Real(0.0)};
-  const Real g00 = Real(7.0 / 18.0), g01 = Real(1.0 / 9.0);
-  const Real g10 = Real(1.0 / 6.0),  g11 = Real(1.0 / 3.0);
-  const Real fac = Real(2.0 / 3.0);
-
-  FG<Real> acc = {Real(0.0), Real(0.0)};
-  // Split 1: {+q} | {k, -q}: sum2 = k-q, d11 = q2, d22 = k2+q2-2*kdq, d12 = kdq - q2
-  const Real d_kmq = k2 + q2 - Real(2.0) * kdq;
-  const FG<Real> k_kmq = fg2_from_dots(k2, q2, -kdq);
-  combine_1n_fg(acc, q2, d_kmq, kdq - q2, k_kmq, fac, g00, g01, g10, g11);
-
-  // Split 2: {-q} | {k, +q}: sum2 = k+q, d11 = q2, d22 = k2+q2+2*kdq, d12 = -kdq - q2
-  const Real d_kpq = k2 + q2 + Real(2.0) * kdq;
-  const FG<Real> k_kpq = fg2_from_dots(k2, q2, kdq);
-  combine_1n_fg(acc, q2, d_kpq, -kdq - q2, k_kpq, fac, g00, g01, g10, g11);
-
-  return acc;
-}
-
 template <typename Real>
 __host__ __device__ __forceinline__ Real f3_closed_from_dots(Real k2, Real q2, Real kdq) {
   if (k2 == Real(0.0)) return Real(0.0);
@@ -211,27 +158,6 @@ __host__ __device__ __forceinline__ Real f3_closed_from_dots(Real k2, Real q2, R
 // Note: exact tadpole check on a+b+c != 0 is done by caller or via norm2(a+b+c).
 // -----------------------------------------------------------------------------
 template <typename Real>
-__host__ __device__ __forceinline__ FG<Real> fg3_from_dots(
-    Real aa, Real bb, Real cc, Real ab, Real ac, Real bc)
-{
-  const Real g00 = Real(7.0 / 18.0), g01 = Real(1.0 / 9.0);
-  const Real g10 = Real(1.0 / 6.0),  g11 = Real(1.0 / 3.0);
-  const Real fac = Real(2.0 / 3.0);
-
-  FG<Real> acc = {Real(0.0), Real(0.0)};
-  // {a} | {b, c}
-  const Real bc2 = bb + cc + Real(2.0) * bc;
-  combine_1n_fg(acc, aa, bc2, ab + ac, fg2_from_dots(bb, cc, bc), fac, g00, g01, g10, g11);
-  // {b} | {a, c}
-  const Real ac2 = aa + cc + Real(2.0) * ac;
-  combine_1n_fg(acc, bb, ac2, ab + bc, fg2_from_dots(aa, cc, ac), fac, g00, g01, g10, g11);
-  // {c} | {a, b}
-  const Real ab2 = aa + bb + Real(2.0) * ab;
-  combine_1n_fg(acc, cc, ab2, ac + bc, fg2_from_dots(aa, bb, ab), fac, g00, g01, g10, g11);
-  return acc;
-}
-
-template <typename Real>
 __host__ __device__ __forceinline__ Real f3_from_dots(
     Real aa, Real bb, Real cc, Real ab, Real ac, Real bc)
 {
@@ -245,13 +171,6 @@ __host__ __device__ __forceinline__ Real f3_from_dots(
   const Real ab2 = aa + bb + Real(2.0) * ab;
   res += combine_1n_f_only(cc, ab2, ac + bc, fg2_from_dots(aa, bb, ab), fac, g00, g01);
   return res;
-}
-
-template <typename Real>
-__host__ __device__ __forceinline__ Real f3_vecs(Vec3<Real> a, Vec3<Real> b, Vec3<Real> c) {
-  const Vec3<Real> s = {a.x + b.x + c.x, a.y + b.y + c.y, a.z + b.z + c.z};
-  if (s.x == Real(0.0) && s.y == Real(0.0) && s.z == Real(0.0)) return Real(0.0);
-  return f3_from_dots(vnorm2(a), vnorm2(b), vnorm2(c), vdot(a, b), vdot(a, c), vdot(b, c));
 }
 
 // -----------------------------------------------------------------------------

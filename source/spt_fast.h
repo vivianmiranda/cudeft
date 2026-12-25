@@ -105,24 +105,6 @@ static inline double cudeft_f2_from_dots(double d11, double d22, double d12)
   return 0.0;
 }
 
-static inline cudeft_fg cudeft_fg3_closed_from_dots(double k2, double q2, double kdq)
-{
-  cudeft_fg acc = {0.0, 0.0};
-  if (k2 == 0.0) return acc;
-  const double g00 = 7.0 / 18.0, g01 = 1.0 / 9.0;
-  const double g10 = 1.0 / 6.0,  g11 = 1.0 / 3.0;
-  const double fac = 2.0 / 3.0;
-
-  const double d_kmq = k2 + q2 - 2.0 * kdq;
-  const cudeft_fg k_kmq = cudeft_fg2_from_dots(k2, q2, -kdq);
-  cudeft_combine_1n_fg(&acc, q2, d_kmq, kdq - q2, k_kmq, fac, g00, g01, g10, g11);
-
-  const double d_kpq = k2 + q2 + 2.0 * kdq;
-  const cudeft_fg k_kpq = cudeft_fg2_from_dots(k2, q2, kdq);
-  cudeft_combine_1n_fg(&acc, q2, d_kpq, -kdq - q2, k_kpq, fac, g00, g01, g10, g11);
-  return acc;
-}
-
 static inline double cudeft_f3_closed_from_dots(double k2, double q2, double kdq)
 {
   if (k2 == 0.0) return 0.0;
