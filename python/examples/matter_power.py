@@ -109,6 +109,20 @@ def main():
     )
 
     # --- 4. EFT LOOP TERMS AT z = 0 (EVALUATED ONCE) ---
+    # Warm up the CUDA context / OpenMP thread pool before timing.
+    _ = cudeft.p_mm(
+        logk_eval[:1],
+        1,
+        log_plin_z0,
+        log_klin,
+        len(log_klin),
+        LAMBDA_CUTOFF,
+        "1",
+        epsrel=1.0e-2,
+        n_calls=10000,
+        device=args.device,
+    )
+
     terms = (
         ("1", NCALLS_1LOOP),
         ("quad", NCALLS_1LOOP),

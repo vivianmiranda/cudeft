@@ -48,10 +48,10 @@ python matter_power.py --device gpu # force NVIDIA CUDA GPU
 
 | Device | 1-loop (`"1"`) | Quadratic (`"quad"`) | 2-loop (`"2"`) | Total `cudeft` |
 |---|---:|---:|---:|---:|
-| **AMD EPYC 7452 (16 threads, CPU-only)** | `0.064 s` | `0.058 s` | `5.690 s` | **`5.81 s`** |
-| **NVIDIA RTX 3090 (`sm_86`, GPU)** | `0.517 s`\* (`~0.01 s` warm) | `0.007 s` | `0.293 s` | **`0.82 s`** (`~0.31 s` warm) |
+| **AMD EPYC 7452 (16 threads, CPU-only)** | `0.061 s` | `0.062 s` | `5.703 s` | **`5.83 s`** |
+| **NVIDIA RTX 3090 (`sm_86`, GPU)** | `0.006 s` | `0.007 s` | `0.287 s` | **`0.30 s`** |
 
-*\*First CUDA call includes ~0.5 s one-time CUDA context initialization. CPU and GPU 2-loop boost tables agree to `3.3e-5` max relative difference across all 31 modes (`1.1e-4` median / `1.1e-3` max on $P_\text{2-loop}$).*
+*Measured after the built-in warmup call in `matter_power.py` (mean of 2 runs). CPU and GPU 2-loop boost tables agree to `3.3e-5` max relative difference across all 31 modes (`1.1e-4` median / `1.1e-3` max on $P_\text{2-loop}$).*
 
 ## Quick Python Usage
 
