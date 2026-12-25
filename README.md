@@ -7,19 +7,19 @@ Fast EFT of large-scale structure (1-loop, quadratic, and 2-loop matter power sp
 ### CPU-only (works on Linux and macOS, no CUDA toolkit required)
 
 ```bash
-python -m pip install .
+python -m pip install ".[examples]"
 ```
 
 ### With NVIDIA CUDA GPU support
 
 ```bash
-CUDEFT_GPU=ON python -m pip install .
+CUDEFT_GPU=ON python -m pip install ".[examples]"
 ```
 
 To target a specific GPU architecture (e.g. `86` for RTX 3090, `80` for A100, `90` for H100):
 
 ```bash
-CUDEFT_GPU=ON CUDAARCHS=86 python -m pip install .
+CUDEFT_GPU=ON CUDAARCHS=86 python -m pip install ".[examples]"
 ```
 
 ### Tests
@@ -29,7 +29,31 @@ python -m pip install ".[test]"
 pytest
 ```
 
-## Usage
+## Running the Main Example: LSST Y1 Matter EFT Boost
+
+[python/examples/matter_power.py](python/examples/matter_power.py) mirrors `bias_2L/python/examples/`:
+
+- Calls CAMB once ([python/examples/camb_spectrum.py](python/examples/camb_spectrum.py)) with the same flat $\Lambda$CDM + massive-neutrino cosmology and 1200-row $\ln k$-spaced grid (`1e-4` to `10 h/Mpc`) to obtain $P_\mathrm{lin}(k, z)$, the linear growth factor $D(z) = \sqrt{P_\mathrm{lin}(k_\mathrm{ref}, z)/P_\mathrm{lin}(k_\mathrm{ref}, 0)}$, and HMCode2020 nonlinear references.
+- Computes the EFT matter loop terms (`"1"`, `"quad"`, `"2"`) at $z = 0$ on a **15 points per decade** grid from **$0.005$ to $0.5\,h/\mathrm{Mpc}$** (31 wavenumbers, `epsrel = 1e-3`, $\Lambda = 10\,h/\mathrm{Mpc}$).
+- Rescales to `z = [0.0, 0.5, 1.0, 2.0]` using $D(z)^4$ (1-loop, quad) and $D(z)^6$ (2-loop), saves boost tables to `matter_boost_tables/matter_boost_z*.dat`, and writes `matter_power.png`.
+
+```bash
+cd python/examples
+python matter_power.py              # auto (GPU if installed with CUDEFT_GPU=ON, else CPU)
+python matter_power.py --device cpu # force OpenMP CPU
+python matter_power.py --device gpu # force NVIDIA CUDA GPU
+```
+
+### Measured Timings (Main Example: 31 $k$-modes, 15 pts/decade, `0.005..0.5 h/Mpc`, `epsrel = 1e-3`)
+
+| Device | 1-loop (`"1"`) | Quadratic (`"quad"`) | 2-loop (`"2"`) | Total `cudeft` |
+|---|---:|---:|---:|---:|
+| **AMD EPYC 7452 (16 threads, CPU-only)** | `0.064 s` | `0.058 s` | `5.690 s` | **`5.81 s`** |
+| **NVIDIA RTX 3090 (`sm_86`, GPU)** | `0.517 s`\* (`~0.01 s` warm) | `0.007 s` | `0.293 s` | **`0.82 s`** (`~0.31 s` warm) |
+
+*\*First CUDA call includes ~0.5 s one-time CUDA context initialization. CPU and GPU 2-loop boost tables agree to `3.3e-5` max relative difference across all 31 modes (`1.1e-4` median / `1.1e-3` max on $P_\text{2-loop}$).*
+
+## Quick Python Usage
 
 ```python
 import numpy as np
@@ -64,5 +88,5 @@ Mirrors `bias_2L` (CosmoLike-style pure C99 engine + Armadillo/CARMA/`spdlog` C+
   - `python/cmake/FindCudeftDeps.cmake`: CMake dependency lookup (`Armadillo`, `CARMA`, `spdlog`, `OpenMP`, `pybind11`).
   - `python/cudeft/`: Python package wrapper (`p_mm`, `b_mmm`, `has_gpu`, `set_log_level_debug`).
   - `python/pycudeft/`: Compatibility alias for `import pycudeft`.
-  - `python/examples/`: Usage examples.
+  - `python/examples/`: Main CAMB + LSST Y1 boost example (`matter_power.py`, `camb_spectrum.py`) and minimal smoke test (`example.py`).
 - `tests/`: Automated `pytest` suite.
