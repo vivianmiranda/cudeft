@@ -710,9 +710,9 @@ lattice cannot give.
 With `epsabs_scale=True`, $`\epsilon_{\mathrm{abs}}`$ is `epsabs` times
 $`P(k)`$ for the power spectrum, or times $`|B_{\text{tree}}|`$ for the bispectrum.
 The absolute part keeps an integral that crosses zero from asking for
-endless samples. An integral is finished when $`\sigma \le \sigma_{\mathrm{allowed}}`$,
-unless its value and its error are both zero: such an integral has had no
-sample in its range yet, so it stays active.
+endless samples. An integral is finished when $`\sigma \le \sigma_{\mathrm{allowed}}`$.
+On the processor, an integral whose value and error are both zero stays active:
+it has had no sample in its range yet.
 
 ## Rounds <a name="rounds"></a>
 
@@ -907,9 +907,13 @@ The last sum takes one easy sample in 64, so its average is the sum of
 $`J(f_{64} - f_{32})`$ over all easy samples. Equation (36) therefore has the
 average of the 64-bit sum, and only the error grows a little.
 
-**When.** Only two loops use 32 bits, and only if $`\Lambda/k_{\max} \le 250`$ for
-the bucket (`MAX_CUTOFF_F32`). With a larger ratio most samples have $`r_2 > 12`$,
-and the hard samples would be most of the work.
+**When.** On the processor, only two loops use 32 bits, and only if
+$`\Lambda/k_{\max} \le 250`$ for the bucket (`MAX_CUTOFF_F32`). With a larger ratio
+most samples have $`r_2 > 12`$, and the hard samples would be most of the work. A
+GPU that is slow in 64 bits mixes the precisions for two loops and for the
+one-loop bispectrum, with its own limits for the hard samples
+([cuda/README.md](cuda/README.md)).
+
 
 ## How the bits stay reproducible <a name="bits"></a>
 
@@ -941,10 +945,19 @@ With `CUDEFT_GPU=ON`, the package contains [cuda/cuda_batch.cu](cuda/cuda_batch.
 and `device="gpu"` (or `"auto"` with a GPU present) sends the loop integrals to
 an NVIDIA GPU. The GPU evaluates the samples and their sums, round by round; the
 processor keeps the buckets, the lattice, the errors, the rounds and the moves of
-the importance grid, with the same functions as the CPU path (the shared part of
-[batch.h](batch.h)). So both devices follow the same rounds, and their results
-agree within the errors. [cuda/README.md](cuda/README.md) explains the stages,
-the 32-bit arithmetic on GPUs that are slow in 64 bits, and the memory.
+the importance grid, with the functions that the CPU path uses (the shared part of
+[batch.h](batch.h)). The GPU differs in three points:
+
+- it reads the spectrum from the rows of the input, with the straight lines of
+  equation (35), not from the finer table of the processor;
+- on a GPU that is slow in 64 bits, a two-loop bucket returns to 64 bits when more
+  than 55% of the samples of its first main round are hard;
+- the power spectrum spreads its buckets over all GPUs that CUDA shows; the
+  bispectrum uses the first GPU.
+
+Both devices compute the same integrals, and their results agree within the
+errors. [cuda/README.md](cuda/README.md) explains the stages, the 32-bit
+arithmetic on GPUs that are slow in 64 bits, and the memory.
 
 # The code <a name="part_code"></a>
 

@@ -340,8 +340,10 @@ counterterm shapes of `b_mmm` have no integral and always run on the processor.
 The package asks the GPU how much slower its 64-bit arithmetic is. On GPUs whose
 64-bit arithmetic is 8 times slower or more, such as the RTX cards, two loops
 and the one-loop bispectrum use 32-bit numbers, with the samples that need 64
-bits computed again in 64 bits and a correction from every 64th sample. On the
-A100, H100 and H200, everything runs in 64 bits.
+bits computed again in 64 bits and a correction from every 64th sample. Two
+loops do this only for wavenumbers with $`\Lambda/k \le 250`$, and a group of
+wavenumbers returns to 64 bits when most of its samples need them. On the A100,
+H100 and H200, everything runs in 64 bits.
 [source/cuda/README.md](source/cuda/README.md) explains the GPU code.
 
 # Speed <a name="speed"></a>
@@ -435,8 +437,8 @@ $`1/\sqrt{N}`$. An importance grid puts more samples where the integrand is larg
   keep NumPy below 2.
 - **GPU digits.** The GPU adds its samples in an order that changes from run to run,
   so its last digits change too, within the errors.
-- **Several GPUs.** A request spreads its buckets over all GPUs that CUDA shows.
-  This was tested with one GPU only.
+- **Several GPUs.** `p_mm` spreads its buckets over all GPUs that CUDA shows, and
+  `b_mmm` uses the first one. The code was tested with one GPU only.
 - **Processors.** On x86 processors, the build uses the AVX2 instructions
   (`-march=x86-64-v3`), so the package runs only on processors that have them.
 
@@ -509,9 +511,10 @@ the [Installation](#install).
 CUDEFT_GPU=ON python -m pip install ".[examples]"
 ```
 
-A request spreads its work over all GPUs that CUDA shows. The variable
-`CUDA_VISIBLE_DEVICES` chooses them: `export CUDA_VISIBLE_DEVICES=1` shows only the
-second GPU, in the order of CUDA ([source/cuda/README.md](source/cuda/README.md)).
+`p_mm` spreads its work over all GPUs that CUDA shows, and `b_mmm` uses the first
+of them. The variable `CUDA_VISIBLE_DEVICES` chooses them:
+`export CUDA_VISIBLE_DEVICES=1` shows only the second GPU, in the order of CUDA
+([FAQ: How is the GPU chosen?](source/cuda/README.md#choose_gpu)).
 
 ## :interrobang: FAQ: How can users install cudeft with the libraries of Cocoa? <a name="install_cocoa"></a>
 
