@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static inline double spec_eval_logp(const cudeft_spectrum *spec, double logk)
+double cudeft_spectrum_logp(const cudeft_spectrum *spec, double logk)
 {
   const double rel = logk - spec->logk0;
   int idx = (int)floor(rel * spec->inv_dk);
@@ -204,9 +204,9 @@ cudeft_triangle cudeft_make_triangle(const cudeft_spectrum *spec,
   t.k1dk3 = t.k1 * t.k3z;
   t.k2dk3 = t.k2x * t.k3x + t.k2z * t.k3z;
 
-  const double lp1 = spec_eval_logp(spec, logk1);
-  const double lp2 = spec_eval_logp(spec, logk2);
-  const double lp3 = spec_eval_logp(spec, 0.5 * log(t.k3_2));
+  const double lp1 = cudeft_spectrum_logp(spec, logk1);
+  const double lp2 = cudeft_spectrum_logp(spec, logk2);
+  const double lp3 = cudeft_spectrum_logp(spec, 0.5 * log(t.k3_2));
   t.P1 = exp(lp1);
   t.P2 = exp(lp2);
   t.P3 = exp(lp3);

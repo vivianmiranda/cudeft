@@ -18,6 +18,14 @@ extern "C" {
 #define CUDEFT_LOG_QMIN (-9.21034037197618273607) /* log(1e-4) */
 #define CUDEFT_PI       3.14159265358979323846
 
+#define CUDEFT_OK    0
+#define CUDEFT_ERROR 1
+
+#define CUDEFT_NREP        16  // randomly shifted copies of the lattice
+#define CUDEFT_GRID_NCELLS 64  // cells of the importance grid on each axis
+#define CUDEFT_MAX_BATCH_K 64  // largest number of wavenumbers in one bucket
+#define CUDEFT_MAX_NDIM    5   // largest number of integration variables
+
 #define CUDEFT_PMM_1LOOP 1
 #define CUDEFT_PMM_2LOOP 2
 #define CUDEFT_PMM_QUAD  3
@@ -81,6 +89,33 @@ typedef struct {
   double B321_c1, B321_c2, B321_c3;
 } cudeft_triangle;
 
+/* Lattice of the integration points: position frac(shift + i alpha), units 2^-64 */
+typedef struct {
+  int ndim;
+  uint64_t alpha[CUDEFT_MAX_NDIM];
+  uint64_t shift[CUDEFT_NREP][CUDEFT_MAX_NDIM];
+} cudeft_lattice;
+
+/* Edges of the cells of the importance grid, from 0 to 1 on each axis */
+typedef struct {
+  double edge[CUDEFT_MAX_NDIM][CUDEFT_GRID_NCELLS + 1];
+} cudeft_grid;
+
+/* The active wavenumbers of one bucket and the range of ln r, r = q/k */
+typedef struct {
+  int nk;
+  double logk[CUDEFT_MAX_BATCH_K];
+  double k3[CUDEFT_MAX_BATCH_K];
+  double k6[CUDEFT_MAX_BATCH_K];
+  double P_k[CUDEFT_MAX_BATCH_K];
+  double adapt_w[CUDEFT_MAX_BATCH_K];
+  double lnr_lo;
+  double lnr_hi;
+  double L;
+  double log_qmin;
+  double log_cutoff;
+} cudeft_bucket;
+
 int cudeft_parse_pmm_term(const char *term_str);
 int cudeft_parse_bispec_term(const char *term_str);
 const char *cudeft_pmm_term_name(int term);
@@ -91,6 +126,7 @@ int cudeft_spectrum_init(cudeft_spectrum *spec,
                          const double *log_plin,
                          int nrows);
 void cudeft_spectrum_free(cudeft_spectrum *spec);
+double cudeft_spectrum_logp(const cudeft_spectrum *spec, double logk);
 
 int cudeft_check_pmm_request(const cudeft_pmm_request *req,
                              const cudeft_options *opt);

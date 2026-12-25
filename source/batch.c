@@ -27,9 +27,7 @@
 #include <omp.h>
 #endif
 
-#define CUDEFT_NREP        16
-#define CUDEFT_GRID_NCELLS 64
-#define CUDEFT_MAX_BATCH_K 64
+#define CUDEFT_BUCKET_DLNK 1.3862943611198906  // ln 4: range of ln k in one bucket
 
 static const uint64_t ALPHA_2D[2] = {
   0xC13FA9A902A6328FULL, 0x91E10DA5C79E7B1DULL
@@ -50,18 +48,9 @@ static inline uint64_t splitmix64(uint64_t *state)
   return z ^ (z >> 31);
 }
 
-typedef struct {
-  int ndim;
-  uint64_t alpha[5];
-  uint64_t shift[CUDEFT_NREP][5];
-} cudeft_lattice;
-
-typedef struct {
-  double edge[5][CUDEFT_GRID_NCELLS + 1];
-} cudeft_grid;
-
-static void make_lattice(cudeft_lattice *lat, int ndim, uint64_t seed, uint64_t round)
+void cudeft_make_lattice(cudeft_lattice *lat, int ndim, uint64_t seed, uint64_t round)
 {
+  memset(lat, 0, sizeof(*lat));
   lat->ndim = ndim;
   for (int d = 0; d < ndim; d++) {
     if (ndim == 2)      lat->alpha[d] = ALPHA_2D[d];
@@ -76,16 +65,16 @@ static void make_lattice(cudeft_lattice *lat, int ndim, uint64_t seed, uint64_t 
   }
 }
 
-static void make_uniform_grid(cudeft_grid *g, int ndim)
+void cudeft_make_uniform_grid(cudeft_grid *g)
 {
-  for (int d = 0; d < ndim; d++) {
+  for (int d = 0; d < CUDEFT_MAX_NDIM; d++) {
     for (int c = 0; c <= CUDEFT_GRID_NCELLS; c++) {
       g->edge[d][c] = (double)c / (double)CUDEFT_GRID_NCELLS;
     }
   }
 }
 
-static void refine_axis(double edge[CUDEFT_GRID_NCELLS + 1],
+void cudeft_refine_axis(double edge[CUDEFT_GRID_NCELLS + 1],
                         const double cells[CUDEFT_GRID_NCELLS])
 {
   double smooth[CUDEFT_GRID_NCELLS];
@@ -178,20 +167,6 @@ static inline void map_lattice_point(
   }
   *grid_jac = gj;
 }
-
-typedef struct {
-  int nk;
-  double logk[CUDEFT_MAX_BATCH_K];
-  double k3[CUDEFT_MAX_BATCH_K];
-  double k6[CUDEFT_MAX_BATCH_K];
-  double P_k[CUDEFT_MAX_BATCH_K];
-  double adapt_w[CUDEFT_MAX_BATCH_K];
-  double lnr_lo;
-  double lnr_hi;
-  double L;
-  double log_qmin;
-  double log_cutoff;
-} batch_k_desc;
 
 typedef struct {
   double k_closed;
@@ -311,7 +286,7 @@ static inline void eval_1loop_mu_point(
 static void eval_1loop_batch_cpu(
     int is_quad,
     const cudeft_spectrum *spec,
-    const batch_k_desc *bk,
+    const cudeft_bucket *bk,
     const cudeft_grid *grid,
     const cudeft_lattice *lat,
     uint64_t i_start, uint64_t n_pts,
@@ -419,7 +394,7 @@ static void eval_1loop_batch_cpu(
 
 static void eval_2loop_batch_cpu(
     const cudeft_spectrum *spec,
-    const batch_k_desc *bk,
+    const cudeft_bucket *bk,
     const cudeft_grid *grid,
     const cudeft_lattice *lat,
     uint64_t i_start, uint64_t n_pts,
@@ -668,12 +643,13 @@ static inline double eval_bispec_sym64_cpu(
   return (L / (4.0 * CUDEFT_PI * CUDEFT_PI)) * (q2 * q) * P_q * acc;
 }
 
-static void fill_desc(batch_k_desc *bk,
-                      const double *logk_b, const double *Pk_b,
-                      const int *active, int n_act,
-                      const double *adapt_w_all,
-                      double log_qmin, double log_cut)
+void cudeft_fill_bucket(cudeft_bucket *bk,
+                        const double *logk_b, const double *Pk_b,
+                        const int *active, int n_act,
+                        const double *adapt_w_all,
+                        double log_qmin, double log_cut)
 {
+  memset(bk, 0, sizeof(*bk));
   bk->nk = n_act;
   double lk_min = logk_b[active[0]];
   double lk_max = lk_min;
@@ -696,6 +672,40 @@ static void fill_desc(batch_k_desc *bk,
   bk->lnr_lo     = log_qmin - lk_max;
   bk->lnr_hi     = log_cut  - lk_min;
   bk->L          = bk->lnr_hi - bk->lnr_lo;
+}
+
+double cudeft_replicate_error(const double *sums, int stride, uint64_t npoints, double *value)
+{
+  double mean = 0.0;
+  for (int r = 0; r < CUDEFT_NREP; r++) {
+    mean += sums[r * stride];
+  }
+  mean /= (double)CUDEFT_NREP;
+  double var = 0.0;
+  for (int r = 0; r < CUDEFT_NREP; r++) {
+    const double d = sums[r * stride] - mean;
+    var += d * d;
+  }
+  *value = mean / (double)npoints;
+  return sqrt(var / (double)(CUDEFT_NREP * (CUDEFT_NREP - 1))) / (double)npoints;
+}
+
+double cudeft_allowed_error(double value, double epsrel, double epsabs)
+{
+  const double relative = epsrel * fabs(value);
+  return (relative > epsabs) ? relative : epsabs;
+}
+
+uint64_t cudeft_next_goal(uint64_t done, double max_excess, uint64_t max_points)
+{
+  uint64_t factor = 2ULL;
+  if (max_excess > 4.0) {
+    factor = 8ULL;
+  } else if (max_excess > 2.0) {
+    factor = 4ULL;
+  }
+  const uint64_t goal = done * factor;
+  return (goal > max_points) ? max_points : goal;
 }
 
 static void run_pmm_bucket_cpu(
@@ -728,44 +738,42 @@ static void run_pmm_bucket_cpu(
 
   const int ndim = is_2loop ? 5 : 2;
   cudeft_grid grid;
-  make_uniform_grid(&grid, ndim);
+  cudeft_make_uniform_grid(&grid);
   double cells[5 * CUDEFT_GRID_NCELLS];
-  batch_k_desc bk;
-  fill_desc(&bk, logk_b, Pk_b, active, nk_all, adapt_w, log_qmin, log_cut);
+  cudeft_bucket bk;
+  cudeft_fill_bucket(&bk, logk_b, Pk_b, active, nk_all, adapt_w, log_qmin, log_cut);
 
   const int n_ad_rounds = is_2loop ? 4 : 3;
   const uint64_t n_adapt = 2048ULL;
   for (int ad = 0; ad < n_ad_rounds; ad++) {
     cudeft_lattice lat;
-    make_lattice(&lat, ndim, seed, (uint64_t)(ad + 1));
+    cudeft_make_lattice(&lat, ndim, seed, (uint64_t)(ad + 1));
     if (is_2loop) {
       eval_2loop_batch_cpu(spec, &bk, &grid, &lat, 0ULL, n_adapt, round_sums, NULL, cells, 1);
       double c01[CUDEFT_GRID_NCELLS];
       for (int c = 0; c < CUDEFT_GRID_NCELLS; c++) {
         c01[c] = 0.5 * (cells[c] + cells[CUDEFT_GRID_NCELLS + c]);
       }
-      refine_axis(grid.edge[0], c01);
+      cudeft_refine_axis(grid.edge[0], c01);
       for (int c = 0; c <= CUDEFT_GRID_NCELLS; c++) grid.edge[1][c] = grid.edge[0][c];
-      for (int d = 2; d < 5; d++) refine_axis(grid.edge[d], cells + d * CUDEFT_GRID_NCELLS);
+      for (int d = 2; d < 5; d++) cudeft_refine_axis(grid.edge[d], cells + d * CUDEFT_GRID_NCELLS);
     } else {
       eval_1loop_batch_cpu(is_quad, spec, &bk, &grid, &lat, 0ULL, n_adapt, round_sums, NULL, cells, 1);
-      for (int d = 0; d < 2; d++) refine_axis(grid.edge[d], cells + d * CUDEFT_GRID_NCELLS);
+      for (int d = 0; d < 2; d++) cudeft_refine_axis(grid.edge[d], cells + d * CUDEFT_GRID_NCELLS);
     }
 
-    const double inv_n = 1.0 / (double)n_adapt;
     for (int i = 0; i < nk_all; i++) {
-      double mean = 0.0;
-      for (int r = 0; r < CUDEFT_NREP; r++) mean += round_sums[r * nk_all + i];
-      const double val = (mean / (double)CUDEFT_NREP) * inv_n;
-      const double allow = (epsrel * fabs(val) > epsabs_b[i]) ? (epsrel * fabs(val)) : epsabs_b[i];
+      double val = 0.0;
+      cudeft_replicate_error(round_sums + i, nk_all, n_adapt, &val);
+      const double allow = cudeft_allowed_error(val, epsrel, epsabs_b[i]);
       const double a2 = allow * allow;
       adapt_w[i] = 1.0 / (a2 > 1e-60 ? a2 : 1e-60);
     }
-    fill_desc(&bk, logk_b, Pk_b, active, nk_all, adapt_w, log_qmin, log_cut);
+    cudeft_fill_bucket(&bk, logk_b, Pk_b, active, nk_all, adapt_w, log_qmin, log_cut);
   }
 
   cudeft_lattice lat0;
-  make_lattice(&lat0, ndim, seed, 0ULL);
+  cudeft_make_lattice(&lat0, ndim, seed, 0ULL);
   int n_act = nk_all;
   uint64_t done = 0;
   uint64_t goal = is_2loop ? 16384ULL : 4096ULL;
@@ -780,7 +788,7 @@ static void run_pmm_bucket_cpu(
 
   while (n_act > 0 && done < max_per_rep) {
     const uint64_t n_new = goal - done;
-    fill_desc(&bk, logk_b, Pk_b, active, n_act, NULL, log_qmin, log_cut);
+    cudeft_fill_bucket(&bk, logk_b, Pk_b, active, n_act, NULL, log_qmin, log_cut);
     if (is_2loop) {
       eval_2loop_batch_cpu(spec, &bk, &grid, &lat0, done, n_new, round_sums, hit, NULL, 0);
     } else {
@@ -799,18 +807,10 @@ static void run_pmm_bucket_cpu(
     int n_next = 0;
     for (int a = 0; a < n_act; a++) {
       const int id = active[a];
-      double mean = 0.0;
-      for (int r = 0; r < CUDEFT_NREP; r++) mean += total_sums[r * nk_all + id];
-      mean /= (double)CUDEFT_NREP;
-      double var = 0.0;
-      for (int r = 0; r < CUDEFT_NREP; r++) {
-        const double d = total_sums[r * nk_all + id] - mean;
-        var += d * d;
-      }
-      const double val = mean / (double)done;
-      const double err = sqrt(var / (double)(CUDEFT_NREP * (CUDEFT_NREP - 1))) / (double)done;
+      double val = 0.0;
+      const double err = cudeft_replicate_error(total_sums + id, nk_all, done, &val);
       res_b[id] = val;
-      const double allow = (epsrel * fabs(val) > epsabs_b[id]) ? (epsrel * fabs(val)) : epsabs_b[id];
+      const double allow = cudeft_allowed_error(val, epsrel, epsabs_b[id]);
       const int ok = (err <= allow) && (err > 0.0 || hit[a] > 0u);
       if (!ok) {
         next_active[n_next++] = id;
@@ -821,9 +821,7 @@ static void run_pmm_bucket_cpu(
     memcpy(active, next_active, (size_t)n_next * sizeof(int));
     n_act = n_next;
     if (n_act == 0) break;
-    const uint64_t mult = (max_excess > 4.0) ? 8ULL : ((max_excess > 2.0) ? 4ULL : 2ULL);
-    goal = done * mult;
-    if (goal > max_per_rep) goal = max_per_rep;
+    goal = cudeft_next_goal(done, max_excess, max_per_rep);
   }
 }
 
@@ -837,6 +835,34 @@ static int cmp_sort_pair(const void *pa, const void *pb)
   const double a = ((const sort_pair *)pa)->logk;
   const double b = ((const sort_pair *)pb)->logk;
   return (a < b) ? -1 : ((a > b) ? 1 : 0);
+}
+
+int cudeft_make_buckets(const double *logk, int nk, int *order, int *first)
+{
+  sort_pair *sorted = (sort_pair *)malloc((size_t)nk * sizeof(sort_pair));
+  if (NULL == sorted) {
+    log_error("cudeft: out of memory sorting %d wavenumbers", nk);
+    return -1;
+  }
+  for (int i = 0; i < nk; i++) {
+    sorted[i].idx = i;
+    sorted[i].logk = logk[i];
+  }
+  qsort(sorted, (size_t)nk, sizeof(sort_pair), cmp_sort_pair);
+
+  int nbuckets = 0;
+  for (int i = 0; i < nk; i++) {
+    order[i] = sorted[i].idx;
+    if (0 == nbuckets ||
+        i - first[nbuckets - 1] >= CUDEFT_MAX_BATCH_K ||
+        sorted[i].logk - sorted[first[nbuckets - 1]].logk > CUDEFT_BUCKET_DLNK) {
+      first[nbuckets] = i;
+      nbuckets++;
+    }
+  }
+  first[nbuckets] = nk;
+  free(sorted);
+  return nbuckets;
 }
 
 static int resolve_device(const char *device, int *use_gpu_out)
@@ -891,48 +917,37 @@ int cudeft_pmm_batch(const cudeft_pmm_request *req,
     return -1;
   }
 
-  sort_pair *ord = (sort_pair *)malloc((size_t)req->nk * sizeof(sort_pair));
-  if (!ord) {
-    cudeft_spectrum_free(&spec);
-    log_error("cudeft: out of memory sorting evaluation modes");
-    return -1;
+  int *order = (int *)malloc((size_t)req->nk * sizeof(int));
+  int *first = (int *)malloc(((size_t)req->nk + 1) * sizeof(int));
+  int nbuckets = -1;
+  if (NULL == order || NULL == first) {
+    log_error("cudeft: out of memory for %d wavenumbers", req->nk);
+  } else {
+    nbuckets = cudeft_make_buckets(req->logk_eval, req->nk, order, first);
   }
-  for (int i = 0; i < req->nk; i++) {
-    ord[i].idx = i;
-    ord[i].logk = req->logk_eval[i];
-  }
-  qsort(ord, (size_t)req->nk, sizeof(sort_pair), cmp_sort_pair);
 
-  const double max_dlogk = 1.3862943611198906; /* log(4.0) */
-  int pos = 0;
-  while (pos < req->nk) {
-    int orig_idx[CUDEFT_MAX_BATCH_K];
+  for (int b = 0; b < nbuckets; b++) {
     double logk_b[CUDEFT_MAX_BATCH_K];
     double Pk_b[CUDEFT_MAX_BATCH_K];
     double epsabs_b[CUDEFT_MAX_BATCH_K];
     double res_b[CUDEFT_MAX_BATCH_K];
-
-    int nb = 0;
-    const double lk_first = ord[pos].logk;
-    while (pos < req->nk && nb < CUDEFT_MAX_BATCH_K && (ord[pos].logk - lk_first) <= max_dlogk) {
-      orig_idx[nb] = ord[pos].idx;
-      logk_b[nb]   = ord[pos].logk;
-      Pk_b[nb]     = eval_P_fast(&spec, ord[pos].logk);
-      epsabs_b[nb] = opt->epsabs_scale ? (opt->epsabs * Pk_b[nb]) : opt->epsabs;
-      nb++;
-      pos++;
+    const int nb = first[b + 1] - first[b];
+    for (int j = 0; j < nb; j++) {
+      logk_b[j]   = req->logk_eval[order[first[b] + j]];
+      Pk_b[j]     = eval_P_fast(&spec, logk_b[j]);
+      epsabs_b[j] = opt->epsabs_scale ? (opt->epsabs * Pk_b[j]) : opt->epsabs;
     }
-
     run_pmm_bucket_cpu(&spec, logk_b, Pk_b, epsabs_b, nb,
                        req->lambda, req->term, opt, res_b);
     for (int j = 0; j < nb; j++) {
-      results_out[orig_idx[j]] = res_b[j];
+      results_out[order[first[b] + j]] = res_b[j];
     }
   }
 
-  free(ord);
+  free(order);
+  free(first);
   cudeft_spectrum_free(&spec);
-  return 0;
+  return (nbuckets < 0) ? -1 : 0;
 }
 
 int cudeft_bispec_batch(const cudeft_bispec_request *req,
@@ -988,12 +1003,12 @@ int cudeft_bispec_batch(const cudeft_bispec_request *req,
     const double epsabs_i = opt->epsabs_scale ? (opt->epsabs * fabs(b0)) : opt->epsabs;
 
     cudeft_grid grid;
-    make_uniform_grid(&grid, 3);
+    cudeft_make_uniform_grid(&grid);
     const uint64_t n_adapt = 2048ULL;
 
     for (int ad = 0; ad < 4; ad++) {
       cudeft_lattice lat;
-      make_lattice(&lat, 3, seed, (uint64_t)(ad + 1));
+      cudeft_make_lattice(&lat, 3, seed, (uint64_t)(ad + 1));
       double cells[3 * CUDEFT_GRID_NCELLS];
       memset(cells, 0, sizeof(cells));
       const int64_t total = (int64_t)CUDEFT_NREP * (int64_t)n_adapt;
@@ -1021,11 +1036,11 @@ int cudeft_bispec_batch(const cudeft_bispec_request *req,
           for (int i = 0; i < 3 * CUDEFT_GRID_NCELLS; i++) cells[i] += lc[i];
         }
       }
-      for (int d = 0; d < 3; d++) refine_axis(grid.edge[d], cells + d * CUDEFT_GRID_NCELLS);
+      for (int d = 0; d < 3; d++) cudeft_refine_axis(grid.edge[d], cells + d * CUDEFT_GRID_NCELLS);
     }
 
     cudeft_lattice lat0;
-    make_lattice(&lat0, 3, seed, 0ULL);
+    cudeft_make_lattice(&lat0, 3, seed, 0ULL);
     double total_sums[CUDEFT_NREP];
     memset(total_sums, 0, sizeof(total_sums));
     uint64_t done = 0;
@@ -1059,25 +1074,15 @@ int cudeft_bispec_batch(const cudeft_bispec_request *req,
       for (int r = 0; r < CUDEFT_NREP; r++) total_sums[r] += rsums[r];
       done = goal;
 
-      double mean = 0.0;
-      for (int r = 0; r < CUDEFT_NREP; r++) mean += total_sums[r];
-      mean /= (double)CUDEFT_NREP;
-      double var = 0.0;
-      for (int r = 0; r < CUDEFT_NREP; r++) {
-        const double d = total_sums[r] - mean;
-        var += d * d;
-      }
-      const double val = mean / (double)done;
-      const double err = sqrt(var / (double)(CUDEFT_NREP * (CUDEFT_NREP - 1))) / (double)done;
+      double val = 0.0;
+      const double err = cudeft_replicate_error(total_sums, 1, done, &val);
       results_out[ti] = val;
-      const double allow = (opt->epsrel * fabs(val) > epsabs_i) ? (opt->epsrel * fabs(val)) : epsabs_i;
+      const double allow = cudeft_allowed_error(val, opt->epsrel, epsabs_i);
       if (err <= allow) {
         break;
       }
       const double ex = (allow > 0.0) ? (err / allow) : 8.0;
-      const uint64_t mult = (ex > 4.0) ? 8ULL : ((ex > 2.0) ? 4ULL : 2ULL);
-      goal = done * mult;
-      if (goal > max_per_rep) goal = max_per_rep;
+      goal = cudeft_next_goal(done, ex, max_per_rep);
     }
   }
 
