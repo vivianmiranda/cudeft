@@ -13,6 +13,29 @@
 #define MAX_HARD 2097152u      // length of the list of the hard samples
 #define MAX_HORNER 0.10        // |u| up to which linear_spectrum_double
                                // computes exp(u) with a polynomial
+#define MAX_TRIANGLES 512      // triangles in one launch, which has a block for
+                               // each replicate and at most 65535 in this axis
+
+// --- SAMPLES IN ONE THREAD ---
+#define FEW_SAMPLES 4
+#define MANY_SAMPLES 16
+#define MANY_POINTS_ONE_LOOP 32768ULL  // points of a replicate from which a
+#define MANY_POINTS 65536ULL           // thread adds MANY_SAMPLES: one loop, and
+                                       // two loops and bispectrum
+#define MANY_CORRECTIONS 1024ULL       // points from which it adds FEW_SAMPLES
+                                       // corrections instead of 1
+#define SOME_HARD 8192u                // listed samples from which it adds 4
+#define MANY_HARD 65536u               // or 8 of them instead of 1
+
+// --- 32 BITS OR 64 BITS ---
+#define SLOW_DOUBLE_RATIO 8            // a GPU with at least this ratio of
+                                       // 32-bit to 64-bit speed mixes them
+#define MAX_LN_CUTOFF_MIXED 5.521460917862246  // ln 250: largest ln(cutoff/k)
+                                               // of a bucket for the mixed sum
+#define MAX_HARD_PERCENT 55ULL         // largest percentage of hard samples in
+                                       // the first round for the mixed sum
+#define MIN_SPECTRUM 1e-300            // floor of P(k) in ln P(k)
+#define NO_ERROR_EXCESS 8.0            // excess if no error is allowed
 
 // The importance grid in 32 bits
 typedef struct
@@ -40,30 +63,21 @@ typedef struct
   int max_idx;
 } spectrum_float;
 
-// Active-k descriptor stored in device memory and cooperatively loaded into __shared__
-// (keeps kernel parameter block < 1 KB for CUDA 11.x+ compatibility and lower launch overhead!)
-struct gpu_bucket {
-  int nk;
-  double logk[CUDEFT_MAX_BATCH_K];
-  double k3[CUDEFT_MAX_BATCH_K];
-  double k6[CUDEFT_MAX_BATCH_K];
-  double P_k[CUDEFT_MAX_BATCH_K];
-  double adapt_w[CUDEFT_MAX_BATCH_K];
-  float  logk_f[CUDEFT_MAX_BATCH_K];
-  float  log_Pk_f[CUDEFT_MAX_BATCH_K];
-  double lnr_lo;
-  double lnr_hi;
-  double L;
-  double log_qmin;
-  double log_cutoff;
-  float  lnr_lo_f;
-  float  L_f;
-  float  log_qmin_f;
-  float  log_cutoff_f;
-};
+// A bucket of wavenumbers with a copy of what the 32-bit stages read
+typedef struct
+{
+  cudeft_bucket b;
+  float logk[CUDEFT_MAX_BATCH_K];    // ln k
+  float log_Pk[CUDEFT_MAX_BATCH_K];  // ln P(k)
+  float lnr_lo;
+  float L;
+  float log_qmin;
+  float log_cutoff;
+} gpu_bucket;
 
-// Pre-rescaled FP32 bispectrum triangle descriptor (eliminates ~25 divisions/logs/casts per sample!)
-struct triangle_float {
+// The triangle of the bispectrum in 32 bits, in units of k1
+typedef struct
+{
   float inv_k1;
   float lnk1;
   float k2x, k2z;
@@ -77,6 +91,25 @@ struct triangle_float {
   float kmin_s;
   float kmax_s;
   float kmax2_s;
-};
+} triangle_float;
+
+// The arrays of a group of triangles on the processor
+typedef struct
+{
+  cudeft_triangle triangle[MAX_TRIANGLES];
+  triangle_float triangle_32bit[MAX_TRIANGLES];
+  cudeft_grid grid[MAX_TRIANGLES];
+  grid_float grid_32bit[MAX_TRIANGLES];
+} triangle_arrays;
+
+// The integrals of a bucket or of a group of triangles
+typedef struct
+{
+  int nactive;                               // integrals that need samples
+  int active[MAX_TRIANGLES];                 // their numbers [nactive]
+  double total[MAX_TRIANGLES][CUDEFT_NREP];  // sum of each replicate
+  double epsabs[MAX_TRIANGLES];              // allowed absolute error
+  double result[MAX_TRIANGLES];
+} integral_set;
 
 #endif // __CUDEFT_STRUCTS_CUDA_H
