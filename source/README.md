@@ -336,7 +336,7 @@ F_4(\mathbf{q}, -\mathbf{q}, -\mathbf{k}_1, -\mathbf{k}_2)\, P(q) + \text{2 perm
 integral. Each is the shape that a coefficient of the effective field theory
 multiplies; the code returns the shape alone, and a fit to simulations or data
 gives the coefficient. Each shape has two more powers of a wavenumber than
-$`B_{	ext{tree}}`$, the gradients of the counterterm.
+$`B_{\text{tree}}`$, the gradients of the counterterm.
 
 **The form.** With $`e_{ij}`$ a factor of the pair of sides $`i, j`$, the code
 writes $`S(e) = 2(e_{12} P_1 P_2 + e_{13} P_1 P_3 + e_{23} P_2 P_3)`$, and
@@ -664,8 +664,11 @@ at the smallest $`k`$ (`cudeft_fill_bucket`):
 
 At one wavenumber, a sample whose shorter loop momentum is below $`q_{\min}`$, or
 whose longer loop momentum is above $`\Lambda`$, adds zero (the mask `inside` of
-`add_block`). At two loops, a sample that adds zero at every wavenumber of the
-bucket is skipped before its kernels are computed.
+`add_block`). At two loops, `place_two_loops` skips a sample before its kernels
+are computed if its shorter momentum is below $`q_{\min}`$ at the largest
+wavenumber of the bucket, or its longer momentum is above $`\Lambda`$ at the
+smallest: then it adds zero at every wavenumber. A sample that passes this test
+can still add zero at every wavenumber, and the mask then removes it.
 
 **Why at most $`\ln 4`$.** A wider bucket shares the kernels among more
 wavenumbers. But its range of $`\ln r`$ grows, so more samples fall outside the
