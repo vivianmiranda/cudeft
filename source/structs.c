@@ -358,8 +358,9 @@ int cudeft_check_bispec_request(
 //   5. The factors B321_c of the one-loop integrand.
 //
 // Squared lengths in (h/Mpc)^2. The kernels here use the sides themselves,
-// not lengths in units of k. A side below 1e-6 h/Mpc, whose square is below
-// SPT_MIN_NORM2 = 1e-12, therefore counts as zero, and its kernels are 0.
+// not lengths in units of k. A side of 1e-6 h/Mpc or less, whose square is
+// at or below SPT_MIN_NORM2 = 1e-12, therefore counts as zero, and its
+// kernels are 0.
 //
 // A nearly closed triangle. k2 = -k1 cannot be met exactly: the sine of a
 // double is 0 only at the angle 0, and sin(pi) gives 1.2e-16. For k1 = k2

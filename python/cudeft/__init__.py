@@ -50,8 +50,9 @@ The terms that cudeft computes:
                        the shapes of the counterterms of the one-loop
                        bispectrum. They need no integral.
 
-The docstrings of p_mm and b_mmm give the formulas. cudeft returns each
-shape without its coefficient.
+The docstrings of p_mm and b_mmm give the short formulas, and point to
+source/README.md for the integrals at two loops and the one-loop
+bispectrum. cudeft returns each shape without its coefficient.
 
 Units
 -----
@@ -395,8 +396,13 @@ def b_mmm(
       "soundspeed"  (k1^2 + k2^2 + k3^2) [F_2(k1, k2) P1 P2 + 2 perms].
       "quad1"       2 [k3^2 P1 P2 + k2^2 P1 P3 + k1^2 P2 P3].
       "quad2", "quad3"
-                    2 [s(k1, k2) P1 P2 + 2 perms], with the shapes s of
-                    quad2_shape and quad3_shape in source/structs.c.
+                    2 [s(k1, k2) P1 P2 + 2 perms], with the shapes
+
+                      s_quad2(a, b) = [(a^.(a + b))^2 + (b^.(a + b))^2]/2,
+                      s_quad3(a, b) = (a^.(a + b)) (b^.(a + b)) (a^.b^),
+
+                    where a^ = a/|a| and b^ = b/|b| (quad2_shape and
+                    quad3_shape in source/structs.c).
 
     "soundspeed" and "quad1" to "quad3" are the shapes of the counterterms
     of the one-loop bispectrum, which free coefficients multiply. They and
@@ -430,7 +436,9 @@ def b_mmm(
                       must be evenly spaced in ln k and increase. The C code
                       does not check the spacing: uneven rows give wrong
                       numbers. The rule of the interpolation is that of
-                      p_mm.
+                      p_mm. The table should cover the momenta from 1e-4
+                      h/Mpc to the longest side of a triangle plus
+                      lambda_.
       lambda_       = cutoff Lambda: the largest loop momentum [h/Mpc],
                       above 1e-4 h/Mpc. All terms check it.
       term          = "0", "1", "soundspeed", "quad1", "quad2" or "quad3".

@@ -62,8 +62,8 @@ needs_gpu = pytest.mark.skipif(not cudeft.has_gpu(), reason="no GPU")
 def smooth_spectrum(nrows=512):
     """A linear spectrum without baryon oscillations, as ln k and ln P.
 
-    P(k) = A k^0.96 T(k)^2 with the transfer function T of Bardeen, Bond,
-    Kaiser and Szalay (1986), its variable q = k/(Gamma h/Mpc) with the shape
+    P(k) = A k^0.96 T(k)^2 with the fitting formula of the transfer function
+    T of ApJ 304, 15, its variable q = k/(Gamma h/Mpc) with the shape
     parameter Gamma = 0.2, and A = 2e6. The spectrum is smooth, so the
     quadrature of one_loop converges fast. The rows run from 1e-5 to
     100 h/Mpc, beyond every momentum of the checks, evenly spaced in ln k.
@@ -75,8 +75,6 @@ def smooth_spectrum(nrows=512):
       tuple (ln k, ln P) of two arrays [nrows], k in h/Mpc and P in
       (Mpc/h)^3.
     """
-    # Linear spectrum without baryon oscillations: k^0.96 times the squared
-    # transfer function of Bardeen, Bond, Kaiser and Szalay (1986).
     k = np.geomspace(1.0e-5, 1.0e2, nrows)
     q = k/0.20
     transfer = np.log(1.0 + 2.34*q)/(2.34*q)*(
@@ -133,8 +131,8 @@ def one_loop(k, power_of_F2):
     1 - 2 r mu > 0, and mu runs from -1 to mu_max = min(1, 1/(2r)). The
     factor 2.0*2.0 below is the 2 of P22 times this doubling.
 
-    P13 uses the closed form of its angular integral (arXiv:astro-ph/0112551,
-    the review of Bernardeau et al.), where 2 artanh(min(r, 1/r)) is
+    P13 uses the closed form of its angular integral (the review
+    arXiv:astro-ph/0112551), where 2 artanh(min(r, 1/r)) is
     ln|(1 + r)/(1 - r)|.
 
     Quadrature. leggauss(n) returns n nodes in [-1, 1] and their weights. The
@@ -145,16 +143,15 @@ def one_loop(k, power_of_F2):
     r = 1. dr = r d(ln r) gives the factor r in wr. mu has 200 nodes.
 
     Arguments:
-      k           = the wavenumber [h/Mpc], between 0.05 and 0.2 for the
-                    splits above.
+      k           = the wavenumber [h/Mpc]. The splits above must lie
+                    inside the range of ln r: K_MIN/k < 0.1 and CUTOFF/k > 2,
+                    so 1e-3 < k < 5. The checks call it at 0.05, 0.1 and
+                    0.2.
       power_of_F2 = 2 for P22 + P13, 1 for quad.
 
     Returns:
       the integral [(Mpc/h)^3].
     """
-    # The one-loop integrals with the formulas of a textbook, at one k. The
-    # part of P22 with |k - q| > q counts twice. power_of_F2 = 2 gives
-    # P22 + P13, and 1 the term quad.
     nodes, weights = np.polynomial.legendre.leggauss(300)
     x, wx = np.polynomial.legendre.leggauss(200)
     edges = np.log([K_MIN/k, 0.1, 0.5, 1.0, 2.0, CUTOFF/k])
@@ -271,6 +268,9 @@ def assert_reference(name, term, rows, epsrel, device):
       epsrel = the relative error that the check requests.
       device = "cpu" or "gpu".
 
+    Returns:
+      None.
+
     Raises:
       AssertionError with the computed and the expected values.
     """
@@ -321,14 +321,16 @@ def test_reference_values_on_the_gpu(case):
 # Digit by digit
 # ---------------------------------------------------------------------------
 
-# One program for several processes: it saves two integrals, A, a request with
-# other sizes, and A again, and exits while it still holds the results.
+# One program for several processes. The program computes A (two
+# integrals), then a request with other sizes, then A again, and saves both
+# copies of A. It exits while it still holds the results, which tests the
+# exit of Python (source/loops_wrapper.hpp).
 #
 # A is a two-loop p_mm at 31 wavenumbers from 0.02 to 0.4 h/Mpc, three
 # buckets of 14, 14 and 3 wavenumbers, and a one-loop b_mmm of two
-# triangles. The request in between
-# has a table of 64 rows, 3 wavenumbers and the cutoff 5 h/Mpc: memory or a
-# value kept from it would change the second A. The program imports this
+# triangles. The request in between has a table of 64 rows, 3 wavenumbers
+# and the cutoff 5 h/Mpc: memory or a value kept from it would change the
+# second A. The program imports this
 # file as a module (PYTHONPATH in run_program) for the table and the
 # cutoff. A crash at the exit of Python gives a return code other than 0,
 # which run_program reports.

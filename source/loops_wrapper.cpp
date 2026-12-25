@@ -14,10 +14,12 @@
 //   4. turn a failure into a C++ exception (check_status), or return the
 //      results.
 //
-// No copies. No number is copied on the way in or out: the structs point to
-// the memory of the NumPy arrays, and the vector of the results becomes a
-// NumPy array (loops_wrapper.hpp). The one exception is a result of at most
-// 16 numbers, which is copied.
+// No copies in this layer. No number is copied on the way in or out: the
+// structs point to the memory of the NumPy arrays, and the vector of the
+// results becomes a NumPy array (loops_wrapper.hpp). The one exception is a
+// result of at most 16 numbers, which is copied. python/cudeft/__init__.py
+// copies the inputs before the call and the result after it
+// (source/README.md, FAQ Which arrays does a call copy?).
 // ---------------------------------------------------------------------------
 #include "loops_wrapper.hpp"
 #include "batch.h"
@@ -232,7 +234,7 @@ vector p_mm_cpp(
 //   device        - passed to cudeft_bispec_batch as a C string
 //
 // Returns:
-//   the term of each triangle [(Mpc/h)^6] [ntri]
+//   the term of each triangle [(Mpc/h)^6; the shapes (Mpc/h)^4] [ntri]
 // ---------------------------------------------------------------------------
 vector b_mmm_cpp(
     const vector& logk1_eval,     // ln k1 [ntri]

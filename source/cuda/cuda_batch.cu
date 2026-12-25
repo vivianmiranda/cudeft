@@ -188,7 +188,8 @@
 // of the additions. atomicAdd(&x, v) adds v to x in one step that no other
 // thread can interrupt, and returns x before the addition. The additions of
 // many threads then all count, in an order that changes from run to run.
-// atomicAdd of a double needs a GPU of compute capability 6.0 or later.
+// atomicAdd of a double needs a GPU of compute capability 6.0 or later:
+// the compute capability is the version number of the GPU hardware.
 //
 // STREAMS AND WAITING
 // A launch, a cudaMemcpyAsync and a cudaMemsetAsync return at once, and the
@@ -992,7 +993,7 @@ static __global__ void sum_one_loop(
       const double mu_b = map_axis_double(grid.edge[1], 1.0 - u, &mirror_cell,
                                           &J_b);
       lnr = fma(bucket.L, x, bucket.lnr_lo);
-      const double q  = exp(lnr);  // r = q/k
+      const double q  = exp(lnr);  // r = q/k (r names the replicate here)
       const double q2 = q*q;
       a = kernels_one_loop_double(is_quad, q, q2, mu_a);
       b = kernels_one_loop_double(is_quad, q, q2, mu_b);
@@ -1064,8 +1065,9 @@ typedef struct
 // with its kernels and its volume (source/README.md, sections The power
 // spectrum at two loops and The two-loop samples)
 //
-// Returns 0, without the kernels, if no active wavenumber has both momenta
-// between log_qmin and log_cutoff, and 1 otherwise.
+// Returns 0, without the kernels, if the sample is out of range at every k
+// by the test below, else 1. A sample that passes can still add 0 at every
+// k; sample_value_double then returns 0.
 //
 // The test of the range. The wavenumbers of the bucket are sorted, so
 // logk[nk - 1] is the largest one and logk[0] the smallest. If even the
@@ -1074,10 +1076,12 @@ typedef struct
 // the longest part of the work, are then skipped.
 //
 // The volume. front = 0.5/(4 pi^4): 1/(4 pi^4) is the measure of the two
-// loop integrals with mu1 in [0, 1], mu2 in [-1, 1] and phi in [0, pi], and
-// 0.5 removes the double count of the sorted pair (place_momenta in
-// batch_stages.h). With the range L on each of the two axes of ln r, the
-// Jacobian of the grid, and r1^3 r2^3 from d^3q = q^3 d ln q d mu d phi:
+// loop integrals with mu1 in [0, 1], mu2 in [-1, 1] and phi in [0, pi]. The
+// 0.5 counts the half r1 <= r2 of the sorted pair once, and the kernels
+// carry twice their factors on all momenta (place_momenta in
+// batch_stages.h; source/README.md, section The two-loop samples). With the
+// range L on each of the two axes of ln r, the Jacobian of the grid, and
+// r1^3 r2^3 from d^3q = q^3 d ln q d mu d phi:
 //
 //   J = front L^2 jacobian r1^3 r2^3,
 //
@@ -1097,7 +1101,7 @@ typedef struct
 //   sample  - output: the sample
 //
 // Returns:
-//   1 if some active k uses the sample, 0 otherwise
+//   0 if the test of the range rejects the sample, else 1
 // ---------------------------------------------------------------------------
 static __device__ __forceinline__ int make_sample_double(
     const cudeft_bucket& bucket,  // the active wavenumbers
@@ -1201,8 +1205,8 @@ typedef struct
 } sample_float;
 
 // ---------------------------------------------------------------------------
-// 1 if the kernels lose too many digits in 32 bits: a momentum of the diagrams
-// is short, or the loop momenta are far from k or from each other
+// 1 if the kernels lose too many digits in 32 bits: a sum of momenta in the
+// kernels is short, or the loop momenta are far from k or from each other
 //
 // The limits HARD_* and their reasons are in structs_cuda.h. The squared
 // sums of momenta, in units of k^2, follow from the lengths and the dot
@@ -1258,8 +1262,9 @@ static __device__ __forceinline__ int is_hard(const momenta_float& p)
 // integers of the lattice, so both compute the same numbers.
 //
 // The three types:
-//   - outside: no active k has both momenta in range, by a margin of
-//     RANGE_MARGIN (structs_cuda.h). The sample adds nothing;
+//   - outside: the test of the range of make_sample_double rejects it,
+//     with a margin of RANGE_MARGIN (structs_cuda.h). The sample adds
+//     nothing. A sample that passes can still add 0 at every k;
 //   - hard: is_hard is true. The caller lists it for 64 bits;
 //   - easy: the function computes the kernels in 32 bits.
 //
@@ -1398,8 +1403,9 @@ static __device__ __forceinline__ double sample_value_float(
 // warp_sum and count_hits in the loop still have all 32 lanes.
 //
 // The stage runs on every GPU in the rounds that adapt the grid, and in the
-// main rounds on a GPU that is fast in 64 bits or with a large cutoff
-// (integrate_bucket).
+// main rounds on a GPU that is fast in 64 bits, with a large cutoff, or in
+// the later rounds of a bucket where more than 55 percent of the samples of
+// the first main round were hard (integrate_bucket).
 //
 // Side effects: adds to g->sums, and to g->cells (do_adapt = 1) or g->hits
 // (do_adapt = 0, replicate 0). Thread safety: a stage; its blocks add with
@@ -1449,7 +1455,7 @@ static __global__ void sum_two_loops(
     const uint64_t offset = thread*samples + i;
     sample_double sample  = {0.0};
     int cell[5]   = {0, 0, 0, 0, 0};  // cells of the point on the five axes
-    int is_active = 0;                // 1 if some k uses the sample
+    int is_active = 0;                // 1 if the test of the range passes
     if (offset < npoints) {
       is_active = make_sample_double(bucket, grid, lattice, r, first + offset,
                                      cell, &sample);
@@ -1645,7 +1651,7 @@ static __global__ void sum_two_loops_hard(
       continue;
     }
     sample_double sample = {0.0};
-    int has_sample = 0;  // 1 if some k uses the sample
+    int has_sample = 0;  // 1 if the test of the range passes
     int r          = 0;  // its replicate
     if (is_active) {
       const uint64_t item = g->hard[n];
@@ -1810,8 +1816,9 @@ static __global__ void correct_two_loops(
 // keeps the spectrum 0: its kernels are 0 as well (spt_kernels.h).
 //
 // The volume. front = (ln lambda - ln q_min)/(4 pi^2) holds the measure of
-// d^3q/(2 pi)^3 in these variables, with the halves of mu and phi that
-// sum_diagrams completes (batch_stages.h). With the Jacobian of the grid
+// d^3q/(2 pi)^3 in these variables, with the factor 2 of the half range of
+// phi. sum_diagrams adds the point -q for the negative cosines
+// (batch_stages.h). With the Jacobian of the grid
 // and q^3 from d^3q = q^3 d ln q d mu d phi:
 //
 //   value = jacobian front q^3 P(q) sum_diagrams.
@@ -1890,10 +1897,11 @@ static __device__ __forceinline__ double bispectrum_value_double(
 // times the shortest side and 45 times the longest side, and every squared
 // length |k_i -+ q|^2 is at least 5e-5 max(q^2, longest side^2).
 //
-// The factor scale. Every spectrum of a side is multiplied by scale, and the
-// sum of the diagrams, which has two such spectra in each term, by
-// inv_scale2 = 1/scale^2 at the end. This keeps the products within the
-// range of a float. A value that is not finite gives 0.
+// The factor scale. Every spectrum of a side or of an open momentum is
+// multiplied by scale, and the sum of the terms, which has two such spectra
+// besides P(q) in each term, by inv_scale2 = 1/scale^2 at the end. This
+// keeps the products within the range of a float. A value that is not
+// finite gives 0.
 //
 // Side effects: writes *value. Thread safety: any thread may call it.
 //
@@ -2366,6 +2374,10 @@ static int failed(             // CUDEFT_ERROR after an error of CUDA
 //   source - the origin: processor memory for upload, GPU memory for
 //            download
 //   bytes  - number of bytes
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr if CUDA
+//   refuses the copy or the fill
 // ---------------------------------------------------------------------------
 static int upload(
     gpu_state* s,              // the worker, for its stream
@@ -2413,6 +2425,10 @@ static int clear(
 //
 // Parameters:
 //   s - the worker
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr if a copy or a
+//   stage of the stream failed
 // ---------------------------------------------------------------------------
 static int wait_for(gpu_state* s)
 {
@@ -2430,6 +2446,10 @@ static int wait_for(gpu_state* s)
 // any processor thread may call it, for its own launches.
 //
 // Parameters: none
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr if the last
+//   launch failed
 // ---------------------------------------------------------------------------
 static int check_launch(void)  // a launch reports its error only here
 {
@@ -2755,6 +2775,10 @@ static double2* make_spectrum_rows(
 //
 // Parameters:
 //   s - the worker
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr if CUDA could
+//   not release the stream or the memory
 // ---------------------------------------------------------------------------
 static int close_state(gpu_state* s)
 {
@@ -2779,16 +2803,16 @@ static int close_state(gpu_state* s)
 //      current GPU for each processor thread, so each worker sets its own;
 //   3. cudaDeviceGetAttribute asks for the ratio of the 32-bit to the 64-bit
 //      speed; a ratio of SLOW_DOUBLE_RATIO or more sets slow_double;
-//   4. cudaMalloc reserves one block: the arrays of bytes, rounded up to a
-//      multiple of 256 bytes, then the rows of the spectrum;
+//   4. cudaMalloc reserves one allocation: the arrays of bytes, rounded up
+//      to a multiple of 256 bytes, then the rows of the spectrum;
 //   5. cudaStreamCreateWithFlags makes the stream of the worker. The flag
 //      cudaStreamNonBlocking makes it independent of the default stream of
 //      CUDA, which otherwise synchronizes with every other stream;
-//   6. the spectrum structs point into the block, and upload copies the
-//      rows.
+//   6. the spectrum structs point into the allocation, and upload copies
+//      the rows.
 //
-// Example of the block. bytes = 18000 and nrows = 1000 give rows_start =
-// 18176 and rows_bytes = 24000: a block of 42176 bytes.
+// Example of the allocation. bytes = 18000 and nrows = 1000 give
+// rows_start = 18176 and rows_bytes = 24000: an allocation of 42176 bytes.
 //
 // Side effects: allocates GPU memory and a stream, and queues the copy of
 // the rows. Thread safety: each worker calls it for its own state.
@@ -2800,6 +2824,9 @@ static int close_state(gpu_state* s)
 //   table - the input spectrum
 //   row   - its rows, from make_spectrum_rows
 //   nrows - number of rows
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int open_state(
     gpu_state* s,              // output
@@ -2868,6 +2895,9 @@ static int open_state(
 //   first    - first point of each replicate
 //   npoints  - number of points of each replicate, at least 1
 //   do_adapt - 1 to fill the cells, 0 to fill the hits
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int start_sum(
     gpu_state* s,              // the worker
@@ -2933,6 +2963,9 @@ static int start_sum(
 //   first   - first point of each replicate, a multiple of 64
 //   npoints - number of points of each replicate, a multiple of 64
 //   nhard   - output: the number of hard samples of the round, all chunks
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int add_two_loops_mixed(
     gpu_state* s,              // the worker
@@ -3029,6 +3062,9 @@ static int add_two_loops_mixed(
 //                request, sorted by k [nk]
 //   nk         - number of wavenumbers of the bucket, 1 ... 64
 //   results    - output: the results of the whole request [request->nk]
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int integrate_bucket(
     gpu_state* s,              // the worker
@@ -3130,7 +3166,7 @@ static int integrate_bucket(
   // sums of all rounds together are the sums over the points 0 ... goal - 1.
   // At two loops, first_goal = 16384 and the factors 2, 4 and 8 of
   // cudeft_next_goal keep every goal a multiple of 64, once max_points is
-  // rounded down to one below.
+  // rounded down to a multiple of 64.
   //
   // The mixed sum. It runs at two loops on a GPU that is slow in 64 bits, if
   // ln(lambda/k_max) <= MAX_LN_CUTOFF_MIXED, with k_max = k of logk[nk - 1].
@@ -3205,7 +3241,8 @@ static int integrate_bucket(
 // the struct, is about 18 kB.
 //
 // OpenMP. #pragma omp parallel num_threads(nworkers) starts nworkers
-// threads of the processor, and each of them runs the block below it.
+// threads of the processor, and each of them runs the code between the
+// braces below it.
 // reduction(|:status) gives each thread its own copy of status, which
 // starts at 0 = CUDEFT_OK. At the end, the copies are joined with | into
 // status, so one failed worker makes the call fail.
@@ -3228,6 +3265,9 @@ static int integrate_bucket(
 //   first    - the first sorted wavenumber of each bucket [nbuckets + 1]
 //   nbuckets - number of buckets, at least 1
 //   results  - output [request->nk]
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int integrate_buckets(
     const cudeft_pmm_request* request,  // the request of p_mm
@@ -3298,6 +3338,9 @@ static int integrate_buckets(
 //   first     - first point of each slot
 //   npoints   - number of points of each slot, at least 1
 //   do_adapt  - 1 to fill the cells
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int start_bispectrum_sum(
     gpu_state* s,              // the worker
@@ -3340,6 +3383,9 @@ static int start_bispectrum_sum(
 //   nactive   - number of active triangles, 1 ... MAX_TRIANGLES
 //   first     - first point of each slot, a multiple of 64
 //   npoints   - number of points of each slot, a multiple of 64
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int add_bispectrum_mixed(
     gpu_state* s,              // the worker
@@ -3420,6 +3466,9 @@ static int add_bispectrum_mixed(
 //   first   - the first triangle of the group in the request
 //   n       - number of triangles, 1 ... MAX_TRIANGLES
 //   results - output: the results of the whole request [request->ntri]
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int integrate_triangles(
     gpu_state* s,              // the worker
@@ -3538,8 +3587,8 @@ static int integrate_triangles(
 // ============================================================================
 // [SECTION] THE FUNCTIONS OF batch_gpu.h
 //
-// batch.c calls these three functions (choose_device, cudeft_pmm_batch and
-// cudeft_bispec_batch). batch.c has checked the request before, and calls
+// batch.c calls these three functions from choose_device, cudeft_pmm_batch
+// and cudeft_bispec_batch. batch.c has checked the request before, and calls
 // them only with at least one wavenumber or triangle. extern "C" gives them
 // C names, so that the C code of batch.c can call them.
 // ============================================================================

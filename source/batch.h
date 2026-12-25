@@ -131,11 +131,11 @@ int cudeft_bispec_batch(
 // for each replicate (cudeft_lattice in structs.h; source/README.md, section
 // The lattice rule).
 //
-// The shifts. A hash of (seed, round) starts a stream of random 64-bit
-// numbers (splitmix64 in batch.c), and the shifts are its first
-// CUDEFT_NREP x ndim numbers. The same seed and round give the same shifts
-// on the processor and on the GPU. The adaptation rounds use the round
-// numbers 1 ... nadapt, and the main rounds 0.
+// The shifts. The counter of splitmix64 (batch.c) starts at a number made
+// from seed and round, and the shifts are its first CUDEFT_NREP x ndim
+// outputs. The same seed and round give the same shifts on the processor
+// and on the GPU. The adaptation rounds use the round numbers 1 ... nadapt,
+// and the main rounds 0.
 //
 // Side effects: writes lattice. Thread safety: any number of threads, each
 // with its own lattice.
@@ -169,11 +169,16 @@ void cudeft_make_uniform_grid(cudeft_grid* grid);
 // ---------------------------------------------------------------------------
 // Move the edges of one axis of the importance grid, so that each cell gets
 // an equal share of the measured weights (source/README.md, section The
-// importance grid). The weight of a cell is the sum of (value/allowed
-// error)^2 of the samples in it, measured in an adaptation round.
+// importance grid).
+//
+// The weight of a cell. It is the sum over its samples, and over the
+// wavenumbers of the bucket, of (J f/allowed error)^2, measured in an
+// adaptation round. J f is the contribution of one sample: its volume J
+// times the integrand f. The bispectrum has one integral, and its weight is
+// (J f)^2.
 //
 // The weights are smoothed over neighboring cells and damped first, as in
-// VEGAS (Lepage, J. Comput. Phys. 27, 192, 1978). batch.c explains the
+// the VEGAS algorithm (J. Comput. Phys. 27, 192). batch.c explains the
 // steps.
 //
 // Side effects: writes edge. Nothing happens if all weights are 0.
@@ -237,8 +242,10 @@ int cudeft_make_buckets(            // number of buckets, or -1
 //
 // Parameters:
 //   bucket     - output: the bucket
-//   logk       - ln k of all wavenumbers of the bucket, active or not
-//   P_k        - P(k) of the same wavenumbers [(Mpc/h)^3]
+//   logk       - ln k of all wavenumbers of the bucket, active or not [the
+//                wavenumbers of the bucket, at least the largest position
+//                in active + 1]
+//   P_k        - P(k) of the same wavenumbers [(Mpc/h)^3] [as logk]
 //   active     - the positions in logk of the active wavenumbers, in
 //                increasing k [nactive]
 //   nactive    - number of active wavenumbers, 1 to CUDEFT_MAX_BATCH_K

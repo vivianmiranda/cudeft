@@ -38,9 +38,9 @@
 // the open momentum is the longer one, and multiplies it by the number of
 // regions that the symmetry of the integrand maps onto this one: 2 for P22
 // and P42 (q <-> k - q), 3 for P33b (the longest of three momenta). In this
-// form the infrared parts of the terms cancel sample by sample: the IR-safe
-// integrand of arXiv:1310.0464 (source/README.md, section Open momenta and
-// their regions).
+// form the infrared parts of the terms cancel sample by sample: the
+// infrared-safe integrand of arXiv:1310.0464 (source/README.md, section
+// Open momenta and their regions).
 //
 // THE IDEA
 // The kernels depend on the loop momenta in units of the wavenumber k,
@@ -93,11 +93,11 @@
 // an integral need only cudeft_make_triangle and cudeft_eval_bispec_tree.
 //
 // SAMPLES, GRID AND ERRORS IN PLAIN WORDS
-// - A sample is a point of a lattice in the unit cube, with one coordinate
-//   for each integration variable: on axis d, point i is frac(shift_d +
-//   i alpha_d). Such points fill the cube more evenly than random numbers
-//   (cudeft_make_lattice, lattice_point; source/README.md, section The
-//   lattice rule).
+// - A point is a number i of the lattice, and a sample is point i of one
+//   replicate. It has one coordinate for each integration variable: on
+//   axis d, frac(shift_d + i alpha_d). Such points fill the cube more
+//   evenly than random numbers (cudeft_make_lattice, lattice_point;
+//   source/README.md, section The lattice rule).
 // - Importance sampling puts more samples where the integrand is large. The
 //   importance grid does this with cells of different widths on every axis
 //   (map_axis, cudeft_refine_axis; section The importance grid).
@@ -108,9 +108,9 @@
 // - A replicate is one of 16 copies of the lattice, each moved by its own
 //   random shift. The scatter of their 16 results is the error of their
 //   mean (cudeft_replicate_error; section Replicates and errors).
-// - A round adds points to every replicate. The rounds continue until every
-//   error is allowed, or the number of points reaches its limit
-//   (integrate; section Rounds).
+// - A round adds the same points to every replicate: N points give 16 N
+//   samples. The rounds continue until every error is allowed, or the
+//   number of points reaches its limit (integrate; section Rounds).
 //
 // VECTORS OF FOUR AND EIGHT NUMBERS
 // SIMD instructions ("single instruction, multiple data") apply one
@@ -177,8 +177,10 @@
 // - J: the volume of a sample, the factor that turns the integrand at the
 //   sample into its share of the integral. front: the constant part of J.
 // - L = lnr_hi - lnr_lo: the length of the range of ln r of a bucket.
-// - In the functions that place samples, r is the number of a replicate,
-//   and the arrays q hold the momenta in units of k.
+// - In the functions that place samples, the name r is taken by the number
+//   of a replicate. There the arrays q hold the momenta in units of k,
+//   r = q/k, and not q itself. add_bispectrum is the exception: it has no
+//   units of k, and its q is the loop momentum in h/Mpc.
 // ---------------------------------------------------------------------------
 #include "batch.h"
 #include "batch_gpu.h"
@@ -250,7 +252,8 @@
 // The cutoff. The 32-bit path pays only if most samples are not hard. Above
 // lambda/k = 250, most momenta are long in units of k, and the bucket uses
 // 64 bits for all samples (integrate).
-#define CORRECTION_STEP 64
+#define CORRECTION_STEP 64    // every 64th sample is computed in both
+                              // precisions
 #define MIN_R1_F32 0.012      // smallest q1/k
 #define MAX_R2_F32 12.0       // largest q2/k
 #define MAX_RATIO_F32 100.0   // largest q2/q1
@@ -337,10 +340,13 @@ typedef struct
 // What add_samples adds up: the integrals of one bucket of wavenumbers, or
 // the bispectrum of one triangle.
 //
-// integrate points lattice, grid and bucket to its own structs of the
-// current round. The power spectrum sets term, bucket and use_32_bits; the
-// bispectrum sets triangle, lnq_lo and lnq_range, and leaves term = 0 and
-// bucket unused.
+// Who sets what. Both callers first set every member to 0 with memset.
+//   - pmm_buckets sets term, ndim, n and table.
+//   - bispectrum_one_loop sets ndim, n, table, triangle, lnq_lo and
+//     lnq_range. term stays 0.
+//   - integrate points lattice, grid and bucket to its own structs of the
+//     current round, and sets use_32_bits. The bispectrum never fills the
+//     bucket and never reads it.
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -358,9 +364,9 @@ typedef struct
 } integrand;
 
 // ---------------------------------------------------------------------------
-// The sums of one part of a round (add_round): the sum of the values of its
-// samples for each integral, and in an adaptation round the weight of each
-// cell of the grid.
+// The sums of one part of a round (add_round): the sum of the contributions
+// J f of its samples for each integral, and in an adaptation round the
+// weight of each cell of the grid.
 //
 // 3 KB. add_round keeps one on the stack of each thread, and copies it to
 // the place of its part.
@@ -501,12 +507,13 @@ void cudeft_make_uniform_grid(cudeft_grid* grid)
 
 // ---------------------------------------------------------------------------
 // Move the edges of one axis so that each cell gets an equal share of the
-// measured weights, as in VEGAS (Lepage, J. Comput. Phys. 27, 192, 1978;
+// measured weights, as in the VEGAS algorithm (J. Comput. Phys. 27, 192;
 // source/README.md, section The importance grid). batch.h documents the
 // arguments for the callers.
 //
-// Why equal shares. The weight of a cell is the sum of (value/allowed
-// error)^2 of its samples, its share of the variance. Cells with equal
+// Why equal shares. The weight of a cell is the sum of (J f/allowed
+// error)^2 of its samples, its share of the variance. J f is the
+// contribution of one sample at one wavenumber (batch.h). Cells with equal
 // shares are narrow where the integrand is large, and there the samples are
 // dense.
 //
@@ -665,7 +672,11 @@ static int compare_logk(const void* a, const void* b)
 //   3. first[nbuckets] = nk closes the last bucket.
 //
 // Equal wavenumbers. qsort is not stable: equal ln k can come in any order.
-// They get the same results, so the order does not matter.
+// Equal ln k in one bucket get the same result, so their order there does
+// not matter. A full bucket (CUDEFT_MAX_BATCH_K) can put equal ln k into
+// two buckets, and then their results differ by about their error. qsort of
+// one C library orders a given input in the same way in every call, so the
+// buckets and the bits do not change from call to call.
 //
 // Side effects: writes order and first. A message on stderr if there is no
 // memory.
@@ -1003,9 +1014,9 @@ static void table_free(spectrum_table* table)
 // ---------------------------------------------------------------------------
 static int table_init(
     spectrum_table* table,        // output, freed with table_free
-    const cudeft_spectrum* spec,
+    const cudeft_spectrum* spec,  // the rows of the input
     const double k_max,           // largest momentum of the integrand [h/Mpc]
-    const double k_min            // smallest one, or a guess
+    const double k_min            // smallest one [h/Mpc]
   )
 {
   // --- 1. THE SPACING ---
@@ -1031,11 +1042,12 @@ static int table_init(
 
   // --- 2. THE ROWS ---
   // One iteration fills row i. Row i lies in the input interval
-  // (i - before)/parts, at the row from where that interval starts. Its ln P
-  // is that of the straight line of the interval, logp + (i - from) step,
-  // with step the change of ln P in one row. The rows before the input use
-  // interval 0, and the rows after it the last interval, so that the first
-  // and the last line continue, as in cudeft_spectrum_logp.
+  // (i - before)/parts, which starts at the row from = before + interval
+  // parts. Its ln P is that of the straight line of the interval,
+  // logp + (i - from) step, with step the change of ln P in one row. The
+  // rows before the input use interval 0, and the rows after it the last
+  // interval, so that the first and the last line continue, as in
+  // cudeft_spectrum_logp.
   const size_t n  = 2*((size_t) table->last + 1);
   table->rows     = (double*) malloc(n*sizeof(double));
   table->rows_f32 = (float*) malloc(n*sizeof(float));
@@ -1186,7 +1198,8 @@ static inline double map_point(
 // Parameters:
 //   f      - the integrand, for ndim
 //   cell   - the cell of the sample on each axis [ndim]
-//   weight - the weight of the sample, sum of (value/allowed error)^2
+//   weight - the weight of the sample: the sum over the wavenumbers of
+//            (J f/allowed error)^2, or (J f)^2 for the bispectrum
 //   out    - input and output: the sums of the part
 // ---------------------------------------------------------------------------
 static inline void add_cells(
@@ -1218,8 +1231,9 @@ static inline void add_cells(
 //
 // The two branches. kernels_one_loop_v4d (spt_kernels.h) returns, for each
 // cosine:
-//   - the branch k + r: the loop momenta at the cosine -mu, where
-//     |k - q| > q always;
+//   - the branch k + r: the loop momentum at the cosine -mu. Its open
+//     momentum is |k + r|, with r at the cosine mu, and it is longer than
+//     r for every mu in [0, 1];
 //   - the branch k - r: the cosines from 0 to min(1, 1/(2 r)), where
 //     |k - q| > q, mapped onto mu in [0, 1];
 //   - the closed term 6 F_3(k, r, -r) of P13, which is even in mu.
@@ -1230,14 +1244,21 @@ static inline void add_cells(
 //
 //   int_q = k^3/(4 pi^2) int r^3 d(ln r) int_{-1}^{1} d mu.
 //
-// The two branches fold mu onto [0, 1]: with the even part of the integrand
-// on [0, 1], the measure is k^3/(2 pi^2). front = 0.5/(2 pi^2): the 0.5
-// compensates the two evaluations, at the point and at its mirror. k^3
-// comes in add_block (bucket->k3).
+// The factors of front. front = 0.5/(2 pi^2) = 1/(4 pi^2), read as three
+// factors (source/README.md, section The variables of the samples):
+//   - 1/(4 pi^2), the measure above;
+//   - 2, because mu in [0, 1] stands for all cosines: the closed term is
+//     even in the cosine, and the two branches of the open terms cover the
+//     region |k - q| > q, which counts twice;
+//   - 1/2 for the mirror pair, whose sum counts twice.
+// k^3 comes in add_block (bucket->k3).
 //
 // The volume of a sample. J = front L J_r r^3, with L J_r from the map of
 // ln r. The Jacobians J_mu of the two cosines multiply the kernels, because
 // each cosine has its own.
+//
+// The names. Here r is the replicate, so the array q holds r = q/k of each
+// sample: r^3 above is q[i]*q[i]*q[i] in the code.
 //
 // Side effects: writes cell and block. Thread safety: any number of
 // threads, each with its own outputs.
@@ -1262,7 +1283,8 @@ static void fill_one_loop(
 {
   const int is_quad  = (CUDEFT_PMM_QUAD == f->term);
   const double front = 0.5/(2.0*CUDEFT_PI*CUDEFT_PI);
-  double q[LOOP_BLOCK];        // r = q/k of each sample
+  double q[LOOP_BLOCK];        // r = q/k of each sample (the name r is
+                               // taken by the replicate here)
   double mu[2][LOOP_BLOCK];    // the cosines of the point and of the mirror
   double J_mu[2][LOOP_BLOCK];  // their Jacobians
 
@@ -1354,8 +1376,8 @@ static void fill_one_loop(
 //   1 for a hard sample, else 0
 // ---------------------------------------------------------------------------
 static inline int needs_64_bits(
-    const double r1,
-    const double r2,
+    const double r1, // q1/k, the shorter momentum
+    const double r2, // q2/k, the longer momentum
     const double A,  // k.r1
     const double B,  // k.r2
     const double C   // r1.r2
@@ -1407,16 +1429,19 @@ static inline int needs_64_bits(
 //
 // The sorted pair. Sorting puts every sample into the half r1 <= r2, and
 // each point of this half comes from two points of the square (x0, x1). The
-// measure above counts both, which gives the integral over all momenta,
-// because the integrand of a sample is symmetric in the two loop momenta:
-// the closed terms by themselves, and the open terms because their entries
-// put each momentum in each role. Sorting also makes r1 the shorter
-// momentum, which the regions and the choice of the precision use.
+// measure above counts both. The integrand of a sample is symmetric in the
+// two loop momenta: the closed terms by themselves, and the open terms
+// because their entries put each momentum in each role. So the two points
+// give the same value, and the measure above gives the integral over all
+// momenta. Sorting also makes r1 the shorter momentum, which the regions
+// and the choice of the precision use.
 //
 // The 0.5 of front. The code counts the half r1 <= r2 once: front has the
-// factor 0.5, and every kernel carries twice the factor that it has on all
-// momenta (spt_kernels.h; source/README.md, section The two-loop samples,
-// Table 2):
+// factor 0.5. In return, every kernel carries twice the factor that it has
+// on all momenta. The two changes cancel, 0.5 x 2 = 1, so the sum is still
+// the integral over all momenta. The factor 2 of the half then sits in the
+// kernel factors, next to the factors of the regions (spt_kernels.h;
+// source/README.md, section The two-loop samples, Table 2):
 //   - 60 = 2 x 30 for P51, and 18 = 2 x 9 for P33a;
 //   - P42: 24 for each of the 4 entries, 96 in all, which is twice the
 //     2 x 24 = 48 of the textbook factor on the region |k - q1| > q1;
@@ -1437,6 +1462,9 @@ static inline int needs_64_bits(
 // Samples out of range. A sample whose q1 is below q_min at the largest k
 // of the bucket, or whose q2 is above lambda at the smallest k, counts 0 at
 // every k, and goes to neither list.
+//
+// The names. Here r is the replicate, and r1, r2 (with lnr1, lnr2) are the
+// loop momenta in units of k.
 //
 // Side effects: writes cell, m and m_f32. Thread safety: any number of
 // threads, each with its own outputs.
@@ -1532,8 +1560,10 @@ static void place_two_loops(
 // at q only, on half of the cosines. Their factors 12 and 24 are therefore
 // twice the textbook 6 and 12 (cudeft_make_triangle, spt_kernels.h).
 //
-// The value of a sample is J front q^3 P(q) inner, with inner the sum of
-// the closed terms at q and the open terms at q and at -q.
+// The contribution of a sample (the local value) is J front q^3 P(q)
+// inner, with inner the sum of the closed terms at q and the open terms at
+// q and at -q. Here J is the Jacobian of the importance grid, and front q^3
+// the rest of the volume.
 //
 // Side effects: adds to out. Thread safety: any number of threads, each
 // with its own out.
@@ -1544,7 +1574,8 @@ static void place_two_loops(
 //   r        - the replicate
 //   begin    - the number of the first sample
 //   n        - the number of samples, 1 to LOOP_BLOCK
-//   do_adapt - 1 to add value^2 of each sample to its cells
+//   do_adapt - 1 to add the square of the contribution of each sample to
+//              its cells
 //   out      - input and output: the sums of the part
 // ---------------------------------------------------------------------------
 static void add_bispectrum(
@@ -1552,7 +1583,8 @@ static void add_bispectrum(
     const int r,                // replicate
     const uint64_t begin,       // first sample
     const int n,                // number of samples
-    const int do_adapt,         // 1 to add value^2 to the cells
+    const int do_adapt,         // 1 to add value^2 to the cells (value:
+                                // the contribution of a sample)
     sample_sums* out            // input and output
   )
 {
@@ -1608,9 +1640,10 @@ static void add_bispectrum(
     }
 
     // The vector q of each lane, in the frame of the triangle: k1 along z,
-    // the sides in the x-z plane. q has the components qx = q sin(theta)
-    // cos(phi) and qz = q mu, with sin(theta) = sqrt(1 - mu^2). Its y
-    // component enters no dot product, because every side has y = 0.
+    // the sides in the x-z plane. q has the components qx = q s cos(phi)
+    // and qz = q mu, with s = sqrt(1 - mu^2) the sine of the angle of q
+    // with k1. Its y component enters no dot product, because every side
+    // has y = 0.
     const v4d vq  = simde_mm256_loadu_pd(q);
     const v4d vmu = simde_mm256_loadu_pd(mu);
     const v4d q2  = vq*vq;
@@ -1681,7 +1714,7 @@ static void add_bispectrum(
 //   - one loop and quad: fill_one_loop, then add_block_v4d.
 //
 // Adaptation. With do_adapt, add_block_v4d returns the weight of each
-// sample, the sum over the wavenumbers of (value/allowed error)^2, and
+// sample, the sum over the wavenumbers of (J f/allowed error)^2, and
 // add_cells adds it to the cells of the sample. The adaptation rounds use
 // 64 bits only, so the 32-bit list is empty there and never needs weights.
 //
@@ -1697,7 +1730,7 @@ static void add_bispectrum(
 //   out      - input and output: the sums of the part
 // ---------------------------------------------------------------------------
 static void add_samples(
-    const integrand* f,
+    const integrand* f,     // the integrand
     const int r,            // replicate
     const uint64_t begin,   // first sample
     const uint64_t end,     // one after the last sample
@@ -1707,7 +1740,7 @@ static void add_samples(
 {
   int cell[LOOP_BLOCK][CUDEFT_MAX_NDIM];  // the cell of each sample on each
                                           // axis
-  double weight[LOOP_BLOCK];  // (value/allowed error)^2 of each sample,
+  double weight[LOOP_BLOCK];  // (J f/allowed error)^2 of each sample,
                               // summed over the wavenumbers
   sample_block_v4d block;     // the samples of the block in 64 bits
   // One iteration is one block: the samples start ... start + n - 1.
@@ -1795,7 +1828,7 @@ static void add_samples(
 //              its sums are 0
 // ---------------------------------------------------------------------------
 static void add_round(
-    const integrand* f,
+    const integrand* f,          // the integrand of the round
     const uint64_t first,        // first new sample of each replicate
     const uint64_t last,         // one after the last new sample
     const int do_adapt,          // 1 in an adaptation round
@@ -1887,8 +1920,8 @@ static void add_round(
 //   memory
 // ---------------------------------------------------------------------------
 static int integrate(
-    integrand* f,
-    const cudeft_rounds* rounds,
+    integrand* f,                // the integrand; n changes with the rounds
+    const cudeft_rounds* rounds, // the numbers of points
     const double* logk,          // [f->n]
     const double* P_k,           // [f->n]
     const double log_cutoff,     // ln lambda
@@ -1946,6 +1979,8 @@ static int integrate(
     int d = 0;
     if (CUDEFT_PMM_2LOOP == f->term) {
       // The two radial variables are alike and share one axis of the grid.
+      // memcpy of string.h copies the bytes of one array into another: here
+      // the edges of axis 0 into axis 1.
       for (int c=0; c<CUDEFT_GRID_NCELLS; c++) {
         all.cells[0][c] = 0.5*(all.cells[0][c] + all.cells[1][c]);
       }
@@ -2263,8 +2298,8 @@ int cudeft_pmm_batch(
 //   request - the request, with the one-loop term
 //   options - the accuracy and the number of samples
 //   spec    - the input spectrum
-//   results - output: the term of each triangle [(Mpc/h)^6, or (Mpc/h)^4
-//             for a shape] [ntri]
+//   results - output: the one-loop term of each triangle [(Mpc/h)^6]
+//             [ntri]
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr if there is no

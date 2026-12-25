@@ -151,8 +151,8 @@ arma::Col<double> p_mm_cpp(
 //   - CUDEFT_BISPEC_0LOOP (0), the tree level, and the counterterm shapes
 //     CUDEFT_BISPEC_SOUNDSPEED (2) and CUDEFT_BISPEC_QUAD1 to QUAD3 (3 to 5):
 //     formulas without an integral (cudeft_eval_bispec_tree of structs.c).
-//     They ignore epsrel, epsabs, n_calls and device, and the C code does
-//     not check these four.
+//     They ignore epsrel, epsabs, epsabs_scale, n_calls and device, and
+//     the C code does not check these five.
 //
 // Side effects: debug messages with spdlog, shown only after
 // set_log_level_debug (interface.cpp), and on an error the line of the C
@@ -177,7 +177,7 @@ arma::Col<double> p_mm_cpp(
 //   device        - "auto", "cpu" or "gpu"
 //
 // Returns:
-//   the term of each triangle [(Mpc/h)^6] [ntri]
+//   the term of each triangle [(Mpc/h)^6; the shapes (Mpc/h)^4] [ntri]
 // ---------------------------------------------------------------------------
 arma::Col<double> b_mmm_cpp(
     const arma::Col<double>& logk1_eval,     // ln k1 [ntri]

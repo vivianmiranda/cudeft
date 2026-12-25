@@ -140,8 +140,8 @@ F_2(\mathbf{a}, \mathbf{b}) = \frac{5}{7}
 ```
 
 **The recursion.** The higher kernels follow from the equations of motion of a
-pressureless fluid, as a recursion (Goroff et al. 1986; Jain and Bertschinger
-1994; the review of Bernardeau et al., arXiv:astro-ph/0112551). The code uses
+pressureless fluid, as a recursion (ApJ 311, 6 (1986); arXiv:astro-ph/9311070;
+the review arXiv:astro-ph/0112551). The code uses
 the symmetrized kernels: averages over all orders of the legs. For them the
 recursion is a sum over the splits of the legs into two groups. A group is a
 set of legs, and its momentum is their sum. A split of a group of $`n`$ legs
@@ -513,7 +513,7 @@ the integral above it.
 
 ## The variables of the samples <a name="variables"></a>
 
-A sample is a point $`x`$ of the unit cube, $`0 < x_d < 1`$. The code maps it to
+A sample is a vector $`x`$ of the unit cube, $`0 < x_d < 1`$. The code maps it to
 the loop momenta. $`\ell_{\mathrm{lo}}`$ and $`L`$ are the lower end and the
 length of the range of $`\ln r`$ (`lnr_lo` and `L` of `cudeft_bucket`; see
 [Buckets of wavenumbers](#buckets)). The importance grid moves each $`x_d`$
@@ -848,7 +848,8 @@ but at least the number in the table. The main example passes
 **The idea.** Samples placed evenly in $`x`$ waste time where the integrand is
 small. Importance sampling moves the samples to where the integrand is large,
 and divides each by its density, so the average stays the same and its error
-falls. The code does this with a grid of the VEGAS algorithm (Lepage 1978):
+falls. The code does this with a grid of the VEGAS algorithm (J. Comput. Phys.
+27, 192 (1978)):
 each axis of the cube has 64 cells (`CUDEFT_GRID_NCELLS`) of different widths.
 
 **The map.** A lattice coordinate $`u`$ falls into cell $`c = \lfloor 64u \rfloor`$
@@ -1120,8 +1121,8 @@ calls `add_samples` ([How the bits stay reproducible](#bits)).
   `kernels_two_loops`; `add_block_v4d` and `add_block_v8f` add them;
 - bispectrum: `add_bispectrum` maps, evaluates and adds four samples at a time.
 
-**Back.** `cudeft_pmm_batch` writes each result to the position of its wavenumber
-in the request. `p_mm_cpp` returns an Armadillo vector, and `cudeft.p_mm` returns
+**Back.** `pmm_buckets` writes each result to the position of its wavenumber in
+the request. `p_mm_cpp` returns an Armadillo vector, and `cudeft.p_mm` returns
 a copy of it as a NumPy array.
 
 The bispectrum follows the same path through `cudeft.b_mmm`, `b_mmm_cpp` and

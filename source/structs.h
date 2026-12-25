@@ -20,8 +20,9 @@
 //   cudeft_rounds          how many samples, round by round
 //
 // The GPU code uses the same structs, and cuda/structs_cuda.h adds its own.
-// batch.c defines three structs that only the processor uses:
-// spectrum_table, integrand and sample_sums.
+// batch.c (spectrum_table, integrand, sample_sums, sort_pair) and
+// batch_samples.h (momenta, sample_block) define the structs that only the
+// processor uses.
 //
 // No global state. Every function receives the structs that it needs as
 // arguments. The library has no global variables, apart from constant
@@ -34,8 +35,11 @@
 //   q, q1, q2  the loop momenta, over which the loop integrals run
 //   r, r1, r2  the loop momenta in units of k: r = q/k. At two loops r1 is
 //              the shorter one and r2 the longer one.
-//   mu         the cosine of the angle between a loop momentum and k
-//   phi        the angle between the planes (k, q1) and (k, q2)
+//   mu         the cosine of the angle between a loop momentum and k (for
+//              the bispectrum, between q and k1)
+//   phi        at two loops, the angle between the planes (k, q1) and
+//              (k, q2); for the bispectrum, the angle of q around k1,
+//              measured from the plane of the triangle
 //   s, u       open momenta (see the words below), such as s = k - q
 //   P(q)       the linear power spectrum of the request at q
 //   lambda     the cutoff: every loop momentum is shorter
@@ -46,16 +50,21 @@
 //
 //   term         one quantity that a call computes, such as "1" (P22 + P13)
 //                of the power spectrum (CUDEFT_PMM_* and CUDEFT_BISPEC_*)
-//   sample       one choice of the integration variables: a point of the
-//                lattice in the unit cube, mapped through the importance
-//                grid
 //   replicate    one of CUDEFT_NREP copies of the lattice, each moved by its
 //                own random shift. Each replicate gives its own estimate of
 //                every integral, and the scatter of the estimates is the
 //                error.
-//   round        the samples that the code adds before it checks the errors
-//                again. A round continues the lattice where the last one
-//                ended.
+//   point        a number i of the lattice. Point i gives CUDEFT_NREP
+//                samples, one in each replicate. The numbers of points in
+//                cudeft_rounds count the points of one replicate.
+//   sample       point i of one replicate, mapped through the importance
+//                grid: one choice of the integration variables
+//   round        the points that the code adds before it checks the errors
+//                again. A main round continues the lattice where the last
+//                one ended; each adaptation round uses its own shifts
+//                (cudeft_rounds).
+//   part         one of NPARTS = 16 fixed pieces of the points of a
+//                replicate in one round (add_round in batch.c)
 //   bucket       up to CUDEFT_MAX_BATCH_K wavenumbers that share every
 //                sample (cudeft_bucket)
 //   closed pair  two loop momenta q and -q inside one kernel, such as
@@ -63,11 +72,12 @@
 //                term.
 //   open         an open momentum is the argument of a linear spectrum that
 //                is not a loop momentum, such as s = k - q of P22. The code
-//                computes each open term only in a region where the open
-//                momentum is the longer one, and multiplies the term by the
-//                number of regions that the symmetry of the integrand maps
-//                onto it (source/README.md, section Open momenta and their
-//                regions).
+//                computes each open term only in a region: where the open
+//                momentum is the longer one (P22, P42, B321a) or the longest
+//                of three (P33b). It multiplies the term by the number of
+//                regions that the symmetry of the integrand maps onto it.
+//                B222 uses three images instead (source/README.md, sections
+//                Open momenta and their regions and The images of B222).
 //   entry        one open momentum s_e of a sample, with the factor of its
 //                spectrum P(s_e). A sample has 4 entries at one loop and 8
 //                at two loops (batch_samples.h).
@@ -77,9 +87,17 @@
 //                kernels of a group are a sum over its splits.
 //   lane         one of the numbers that a vector holds side by side: a v4d
 //                holds 4 doubles, a v8f 8 floats (kernel_types.h)
+//   block        LOOP_BLOCK = 256 samples that the processor computes
+//                together (batch.c, batch_samples.h)
 //   hard sample  a two-loop sample whose kernels lose too many digits in 32
 //                bits, so that it needs 64 bits (needs_64_bits in batch.c)
 //   active       an integral whose error is still above its allowed error
+//
+// The GPU files (cuda/) use three of these words in their GPU sense: a lane
+// is a thread of a warp, numbered 0 ... 31; a block is a group of 128
+// threads; and grid also names all blocks of one launch, besides the
+// importance grid (cuda/cuda_batch.cu, section CUDA FOR A READER WHO HAS
+// NEVER USED IT).
 //
 // Units.
 //   - wavenumbers, loop momenta and the cutoff: h/Mpc. A logarithm such as
@@ -133,9 +151,9 @@ extern "C" {
 // (cudeft_make_lattice). The scatter of their 16 estimates gives the error
 // of the result (cudeft_replicate_error).
 //
-// The error comes from 16 numbers, so it has an uncertainty of its own of
-// about 1/sqrt(2 (16 - 1)), or 18% (source/README.md, section Replicates and
-// errors).
+// The error has an uncertainty of its own. For estimates with a normal
+// distribution, a standard deviation from R numbers scatters by about
+// 1/sqrt(2 (R - 1)) of its value: 18% for R = 16.
 #define CUDEFT_NREP        16  // randomly shifted copies of the lattice
 
 // Cells of the importance grid on each axis (cudeft_grid). map_axis in
@@ -151,7 +169,8 @@ extern "C" {
 //
 // Whole vectors. add_block (batch_samples.h) reads the wavenumbers 8 at a
 // time in 32 bits, so the length is a multiple of 8. The places after the
-// last wavenumber hold zeros.
+// last wavenumber hold zeros (cudeft_bucket explains how add_block reads
+// them).
 #define CUDEFT_MAX_BATCH_K 64  // largest number of wavenumbers in one bucket
 
 // The largest number of integration variables: 2 at one loop, 3 for the
@@ -265,11 +284,15 @@ typedef struct
 // B_tree is the tree-level bispectrum of the triangle.
 //
 // The number of samples. n_calls sets the largest number of points of a
-// replicate, max(n_calls*factor/16, least cap) (cudeft_make_rounds). The
-// least cap is large: n_calls raises the limit only above 262,144 at one
-// loop, 32,768 at two loops and 524,288 for the bispectrum. An integral that
-// has not reached its allowed error at this limit returns the value that it
-// has, and the caller gets no flag for it.
+// replicate, max(n_calls f/16, c) (cudeft_make_rounds), with
+//   - f = 64 and c = 1,048,576 at one loop;
+//   - f = 64 and c = 2,097,152 for the bispectrum;
+//   - f = 32 and c = 65,536 at two loops.
+// The least cap c is large: n_calls raises the limit only above 262,144 at
+// one loop, 524,288 for the bispectrum and 32,768 at two loops.
+//
+// An integral that has not reached its allowed error at this limit returns
+// the value that it has, and the caller gets no flag for it.
 //
 // Checks. cudeft_check_pmm_request and cudeft_check_bispec_request refuse a
 // negative tolerance, epsrel and epsabs both 0, and n_calls < 1. The terms
@@ -378,8 +401,8 @@ typedef struct
 } cudeft_triangle;
 
 // ---------------------------------------------------------------------------
-// The points of the samples: a rank-1 Kronecker lattice, moved by a random
-// shift for each replicate (source/README.md, section The lattice rule).
+// The points of the samples: a Kronecker sequence, moved by a random shift
+// for each replicate (source/README.md, section The lattice rule).
 //
 // Fixed-point numbers. A uint64_t x stands for the number x/2^64 in [0, 1).
 // The sum of two such numbers passes 2^64 exactly where the sum of the
@@ -451,8 +474,12 @@ typedef struct
 // The active wavenumbers. cudeft_fill_bucket copies the active ones in the
 // order of its list. batch.c and the GPU code keep them sorted, so logk[0]
 // is the smallest and logk[nk - 1] the largest. The range of ln r shrinks
-// when wavenumbers finish. The places from nk to CUDEFT_MAX_BATCH_K - 1 hold
-// zeros, so the vector lanes after the last wavenumber add the volume 0.
+// when wavenumbers finish.
+//
+// The places after the last wavenumber. The places from nk to
+// CUDEFT_MAX_BATCH_K - 1 hold zeros. add_block reads only their k^3, k^6
+// and adapt_w, which are 0. For the table reads it repeats the last
+// wavenumber, so these lanes add 0 and stay inside the table.
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -549,8 +576,8 @@ void cudeft_spectrum_free(cudeft_spectrum* spec);
 //   ln P(k), P in (Mpc/h)^3
 // ---------------------------------------------------------------------------
 double cudeft_spectrum_logp(  // ln P(k)
-    const cudeft_spectrum* spec,
-    double logk
+    const cudeft_spectrum* spec,  // the spectrum
+    double logk                   // ln k
   );
 
 // ---------------------------------------------------------------------------

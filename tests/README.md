@@ -397,8 +397,8 @@ P(k) = A\, k^{0.96}\, T(k)^2 ,
 \tag{3}
 ```
 
-with $`A = 2 \times 10^6`$ and the transfer function $`T`$ of Bardeen, Bond,
-Kaiser and Szalay (1986) for the shape parameter $`\Gamma = 0.2`$. The
+with $`A = 2 \times 10^6`$ and the transfer function $`T`$ of ApJ 304, 15 (1986)
+for the shape parameter $`\Gamma = 0.2`$. The
 spectrum has no baryon oscillations, so the quadrature of `one_loop`
 converges fast.
 

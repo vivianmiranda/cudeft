@@ -38,12 +38,16 @@
 // ---------------------------------------------------------------------------
 
 // The loop momenta of the two-loop samples of one block, in one precision, in
-// units of k. place_two_loops of batch.c appends a sample (SPT(append)) if
-// some wavenumber of the bucket has both loop momenta in range. A sample
-// goes to the v4d struct, to the v8f struct, or to both if it corrects the
-// 32-bit sum (source/README.md, section The mixed 32-bit and 64-bit
-// calculation). In units of k the vector k has length 1. The arrays are
-// indexed by the sample.
+// units of k. place_two_loops of batch.c appends a sample (SPT(append))
+// unless it is out of range at every k by one of two simple tests: q1 below
+// q_min at the largest k, or q2 above lambda at the smallest k. A sample
+// that passes can still be out of range at every k; the mask inside of
+// add_block then gives it 0.
+//
+// A sample goes to the v4d struct, to the v8f struct, or to both if it
+// corrects the 32-bit sum (source/README.md, section The mixed 32-bit and
+// 64-bit calculation). In units of k the vector k has length 1. The arrays
+// are indexed by the sample.
 typedef struct
 {
   int n;                  // number of samples, at most LOOP_BLOCK
@@ -82,15 +86,15 @@ typedef struct
 //   C    - r1.r2
 // ---------------------------------------------------------------------------
 static inline void SPT(append)(
-    SPT(momenta)* m,
-    const double J,
-    const double lnr1,
-    const double lnr2,
-    const double r1,
-    const double r2,
-    const double A,
-    const double B,
-    const double C
+    SPT(momenta)* m,    // input and output: the samples
+    const double J,     // volume of the sample
+    const double lnr1,  // ln r1
+    const double lnr2,  // ln r2
+    const double r1,    // q1/k, the shorter momentum
+    const double r2,    // q2/k, the longer momentum
+    const double A,     // k.r1
+    const double B,     // k.r2
+    const double C      // r1.r2
   )
 {
   const int i = m->n;
@@ -108,13 +112,15 @@ static inline void SPT(append)(
 // Samples with their kernels. A term is
 //   (closed P(k) + sum_e kernel[e] P(s_e)) P(q1) P(q2), one loop without q2.
 //
-// The value of a sample at the wavenumber k is this times J k^3 (one loop)
-// or J k^6 (two loops), with q1 = r1 k, q2 = r2 k and s_e the open momentum
-// of the entry e. An entry is one open momentum of a sample, with its kernel:
+// The contribution of a sample at the wavenumber k is this times J k^3
+// (one loop) or J k^6 (two loops), with q1 = r1 k, q2 = r2 k and s_e the
+// open momentum of the entry e. An entry is one open momentum of a sample,
+// with its kernel:
 //   - one loop (fill_one_loop of batch.c), 4 entries: the branches minus and
-//     plus of the point mu and of its mirror 1 - mu, in the order minus,
-//     plus, mirror minus, mirror plus. The kernels and closed contain the
-//     Jacobians of mu and of 1 - mu; J holds the rest of the volume;
+//     plus of the point and of its mirror, the map of 1 - u, in the order
+//     minus, plus, mirror minus, mirror plus. The kernels and closed
+//     contain the Jacobians of the two cosines; J holds the rest of the
+//     volume;
 //   - two loops (SPT(fill_two_loops)), 8 entries: the 4 of P42, then the 4
 //     of P33b (SPT(two_loops) of spt_kernels.h).
 // The arrays [entry][sample] have the sample as the fast index, so that one
@@ -169,8 +175,8 @@ typedef struct
 //   P/P_UNIT(table) in each lane
 // ---------------------------------------------------------------------------
 KERNEL REAL SPT(linear_spectrum)(
-    const spectrum_table* table,
-    const REAL position
+    const spectrum_table* table,  // the rows of the linear spectrum
+    const REAL position           // of the momentum of each lane, in rows
   )
 {
   REAL row = MIN(MAX(position, RC(0.0)), RC(table->last));
@@ -255,13 +261,14 @@ static void SPT(fill_two_loops)(
 // Add the samples of a block to the integrals of every wavenumber of the
 // bucket, LANES wavenumbers at a time
 //
-// The value. Sample i adds to the integral of the wavenumber k_j
+// The contribution. Sample i adds to the integral of the wavenumber k_j
 //
 //   inside J_i k_j^d P(q1) [P(q2)] [closed_i P(k_j) + sum_e kernel_e P(s_e)]
 //
 // with d = 3 and no P(q2) at one loop, d = 6 at two loops, q1 = r1 k_j,
-// q2 = r2 k_j and s_e = (s_e/k) k_j. sum[j] gets the values of all samples,
-// in the order of the samples (SPT(sample_block)).
+// q2 = r2 k_j and s_e = (s_e/k) k_j. This is J f: the volume J_i k_j^d
+// times the integrand f. sum[j] gets the contributions of all samples, in
+// the order of the samples (SPT(sample_block)).
 //
 // Lanes are wavenumbers. Here lane l holds the wavenumber j + l of the
 // bucket. The numbers of the sample are the same in all lanes (RC). The
@@ -284,16 +291,16 @@ static void SPT(fill_two_loops)(
 // mask. So they never make a vector look inside when it is not, and their
 // volume 0 makes them add 0.
 //
-// Units. In 32 bits the rows hold P/P_UNIT. The value then has nloops + 1
-// spectra in this unit: two at one loop, three at two loops. unit =
-// P_UNIT^2 or P_UNIT^3 puts the unit back. In 64 bits P_UNIT is 1.
+// Units. In 32 bits the rows hold P/P_UNIT. The integrand f then has
+// nloops + 1 spectra in this unit: two at one loop, three at two loops.
+// unit = P_UNIT^2 or P_UNIT^3 puts the unit back. In 64 bits P_UNIT is 1.
 //
 // Entries that do not count. An entry outside its region has the kernel 0
 // (entry_P42 and entry_P33 of spt_kernels.h). The first loop over e keeps
 // only the other entries, which saves their table reads.
 //
 // Weights. If weight is not NULL (the adaptation rounds, in 64 bits only),
-// weight[i] gets the sum over the wavenumbers of (value/allowed error)^2 of
+// weight[i] gets the sum over the wavenumbers of (J f/allowed error)^2 of
 // the sample i, with adapt_w = 1/(allowed error)^2 of the bucket.
 // add_samples of batch.c adds it to the cells of the importance grid.
 //
@@ -311,9 +318,9 @@ static void SPT(fill_two_loops)(
 //            [CUDEFT_MAX_BATCH_K]
 // ---------------------------------------------------------------------------
 static void SPT(add_block)(
-    const spectrum_table* table,
-    const cudeft_bucket* bucket,
-    const SPT(sample_block)* block,
+    const spectrum_table* table,     // the rows of the linear spectrum
+    const cudeft_bucket* bucket,     // the wavenumbers
+    const SPT(sample_block)* block,  // the samples with their kernels
     double* weight,  // output [LOOP_BLOCK], or NULL
     double* sum      // input and output: of each integral
   )
@@ -355,8 +362,8 @@ static void SPT(add_block)(
 
     // One iteration: the wavenumbers j ... j + LANES - 1, one in each lane.
     // In one lane, with the positions of q1, q2 and s_e from that of k:
-    //   value = inside P(q1) [P(q2)] (closed P(k) + sum_e kernel_e P(s_e))
-    //   sum[j + l] += value J unit k^d
+    //   f = inside P(q1) [P(q2)] (closed P(k) + sum_e kernel_e P(s_e))
+    //   sum[j + l] += f J unit k^d
     double size = 0.0;  // the weight of the sample
     for (int j=0; j<bucket->nk; j+=LANES) {
       const REAL k      = LOAD(position + j);

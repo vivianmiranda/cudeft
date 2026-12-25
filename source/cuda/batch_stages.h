@@ -13,9 +13,10 @@
 // The preprocessor operator ## glues two words into one, so STAGE(momenta)
 // becomes momenta_double in the first inclusion and momenta_float in the
 // second. MATH(sqrt) becomes sqrt or sqrtf. FAST(exp) becomes exp or
-// __expf. __expf, __logf and __cosf are intrinsics of CUDA: short sequences
-// of the hardware of the GPU, faster and slightly less exact than expf, logf
-// and cosf. The file has no include guard, because it must be read twice.
+// __expf. __expf, __logf and __cosf are intrinsics of CUDA: functions that
+// the compiler turns into a few instructions of the GPU hardware, with no
+// call. They are faster and slightly less exact than expf, logf and cosf.
+// The file has no include guard, because it must be read twice.
 //
 // What the file holds:
 //   - every kernel of ../spt_kernels.h, as functions of the GPU;
@@ -88,13 +89,16 @@ typedef struct
 // Sorted momenta. r1 is the shorter of r_a and r_b, and r2 the longer one.
 // The two variables sample the same range, so each pair of lengths appears
 // twice, once in each order. The factor 0.5 of front in make_sample_double
-// and make_sample_float removes this double count. The cosines do not move
-// with the sort: mu1 is always the cosine of the shorter momentum.
+// and make_sample_float counts the half r1 <= r2 once. In return, every
+// kernel carries twice the factor that it has on all momenta, so the
+// product is the integral over all momenta (source/README.md, section The
+// two-loop samples, Table 2). The cosines do not move with the sort: mu1 is
+// always the cosine of the shorter momentum.
 //
 // Half ranges. The integrand does not change if both cosines change their
 // sign, or if phi changes its sign. mu1 in [0, 1] and phi in [0, pi]
 // therefore cover the integral, and front takes the factors of the halves
-// (source/README.md, section The power spectrum at two loops).
+// (source/README.md, section The two-loop samples).
 //
 // Example. x = {0.25, 0.75, 0.5, 0.5} with lnr_lo = -2 and lnr_range = 4
 // gives ln r_a = -1 and ln r_b = 1, so r1 = 0.37 and r2 = 2.72; mu1 = 0.5,
@@ -229,20 +233,25 @@ static __device__ __forceinline__ STAGE(loop_point) STAGE(place_loop_point)(
 
 // ---------------------------------------------------------------------------
 // The integrand of the one-loop bispectrum at one point, without P(q) and
-// the volume: the closed diagrams once, and the open diagrams at q and at -q
+// the volume: the closed terms once, and the open terms at q and at -q.
+// Each term is one diagram of perturbation theory, hence the name.
 //
-// Open and closed. A closed diagram has the pair q, -q inside one kernel:
+// Open and closed. A closed term has the pair q, -q inside one kernel:
 // B321b with F_3(k_i, q, -q) and B411 with F_4(k_i, k_j, q, -q). An open
-// diagram has the momentum k_i - q as the argument of a spectrum: B222 and
+// term has the momentum k_i - q as the argument of a spectrum: B222 and
 // B321a (source/README.md, section The bispectrum).
 //
-// Why q and -q. The variables cover the angle of q around k1 from 0 to pi
-// only. The integrand does not change if the angle changes its sign, so the
-// half range gives half of the integral. q and -q together cover the other
-// directions. The closed diagrams are the same at q and at -q, so
-// bispectrum_closed evaluates them once, with factors twice those of the
-// textbook (12 for B321b, 24 for B411). front = (ln lambda - ln q_min)/
-// (4 pi^2) of the callers then gives the integral over all directions.
+// Why q and -q. The variables cover mu in [0, 1] and the angle phi of q
+// around k1 in [0, pi]: a quarter of the sphere. The reflection through
+// the plane of the triangle, phi -> -phi, changes no dot product, so front
+// counts [0, pi] twice. The point -q has the cosine -mu, so q and -q
+// together cover mu in [-1, 1].
+//
+// The closed terms are the same at q and at -q, so bispectrum_closed
+// evaluates them once, with factors twice those of the textbook (12 for
+// B321b, 24 for B411). front = (ln lambda - ln q_min)/(4 pi^2) of the
+// callers then gives the integral over all directions (source/README.md,
+// section The bispectrum samples).
 //
 // Side effects: none. Thread safety: any thread may call it.
 //
@@ -251,7 +260,7 @@ static __device__ __forceinline__ STAGE(loop_point) STAGE(place_loop_point)(
 //   point - the loop momentum q, with the spectra at |k_i -+ q| filled in
 //
 // Returns:
-//   the sum of the diagrams at q and -q
+//   the sum of the terms at q and -q
 // ---------------------------------------------------------------------------
 static __device__ __forceinline__ REAL STAGE(sum_diagrams)(
     const STAGE(sides)& sides,

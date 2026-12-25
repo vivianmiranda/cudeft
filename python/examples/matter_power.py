@@ -32,21 +32,20 @@ scales as D(z)^(2m):
     P_1loop(k, z) = D(z)^4 P_1loop(k, 0),
     P_2loop(k, z) = D(z)^6 P_2loop(k, 0).
 
-Two approximations enter. The kernels F_n of cudeft are those of a universe
-of matter alone, a good approximation with a cosmological constant. With
-these kernels the rescaling is exact when the growth does not depend on k.
-The example therefore calls
-p_mm once for each term, with P_lin(k, 0), and rescales the results to each
-redshift. D(z) comes from CAMB: D(z)^2 = P_lin(k_g, z)/P_lin(k_g, 0) at
-k_g = 0.005 h/Mpc. Massive neutrinos make the growth depend a little on k,
-and the example takes the value at k_g.
+Two approximations enter. First, the kernels F_n of cudeft are those of a
+universe of matter alone, which is good with a cosmological constant.
+Second, the growth must not depend on k; massive neutrinos break this a
+little, and the example takes D(z) at k_g = 0.005 h/Mpc. With these two,
+P_1loop scales as D^4 and P_2loop as D^6, so the example calls p_mm once
+for each term, with P_lin(k, 0), and rescales the results to each
+redshift. D(z) comes from CAMB: D(z)^2 = P_lin(k_g, z)/P_lin(k_g, 0).
 
 What is left out: the counterterms
 ----------------------------------
 The loop integrals include loop momenta up to the cutoff Lambda = 10 h/Mpc.
 There matter forms halos and perturbation theory fails. The counterterms of
-the effective field theory remove the effect of these momenta, with free
-coefficients that an analysis fits to data (arXiv:1310.0464). The first one
+the effective field theory (EFT) remove the effect of these momenta, with
+free coefficients that an analysis fits to data (arXiv:1310.0464). The first one
 adds c k^2 P_lin(k, z) with a free constant c.
 
 The boosts of this example contain no counterterm. The term "quad" of p_mm,
@@ -115,7 +114,8 @@ REDSHIFTS = (0.0, 0.5, 1.0, 2.0)  # redshifts of the tables, via D(z)
 K_MIN = 0.005                     # smallest output wavenumber [h/Mpc]
 K_MAX = 0.5                       # largest output wavenumber [h/Mpc]
 POINTS_PER_DECADE = 15            # 2.0 decades * 15 + 1 = 31 wavenumbers
-LAMBDA_CUTOFF = 10.0              # UV cutoff Lambda [h/Mpc]
+LAMBDA_CUTOFF = 10.0              # cutoff Lambda: the largest loop
+                                  # momentum [h/Mpc]
 EPSREL = 1.0e-3                   # 0.1% relative accuracy
 NCALLS_1LOOP = 100000             # "1" and "quad": below the least limit,
                                   # 16,777,216 samples, which then applies
@@ -170,7 +170,10 @@ def main():
     # from 1e-4 to 10 h/Mpc, evenly spaced in ln k: the kind of table that
     # p_mm requires. The table covers the smallest loop momentum, 1e-4
     # h/Mpc. Above its last row, 10 h/Mpc, p_mm continues ln P_lin as a
-    # straight line in ln k, a power law.
+    # straight line in ln k, a power law. 10 h/Mpc is below k + Lambda =
+    # 10.5 h/Mpc (one loop) and k + 2 Lambda = 20.5 h/Mpc (two loops), which
+    # the docstring of cudeft.p_mm asks the table to cover. Above 10 h/Mpc
+    # the example accepts the power law of the last row.
     #
     # The loops take P_lin of all matter at z = 0, "linear_z0", because
     # HMCode2020 also describes all matter, neutrinos included. D holds

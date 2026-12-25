@@ -37,8 +37,9 @@
 // The kernels are symmetrized: averages over all orders of their momenta,
 // the legs. A group is a set of legs, and its momentum is their sum. A split
 // divides a group of n legs into two groups a and b of m and n - m legs. The
-// recursion of Goroff et al. 1986 and Jain and Bertschinger 1994, in the
-// symmetrized form (source/README.md, section The kernels F_n and G_n), is
+// recursion of perturbation theory (the review arXiv:astro-ph/0112551 and
+// the papers it cites), in the symmetrized form (source/README.md, section
+// The kernels F_n and G_n), is
 //
 //   F_n = 1/((2n+3)(n-1)) sum_splits w [(2n+1) A + 2 B]
 //   G_n = 1/((2n+3)(n-1)) sum_splits w [3 A + 2n B]
@@ -677,7 +678,8 @@ typedef struct
 // and kernel.closed the 6 of P13. The volume of fill_one_loop of batch.c has
 // the measure 1/(4 pi^2), the factor 2 that both the region (open terms) and
 // the evenness in the cosine (closed term) need, and 1/2 for the mirror
-// point 1 - mu, which samples the same integral a second time.
+// point (the map of 1 - u), which samples the same integral a second time
+// (source/README.md, section The variables of the samples).
 //
 // Example: r = 1 and mu = 1. Branch plus: |k + r|^2 = 4. Branch minus:
 // mu_max = 1/2, so k.r = 1/2 and |k - r|^2 = 1 = r^2, the edge of the
@@ -695,10 +697,10 @@ typedef struct
 //   the factors, and the logarithms of the open momenta
 // ---------------------------------------------------------------------------
 KERNEL SPT(one_loop) SPT(kernels_one_loop)(
-    const int is_quad,
-    const REAL r,
-    const REAL r2,
-    const REAL mu  // cosine of the angle between r and k, 0 to 1
+    const int is_quad,  // 1 for quad, 0 for P22 and P13
+    const REAL r,       // q/k
+    const REAL r2,      // r^2
+    const REAL mu       // the variable of the angle, 0 to 1 (the branches)
   )
 {
   const REAL one      = RC(1.0);
@@ -736,9 +738,11 @@ KERNEL SPT(one_loop) SPT(kernels_one_loop)(
 }
 
 // ---------------------------------------------------------------------------
-// One entry of P42: 24 F_2(a, s) F_4(a, s, p, -p) for the open loop momentum
-// a, the open momentum s = k - a and the closed pair p, -p, where |s| > |a|.
-// The sum a + s is k.
+// One entry of P42: 24 F_2(a, s) F_4(a, s, p, -p), where |s| > |a|.
+//
+// The two pairs. a is the loop momentum of the open pair: the pair a,
+// s = k - a that F_2(a, s) and the spectra P(a) P(s) join. The sum a + s is
+// k. p is the loop momentum of the closed pair p, -p.
 //
 // The region. The integrand of P24 does not change under a -> k - a, which
 // exchanges a and s. So the entry counts only where s is the longer one
@@ -756,8 +760,9 @@ KERNEL SPT(one_loop) SPT(kernels_one_loop)(
 //
 // Parameters:
 //   k       - the group of k, of length 1
-//   a       - the leg of the open loop momentum a, with the closed pair
-//   p       - the closed loop momentum
+//   a       - the leg of a, the loop momentum of the open pair, with the
+//             closed pair
+//   p       - the loop momentum of the closed pair
 //   k_dot_a - k.a
 //   k_dot_p - k.p
 //   s       - the length of s = k - a
@@ -866,26 +871,28 @@ KERNEL void SPT(entry_P33)(
 // |b|.
 //
 // The volume. The volume of a sample (place_two_loops of batch.c) has the
-// factor 0.5/(4 pi^4):
+// factor 0.5/(4 pi^4) (source/README.md, section The two-loop samples):
 //   - 1/(4 pi^4) is the measure of the five variables with mu1 in [0, 1],
 //     mu2 in [-1, 1] and phi in [0, pi]. The sum over the entries of a
 //     sample does not change with the sign of phi, or with the signs of mu1
 //     and mu2 together, so these ranges cover all directions.
 //   - ln r of both momenta runs over the whole range, and the code sorts
-//     the two, so every pair of lengths comes twice. The 0.5 takes this
-//     back: the integral is over all directions with |a| < |b|.
+//     the two, so every pair of lengths comes twice. With the 0.5, the sum
+//     counts the half |a| <= |b| once.
 //
-// The factors of the kernels, for this integral:
-//   - closed = 60 F_5 + 18 F_3 F_3. The integrand does not change under
-//     a <-> b, so |a| < |b| is half of all pairs: 30 and 9.
-//   - P42: 24 F_2 F_4 in each of 4 entries. The open loop momentum is a,
-//     -a, b or -b, and the other loop momentum gives the closed pair. The
-//     two roles of the sorted pair cover every pair (open, closed) once; the
-//     two signs of the open momentum give twice the integral; the region
-//     |k - open| > |open| of entry_P42 is half of it: 24 x 2/2 = 24.
-//   - P33b: 9 F_3^2 in each of 4 entries, the signs of a and b. The four
-//     signs give four times the integral, and the region of entry_P33 with
-//     |a| < |b| is one of the six orders of the three lengths: 9 x 4/6 = 6.
+// The factors of the kernels. On the half, every kernel carries twice the
+// factor that it has on all momenta. The 0.5 and this 2 cancel, so the sum
+// is the integral over all momenta (Table 2 of source/README.md):
+//   - closed = 60 F_5 + 18 F_3 F_3: twice the 30 of P15 and the 9 of P33a.
+//   - P42: 24 F_2 F_4 in each of 4 entries. The loop momentum of the open
+//     pair is a, -a, b or -b, and the other loop momentum gives the closed
+//     pair. On all momenta each entry is the same integral, after a change
+//     of sign or an exchange of a and b, so the entries give 4 x 24 = 96.
+//     This is twice 24 x 2 = 48, the factor of P24 on the region
+//     |k - open| > |open| of entry_P42.
+//   - P33b: 9 F_3^2 in each of 4 entries, the signs of a and b: 4 x 9 = 36.
+//     This is twice 6 x 3 = 18, the factor of P33b on the region where u is
+//     the longest of the three momenta (entry_P33).
 //
 // The four stages below: 1. the 13 lengths, 2. the legs and the groups of
 // three, 3. F_5 and the closed terms, 4. the entries of the open terms.
@@ -1024,8 +1031,8 @@ KERNEL SPT(two_loops) SPT(kernels_two_loops)(
   // --- 4. P42 AND P33b ---
   // The signs of a and b give the four entries of each term.
   //
-  // P42. Entry e has the open loop momentum o, s = k - o, and the closed
-  // pair of the other loop momentum:
+  // P42. Entry e has o, the loop momentum of the open pair, s = k - o, and
+  // the closed pair of the other loop momentum:
   //   e = 0: o = a, s = k - a, pair b     e = 1: o = -a, s = k + a, pair b
   //   e = 2: o = b, s = k - b, pair a     e = 3: o = -b, s = k + b, pair a
   //
@@ -1059,10 +1066,10 @@ KERNEL SPT(two_loops) SPT(kernels_two_loops)(
 // q and -q. add_bispectrum of batch.c evaluates the closed terms once at q,
 // and the open terms at q and at -q (opposite_point). Its volume covers the
 // directions of q with mu in [0, 1] and phi in [0, pi], a quarter of the
-// sphere. The pair q, -q and the mirror image in the plane of the triangle,
-// which changes no dot product, complete the sphere. The closed terms do not
-// change under q -> -q, so the code evaluates them once with twice their
-// factors (bispectrum_closed).
+// sphere. The pair q, -q and the reflection through the plane of the
+// triangle, which changes no dot product, complete the sphere. The closed
+// terms do not change under q -> -q, so the code evaluates them once with
+// twice their factors (bispectrum_closed).
 
 // The sides of one triangle and the spectra at them, the same for every
 // sample of the triangle (from a cudeft_triangle of structs.h)
@@ -1247,12 +1254,16 @@ KERNEL REAL SPT(open_side)(
 //   B222 = 8 int F_2(k3 - q, q) F_2(k2 + q, -q) F_2(k3 - q, k2 + q)
 //          P(q) P(|k3 - q|) P(|k2 + q|).
 //
-// This is the form of source/README.md (section The bispectrum) with k1 and
-// k3 exchanged and q -> -q. B222 is one term, without perms: the pair q, -q
-// of the caller is in its volume (section 3 above), so 8 is the whole factor.
+// This is equation (14) of source/README.md (section The bispectrum) with
+// k1 and k3 exchanged and q -> -q, which gives the same integral. B222 is
+// one term, without perms: the pair q, -q of the caller is in its volume
+// (the paragraph "q and -q" under the banner of the bispectrum above), so 8
+// is the whole factor.
 //
-// Three images. The order of the three lengths q, |k3 - q| and |k2 + q|
-// decides which image of the integrand a point q adds to:
+// Three images. An image is the same integrand after a change of the loop
+// momentum (source/README.md, section The images of B222). The order of the
+// three lengths q, |k3 - q| and |k2 + q| decides which image of the
+// integrand a point q adds to:
 //   - q the shortest, or q the longest: the form above (image a, region_a);
 //   - |k3 - q| < q < |k2 + q|: the loop momentum moves to q' = k3 - q, the
 //     shortest, and the momenta become q', k3 - q' and k1 + q' (image b).

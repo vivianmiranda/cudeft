@@ -18,8 +18,8 @@
 #                      version as the dependency of the package below. A
 #                      module compiled against NumPy 1 does not import with
 #                      NumPy 2.
-# Each version has an upper bound, so that a new major release cannot change
-# the build without notice.
+# Each version has an upper bound, so that a release newer than the tested
+# ones cannot change the build without notice.
 [build-system]
 requires = ["scikit-build-core>=0.10,<1.3", "pybind11>=2.12,<3", "numpy>=1.26,<2"]
 build-backend = "scikit_build_core.build"

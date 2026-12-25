@@ -46,9 +46,11 @@
 // warp[0] + warp[1] + warp[2] + warp[3], so THREADS_PER_BLOCK must stay 128.
 //
 // A mask has one bit for each lane: bit l stands for lane l, the thread l of
-// a warp. The functions of CUDA that end in _sync, such as __shfl_down_sync,
-// exchange numbers among the lanes of their mask, and every lane of the mask
-// must call them. WHOLE_WARP names all 32 lanes.
+// a warp. On the GPU a lane is a thread of a warp, numbered 0 ... 31; on the
+// processor (structs.h) it is one number of a vector. The functions of
+// CUDA that end in _sync, such as __shfl_down_sync, exchange numbers among
+// the lanes of their mask, and every lane of the mask must call them.
+// WHOLE_WARP names all 32 lanes.
 #define THREADS_PER_BLOCK 128          // threads of every block
 #define WARP 32                        // threads of a warp, which execute one
                                        // instruction together
@@ -203,6 +205,12 @@
 // exp beyond. The first term left out is u^9/9!, at most 0.1^9/362880 =
 // 2.8e-15.
 //
+// MAX_HORNER and MAX_SMALL_EXPONENT. The processor uses the same bound 0.1
+// under the name MAX_SMALL_EXPONENT (kernel_types.h). There it also sets the
+// spacing of the finer rows of the table (table_init of batch.c). Here the
+// rows are those of the input, and the bound only chooses between the
+// polynomial and exp. So the two constants need not be equal.
+//
 // The margin of the range. make_sample_float drops a sample of two loops
 // only if its ln q lies outside the range by more than RANGE_MARGIN = 1e-4.
 // The 32-bit rounding of ln q is far smaller (|ln q| x 6e-8, below 1e-6),
@@ -306,11 +314,12 @@ typedef cudeft_triangle triangle_double;  // its name in batch_stages.h, where
 // 1. Only the spectra and the volume need the momenta in h/Mpc: inv_k1
 // converts q to q/k1, and lnk1 converts ln(q/k1) back to ln q.
 //
-// Spectra times scale. Each term of the integrand has two spectra of the
-// triangle, such as P1 P2 or P(|k_i - q|) P3. Their products can leave the
-// range of a float, which ends near 3.4e38. The 32-bit stages therefore
-// multiply every spectrum by scale = 1/max(1, P1 + P2 + P3), and the sum of
-// the diagrams by inv_scale2 = 1/scale^2 at the end.
+// Spectra times scale. Each term of the integrand has two spectra besides
+// P(q): of the sides (P1 P2) or of the open momenta (P(|k_i - q|) P3, or
+// P(|k3 - q|) P(|k2 + q|) in B222). Their products can leave the range of a
+// float, which ends near 3.4e38. The 32-bit stages therefore multiply each
+// of these spectra by scale = 1/max(1, P1 + P2 + P3), and the sum of the
+// terms by inv_scale2 = 1/scale^2 at the end.
 //
 // make_triangle_float of cuda_batch.cu fills the struct from a
 // cudeft_triangle. The members with the names of cudeft_triangle have its

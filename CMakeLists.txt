@@ -1,7 +1,9 @@
 # Build the compiled part of the Python package cudeft. pip runs this file:
 #
-#   pip install .                  for the processor (C99 and OpenMP)
-#   CUDEFT_GPU=ON pip install .    adds the code for NVIDIA GPUs (CUDA)
+#   python -m pip install .                  for the processor (C99 and
+#                                            OpenMP)
+#   CUDEFT_GPU=ON python -m pip install .    adds the code for NVIDIA GPUs
+#                                            (CUDA)
 #
 # The result is one Python module, _cudeft. It contains the C code of source/
 # (batch.c, structs.c and the logging code log.c) and the C++ layer
@@ -160,6 +162,9 @@ if(CUDEFT_GPU)
     set(CMAKE_CUDA_ARCHITECTURES native)
   endif()
   enable_language(CUDA)
+  # cuda_batch.cu is compiled as C++17, not as C++23 like the other C++
+  # files: nvcc, the CUDA compiler, knows fewer C++ standards than the C++
+  # compiler of the system, and the file uses nothing newer than C++17.
   set(CMAKE_CUDA_STANDARD 17)
 
   # A STATIC library is an archive of compiled files that the module links.

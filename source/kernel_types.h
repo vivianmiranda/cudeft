@@ -85,7 +85,8 @@ typedef double pair_of_floats __attribute__((may_alias, aligned(4)));
 //
 // Why no if. The lanes of a vector can need different branches. So the code
 // computes both alternatives, and this function keeps one of them in each
-// lane. The macro IF_LARGER of spt_kernels.h is this function.
+// lane. The macro IF_LARGER (defined at the end of this file, used by
+// spt_kernels.h) calls this function.
 //
 // The two steps, for v4d:
 //   - simde_mm256_cmp_pd(a, b, SIMDE_CMP_GT_OQ) compares lane by lane. A lane
@@ -168,9 +169,9 @@ static inline v8f if_larger_v8f(
 //   - f = -0.25/1.75 = -1/7, and 2 f sum = -0.287682 = ln 0.75;
 //   - ln 12 = 4 x 0.693147 - 0.287682 = 2.484907.
 //
-// Accuracy. The first term that the series leaves out is f^22/23 of ln m
-// for v4d, below 1e-18, and f^10/11 for v8f, below 3e-9. Both are far below
-// the rounding of their type (1.1e-16 and 6e-8).
+// Accuracy. The first term left out of sum is f^22/23 (v4d), below 1e-18,
+// and f^10/11 (v8f), below 3e-9. Both are far below the rounding of their
+// type (1.1e-16 and 6e-8).
 //
 // Limits. Zero, negative numbers, subnormal numbers (below 2.2e-308 for a
 // double, 1.2e-38 for a float), infinity and NaN give wrong results, and no
@@ -356,7 +357,10 @@ static inline v8f exp_small_v8f(const v8f u)
 // lane, because x86 and ARM store the low bytes first.
 // simde_mm256_shuffle_ps(a, b, imm) builds each half of 128 bits from two
 // floats of a and two of b of the same half, chosen by the 2-bit fields of
-// imm: 0x88 takes the floats 0 and 2 of each four, 0xDD the floats 1 and 3:
+// imm: 0x88 takes the floats 0 and 2 of each four, 0xDD the floats 1 and 3.
+// 0x88 is binary 10 00 10 00. Read from the right in fields of 2 bits, it
+// gives 0, 2, 0, 2: floats 0 and 2 of a, then floats 0 and 2 of b.
+// 0xDD = 11 01 11 01 gives 1, 3, 1, 3:
 //
 //   ab = (P0, s0, P1, s1 | P4, s4, P5, s5)
 //   cd = (P2, s2, P3, s3 | P6, s6, P7, s7)
@@ -425,10 +429,12 @@ static inline void read_pairs_v8f(
 //   sum[l] += value_l
 //   return the sum over l of weight[l] value_l^2   (0 if weight is NULL)
 //
-// The factors. front is the volume of the sample times the units of the
-// spectra, the same for all lanes. volume_l is k^3 or k^6 of the wavenumber
-// of the lane. weight[l] = 1/(allowed error)^2, so the return value is the
-// sum of (value/allowed error)^2, which the adaptation rounds add to the
+// The factors. front is J unit: the volume J of the sample times the unit
+// of the spectra, the same for all lanes. It is not the front of batch.c,
+// which is the constant part of J. volume_l is k^3 or k^6 of the wavenumber
+// of the lane, so value_l is the contribution J f of the sample at that
+// wavenumber. weight[l] = 1/(allowed error)^2, so the return value is the
+// sum of (value_l/allowed error)^2, which the adaptation rounds add to the
 // cells of the sample.
 //
 // Load and store. simde_mm256_loadu_pd(p) copies p[0] ... p[3] into the lanes
@@ -450,7 +456,7 @@ static inline void read_pairs_v8f(
 //
 // Parameters:
 //   x      - the integrand of each lane, without front and volume
-//   front  - the factor of all lanes
+//   front  - J unit, the factor of all lanes (not the front of batch.c)
 //   volume - the factor of each lane [LANES]
 //   weight - 1/(allowed error)^2 of each lane [LANES], or NULL
 //   sum    - input and output: the sum of each lane [LANES]
@@ -460,8 +466,8 @@ static inline void read_pairs_v8f(
 //   NULL
 // ---------------------------------------------------------------------------
 static inline double add_values_v4d(
-    const v4d x,
-    const double front,
+    const v4d x,           // the integrand of each lane
+    const double front,    // J unit, the same in all lanes
     const double* volume,  // [NLANES]
     const double* weight,  // [NLANES] or NULL
     double* sum            // input and output [NLANES]
@@ -479,8 +485,8 @@ static inline double add_values_v4d(
 
 // The v8f version: see the block of add_values_v4d and add_values_v8f above.
 static inline double add_values_v8f(
-    const v8f x,
-    const double front,
+    const v8f x,           // the integrand of each lane
+    const double front,    // J unit, the same in all lanes
     const double* volume,  // [NLANES_F32]
     const double* weight,  // [NLANES_F32] or NULL
     double* sum            // input and output [NLANES_F32]

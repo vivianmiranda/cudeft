@@ -19,6 +19,10 @@
 // unlike those of the processor (source/README.md, section How the bits
 // stay reproducible).
 //
+// Streams. A stream is the queue in which the GPU executes copies and
+// stages, in their order (cuda/cuda_batch.cu, section CUDA FOR A READER WHO
+// HAS NEVER USED IT).
+//
 // The callers. cudeft_pmm_batch and cudeft_bispec_batch of batch.c check the
 // request, return early for an empty list, and choose the device. The
 // functions below assume a checked request with at least one wavenumber or
