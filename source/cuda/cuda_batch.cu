@@ -1459,9 +1459,9 @@ static int add_two_loops_mixed(
     }
     int samples_hard = 1;
     if (listed >= MANY_HARD) {
-      samples_hard = 8;
+      samples_hard = MANY_SAMPLES_HARD;
     } else if (listed >= SOME_HARD) {
-      samples_hard = 4;
+      samples_hard = FEW_SAMPLES;
     }
     const dim3 list(blocks(listed, samples_hard));
     sum_two_loops_hard<<<list, THREADS_PER_BLOCK, 0, s->stream>>>(

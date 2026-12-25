@@ -48,7 +48,6 @@ if(CUDEFT_GPU)
   set(CMAKE_CUDA_STANDARD 17)
 
   add_library(cudeft_cuda STATIC source/cuda/cuda_batch.cu)
-  target_include_directories(cudeft_cuda PRIVATE source source/cuda)
   target_compile_options(cudeft_cuda PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
   target_compile_definitions(cudeft_cuda PUBLIC CUDEFT_HAS_BATCH_GPU)

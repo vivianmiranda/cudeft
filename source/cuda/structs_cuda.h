@@ -27,8 +27,9 @@
                                        // and two loops and bispectrum
 #define MANY_CORRECTIONS 1024ULL       // points from which it adds FEW_SAMPLES
                                        // corrections instead of 1
-#define SOME_HARD 8192u                // listed samples from which it adds 4,
-#define MANY_HARD 65536u               // and from which 8, instead of 1
+#define SOME_HARD 8192u                // listed samples from which a thread
+#define MANY_HARD 65536u               // adds FEW_SAMPLES of them, and from
+#define MANY_SAMPLES_HARD 8            // which MANY_SAMPLES_HARD, instead of 1
 
 // --- 32 BITS OR 64 BITS ---
 #define SLOW_DOUBLE_RATIO 8            // a GPU with at least this ratio of
@@ -58,7 +59,7 @@
 #define HARD_MIN_Q 0.015f              // smaller q/(shortest side)
 #define HARD_MAX_Q 45.0f               // larger q/(longest side)
 #define HARD_MIN_SIDE2 5e-5f           // a smaller |k_i +- q|^2, in units of
-                                       // the larger of q^2 and the longest side
+                                       // max(q^2, longest side^2)
 
 // --- NUMBERS ---
 #define PI_FLOAT 3.14159265358979323846f
@@ -105,7 +106,7 @@ typedef struct
   float log_cutoff;
 } gpu_bucket;
 
-typedef cudeft_triangle triangle_double;
+typedef cudeft_triangle triangle_double;  // its name in batch_stages.h
 
 // The triangle in 32 bits: lengths in units of k1, and spectra times scale
 typedef struct
