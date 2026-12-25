@@ -254,7 +254,8 @@ KERNEL void SPT(add_split)(
   splits->beta  += w*(a.g*b.g*(dot*(a.inverse*b.inverse)));
 }
 
-// The split of a single momentum a, F_a = G_a = 1, with w = 1
+// The split of a single momentum a, F_a = G_a = 1, with w = 1 (see the block
+// of add_split and add_single above)
 KERNEL void SPT(add_single)(
     SPT(split_sum)* splits,
     const SPT(group) a,
@@ -321,6 +322,7 @@ KERNEL SPT(group) SPT(finish_order3)(
     RC(3.0/54.0)*splits.alpha + RC(6.0/54.0)*beta);
 }
 
+// n = 4: see the block of finish_order3 and finish_order4 above.
 KERNEL SPT(group) SPT(finish_order4)(
     const SPT(group) sum,
     const SPT(split_sum) splits

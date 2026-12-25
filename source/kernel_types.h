@@ -120,6 +120,7 @@ static inline v4d if_larger_v4d(
   return simde_mm256_blendv_pd(y, x, simde_mm256_cmp_pd(a, b, SIMDE_CMP_GT_OQ));
 }
 
+// The v8f version: see the block of if_larger_v4d and if_larger_v8f above.
 static inline v8f if_larger_v8f(
     const v8f a,
     const v8f b,
@@ -235,6 +236,7 @@ static inline v4d log_v4d(const v4d x)
   return simde_mm256_fmadd_pd(e, simde_mm256_set1_pd(LN2), 2.0*f*sum);
 }
 
+// The v8f version: see the block of log_v4d and log_v8f above.
 static inline v8f log_v8f(const v8f x)
 {
   // Steps 1 and 2 for eight floats: 23 fraction bits (mask 0x007FFFFF) and
@@ -309,6 +311,8 @@ static inline v4d exp_small_v4d(const v4d u)
   return simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0));
 }
 
+// The v8f version, up to u^4/4!: see the block of exp_small_v4d and
+// exp_small_v8f above.
 static inline v8f exp_small_v8f(const v8f u)
 {
   v8f e = simde_mm256_set1_ps(1.0f/24.0f);
@@ -384,6 +388,7 @@ static inline void read_pairs_v4d(
   *second = simde_mm256_unpackhi_pd(ab, cd);
 }
 
+// The v8f version: see the block of read_pairs_v4d and read_pairs_v8f above.
 static inline void read_pairs_v8f(
     const float* table,    // [2*number of pairs]
     const int i[NLANES_F32],
@@ -472,6 +477,7 @@ static inline double add_values_v4d(
   return lane[0] + lane[1] + lane[2] + lane[3];
 }
 
+// The v8f version: see the block of add_values_v4d and add_values_v8f above.
 static inline double add_values_v8f(
     const v8f x,
     const double front,

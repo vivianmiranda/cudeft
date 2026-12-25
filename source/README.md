@@ -390,10 +390,13 @@ arXiv:1310.0464. The code uses it for every open term:
   the longest of the three. The integrand is symmetric in the three momenta, so
   this region carries a factor 3 (`entry_P33`).
 - $`B_{321a}`$: $`|\mathbf{k}_i - \mathbf{q}| > q`$ (`open_side`).
-- $`B_{222}`$: three images of each sample, one for each pair of open momenta,
-  each with a mask that keeps the points where its two open momenta are longer
-  than $`q`$; the first image also keeps the points where $`q`$ is the longest of
-  the three (`bispectrum_open`).
+- $`B_{222}`$: three images of each sample, one for each choice of the two open
+  momenta, with masks that make the images cover each point once. The first keeps
+  the points where $`q`$ is the shortest or the longest of its three momenta; the
+  other two keep the points where $`q`$ is the shortest and the two open momenta
+  come in one order, such as
+  $`q < |\mathbf{k}_3 - \mathbf{q}| < |\mathbf{k}_1 + \mathbf{q}|`$
+  (`bispectrum_open`).
 
 **The branches of one loop.** At one loop, $`\mu`$ is the cosine of the angle
 between $`\mathbf{q}`$ and $`\mathbf{k}`$, and $`r = q/k`$. The condition
@@ -656,11 +659,12 @@ $`\mathbf{p}, -\mathbf{p}`$: the groups $`\mathbf{a}`$, $`\mathbf{a}+\mathbf{p}`
 $`\mathbf{a}-\mathbf{p}`$ and $`\{\mathbf{a}, \mathbf{p}, -\mathbf{p}\}`$. The
 kernels of closed terms, such as $`F_3(\mathbf{k}, \mathbf{q}, -\mathbf{q})`$ and
 $`F_5(\mathbf{k}, \mathbf{q}_1, -\mathbf{q}_1, \mathbf{q}_2, -\mathbf{q}_2)`$, are
-built from legs. A split into $`\{\mathbf{p}\}`$ and $`\{-\mathbf{p}\}`$ has the
-total momentum zero and gives zero, so the code leaves it out.
+built from legs. A split with the group $`\{\mathbf{p}, -\mathbf{p}\}`$ as one of
+its parts has a group of momentum zero and gives zero, so the code leaves it out.
 
 **Zero lengths.** A squared length below $`10^{-12}`$ (`SPT_MIN_NORM2`) counts as
-zero. Its inverse is set to 0 and its kernels to 0, so its splits add nothing.
+zero. Its inverse is set to 0 and its kernels to 0, so the splits that contain
+this group add nothing.
 This avoids a division by zero at a sample where two momenta cancel, such as
 $`\mathbf{r}_1 = \hat{\mathbf{k}}`$ in $`\hat{\mathbf{k}} - \mathbf{r}_1`$.
 
@@ -821,7 +825,7 @@ sample and wavenumber: equation (35) costs an exponential each time. So
 - Each row stores $`P`$ and the change $`\delta`$ of $`\ln P`$ to the next row. Between
   rows, $`P = P_j\, e^{u}`$ with $`|u| \le 0.1`$, and `exp_small` evaluates $`e^u`$ with
   a short Taylor series: terms up to $`u^8`$ in 64 bits (relative error below
-  $`3\times10^{-15}`$), up to $`u^4`$ in 32 bits (below $`10^{-7}`$).
+  $`3.1\times10^{-15}`$), up to $`u^4`$ in 32 bits (below $`10^{-7}`$).
 - The table reaches from below $`q_{\min}`$ to past the largest momentum of the
   request: $`4(k_{\max} + 2\Lambda)`$ for the power spectrum, and $`k_1 + k_2 + \Lambda`$
   for the bispectrum. An open momentum is at most $`k + 2\Lambda`$ at two loops; the
