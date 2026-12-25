@@ -7,11 +7,6 @@ project(cudeft LANGUAGES C CXX)
 
 option(CUDEFT_GPU "Add the NVIDIA CUDA GPU backend" "$ENV{CUDEFT_GPU}")
 option(CUDEFT_ALLOW_FETCHCONTENT "Download CARMA headers if missing" ON)
-if(DEFINED SKBUILD)
-  option(CUDEFT_BUILD_CLI "Build standalone pure-C99 cudeft CLI executable" OFF)
-else()
-  option(CUDEFT_BUILD_CLI "Build standalone pure-C99 cudeft CLI executable" ON)
-endif()
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_CXX_STANDARD 23)
@@ -20,10 +15,6 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
-
-if(NOT CMAKE_BUILD_TYPE)
-  set(CMAKE_BUILD_TYPE Release)
-endif()
 
 include(python/cmake/FindCudeftDeps.cmake)
 
@@ -76,18 +67,3 @@ if(CUDEFT_GPU)
 endif()
 set_target_properties(_cudeft PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
 install(TARGETS _cudeft LIBRARY DESTINATION cudeft)
-
-# --- 3. OPTIONAL STANDALONE C99 CLI ---
-if(CUDEFT_BUILD_CLI)
-  add_executable(cudeft
-    source/main.c
-    source/batch.c
-    source/structs.c
-    source/log.c/src/log.c)
-  target_include_directories(cudeft PRIVATE source)
-  target_link_libraries(cudeft PRIVATE OpenMP::OpenMP_C m)
-  if(CUDEFT_GPU)
-    target_link_libraries(cudeft PRIVATE cudeft_cuda)
-    set_target_properties(cudeft PROPERTIES LINKER_LANGUAGE CXX)
-  endif()
-endif()

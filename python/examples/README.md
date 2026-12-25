@@ -23,5 +23,3 @@ Then run from this folder (`cd python/examples`):
 - **`camb_spectrum.py`**: Shared CAMB helper (mirrors `bias_2L/python/examples/camb_spectrum.py`)
   producing a 1200-point uniformly $\ln k$-spaced linear spectrum and HMCode2020
   nonlinear reference.
-- **`example.py`**: Minimal dependency-free smoke check using an analytic
-  power-law $P_L(k) \propto k^{-2.2}$ (no CAMB or matplotlib required).

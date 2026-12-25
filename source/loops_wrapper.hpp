@@ -26,7 +26,6 @@ arma::Col<double> p_mm_cpp(
     double epsrel,
     double epsabs,
     bool epsabs_scale,
-    int print_results,
     int n_calls,
     const std::string& device);
 
@@ -41,7 +40,6 @@ arma::Col<double> b_mmm_cpp(
     double epsrel,
     double epsabs,
     bool epsabs_scale,
-    int print_results,
     int n_calls,
     const std::string& device);
 

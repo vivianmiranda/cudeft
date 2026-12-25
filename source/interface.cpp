@@ -31,7 +31,6 @@ PYBIND11_MODULE(_cudeft, m)
         py::arg("epsrel"),
         py::arg("epsabs"),
         py::arg("epsabs_scale"),
-        py::arg("print_results"),
         py::arg("n_calls"),
         py::arg("device"));
 
@@ -49,7 +48,6 @@ PYBIND11_MODULE(_cudeft, m)
         py::arg("epsrel"),
         py::arg("epsabs"),
         py::arg("epsabs_scale"),
-        py::arg("print_results"),
         py::arg("n_calls"),
         py::arg("device"));
 

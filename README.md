@@ -75,27 +75,24 @@ logp = -2.2 * logk
 logk_eval = np.log(np.array([0.01, 0.1, 1.0, 10.0]))
 
 # Uses CUDA GPU when installed with CUDEFT_GPU=ON and available, else OpenMP CPU
-p1 = cudeft.p_mm(logk_eval, len(logk_eval), logp, logk, size, 50.0, "1")
-pq = cudeft.p_mm(logk_eval, len(logk_eval), logp, logk, size, 50.0, "quad")
-p2 = cudeft.p_mm(logk_eval, len(logk_eval), logp, logk, size, 50.0, "2", epsrel=1e-2, epsabs=1e-3, epsabs_scale=False)
+p1 = cudeft.p_mm(logk_eval, logp, logk, 50.0, "1")
+pq = cudeft.p_mm(logk_eval, logp, logk, 50.0, "quad")
+p2 = cudeft.p_mm(logk_eval, logp, logk, 50.0, "2", epsrel=1e-2, epsabs=1e-3, epsabs_scale=False)
 
 # Explicitly select device="cpu" or device="gpu"
-p1_cpu = cudeft.p_mm(logk_eval, len(logk_eval), logp, logk, size, 50.0, "1", device="cpu")
+p1_cpu = cudeft.p_mm(logk_eval, logp, logk, 50.0, "1", device="cpu")
 ```
-
-Legacy `import pycudeft` code continues to work via the included `pycudeft` compatibility shim.
 
 ## Folder Structure
 
 Mirrors `bias_2L` (CosmoLike-style pure C99 engine + Armadillo/CARMA/`spdlog` C++ wrapper):
 
 - `source/`:
-  - Pure C99 numerical engine (`structs.h/.c`, `spt_fast.h`, `batch.h/.c`, `batch_gpu.h`, `main.c`) and `log.c/` error logger.
+  - Pure C99 numerical engine (`structs.h/.c`, `spt_fast.h`, `batch.h/.c`, `batch_gpu.h`) and `log.c/` error logger.
   - C++ Armadillo/CARMA/`spdlog` wrapper (`loops_wrapper.hpp/.cpp`) and thin `pybind11` module (`interface.cpp`).
   - `source/cuda/`: Optional NVIDIA CUDA backend (`cuda_batch.cu`, `qmc_batched.cuh`, `spt_fast.cuh`, etc.).
 - `python/`:
   - `python/cmake/FindCudeftDeps.cmake`: CMake dependency lookup (`Armadillo`, `CARMA`, `spdlog`, `OpenMP`, `pybind11`).
   - `python/cudeft/`: Python package wrapper (`p_mm`, `b_mmm`, `has_gpu`, `set_log_level_debug`).
-  - `python/pycudeft/`: Compatibility alias for `import pycudeft`.
-  - `python/examples/`: Main CAMB + LSST Y1 boost example (`matter_power.py`, `camb_spectrum.py`) and minimal smoke test (`example.py`).
+  - `python/examples/`: Main CAMB + LSST Y1 boost example (`matter_power.py`, `camb_spectrum.py`).
 - `tests/`: Automated `pytest` suite.

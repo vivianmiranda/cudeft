@@ -1851,7 +1851,6 @@ static inline void run_pmm_bucket(
     const std::string& term,
     double epsrel,
     int n_calls,
-    bool print_chi2,
     std::vector<double>& res_b)
 {
   const int nk_all = static_cast<int>(logk_b.size());
@@ -2011,8 +2010,6 @@ static inline void run_pmm_bucket(
           next_active.push_back(id);
           if (allow > 0.0) max_excess = std::max(max_excess, err / allow);
           else max_excess = std::max(max_excess, 8.0);
-        } else if (print_chi2) {
-          printf("Result = %f +/- %f (N=%llu)\n", val, err, static_cast<unsigned long long>(done * NREP));
         }
       }
       active.swap(next_active);
@@ -2166,8 +2163,6 @@ static inline void run_pmm_bucket(
           next_active.push_back(id);
           if (allow > 0.0) max_excess = std::max(max_excess, err / allow);
           else max_excess = std::max(max_excess, 8.0);
-        } else if (print_chi2) {
-          printf("Result = %f +/- %f (N=%llu)\n", val, err, static_cast<unsigned long long>(done * NREP));
         }
       }
       active.swap(next_active);
@@ -2186,7 +2181,7 @@ static inline int run_pmm_batched(
     const double* h_logk_eval, int len_eval,
     double lambda, const std::string& term,
     double epsrel, double epsabs, bool epsabs_scale,
-    int print_results, int n_calls,
+    int n_calls,
     std::vector<double>& results)
 {
   results.assign(len_eval, 0.0);
@@ -2251,7 +2246,6 @@ static inline int run_pmm_batched(
 
   const int n_buckets = static_cast<int>(buckets.size());
   const int n_workers = std::min(n_buckets, num_gpus * GlobalQmcCache::WORKERS_PER_GPU);
-  const bool print_chi2 = (print_results >= 2);
 
   for (int w = 0; w < n_workers; w++) {
     cache.pmm[w].ensure(w % num_gpus);
@@ -2272,7 +2266,7 @@ static inline int run_pmm_batched(
       std::vector<double> res_b;
       run_pmm_bucket(gpu_id, wc, sv64, sv32,
                      buckets[bi].logk, buckets[bi].Pk, buckets[bi].epsabs_v,
-                     lambda, term, epsrel, n_calls, print_chi2, res_b);
+                     lambda, term, epsrel, n_calls, res_b);
       for (size_t j = 0; j < buckets[bi].orig_idx.size(); j++) {
         results[buckets[bi].orig_idx[j]] = res_b[j];
       }
@@ -2287,7 +2281,7 @@ static inline int run_bispec_1loop_chunk(
     const double* h_logk, const double* h_logp, int size,
     const double* h_k1, const double* h_k2, const double* h_th, int n_tri,
     double lambda, double epsrel, double epsabs, bool epsabs_scale,
-    int print_results, int n_calls,
+    int n_calls,
     double* results_out)
 {
   if (n_tri <= 0) return 0;
@@ -2471,8 +2465,6 @@ static inline int run_bispec_1loop_chunk(
         next_active.push_back(id);
         if (allow > 0.0) max_excess = std::max(max_excess, err / allow);
         else max_excess = std::max(max_excess, 8.0);
-      } else if (print_results > 1) {
-        printf("Bispec[%d] = %f +/- %f (N=%llu)\n", id, val, err, static_cast<unsigned long long>(done * NREP));
       }
     }
     active.swap(next_active);
@@ -2490,7 +2482,7 @@ static inline int run_bispec_1loop_batched(
     const double* h_logk, const double* h_logp, int size,
     const double* h_k1, const double* h_k2, const double* h_th, int n_tri,
     double lambda, double epsrel, double epsabs, bool epsabs_scale,
-    int print_results, int n_calls,
+    int n_calls,
     std::vector<double>& results)
 {
   results.assign(n_tri, 0.0);
@@ -2502,7 +2494,7 @@ static inline int run_bispec_1loop_batched(
         h_logk, h_logp, size,
         h_k1 + b0, h_k2 + b0, h_th + b0, nb,
         lambda, epsrel, epsabs, epsabs_scale,
-        print_results, n_calls, results.data() + b0);
+        n_calls, results.data() + b0);
     if (0 != status) return status;
   }
   return 0;

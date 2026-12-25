@@ -41,7 +41,7 @@ int cudeft_gpu_pmm_batch(const cudeft_pmm_request *req,
       req->logk_eval, req->nk,
       req->lambda, std::string(term_c),
       opt->epsrel, opt->epsabs, opt->epsabs_scale != 0,
-      opt->print_results, opt->n_calls, results);
+      opt->n_calls, results);
   if (0 != status) return -1;
 
   cudaError_t err = cudaGetLastError();
@@ -62,7 +62,7 @@ int cudeft_gpu_bispec_1loop_batch(const cudeft_bispec_request *req,
       req->log_klin, req->log_plin, req->nrows,
       req->logk1_eval, req->logk2_eval, req->k2_theta_eval, req->ntri,
       req->lambda, opt->epsrel, opt->epsabs, opt->epsabs_scale != 0,
-      opt->print_results, opt->n_calls, results);
+      opt->n_calls, results);
   if (0 != status) return -1;
 
   cudaError_t err = cudaGetLastError();

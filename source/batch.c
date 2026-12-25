@@ -709,7 +709,6 @@ static void run_pmm_bucket_cpu(
   const double log_qmin = CUDEFT_LOG_QMIN;
   const double log_cut  = log(lambda);
   const double epsrel   = opt->epsrel;
-  const int print_chi2  = (opt->print_results >= 2);
   const uint64_t seed   = 20261224ULL;
 
   int active[CUDEFT_MAX_BATCH_K];
@@ -817,8 +816,6 @@ static void run_pmm_bucket_cpu(
         next_active[n_next++] = id;
         const double ex = (allow > 0.0) ? (err / allow) : 8.0;
         if (ex > max_excess) max_excess = ex;
-      } else if (print_chi2) {
-        printf("Result = %f +/- %f (N=%llu)\n", val, err, (unsigned long long)(done * CUDEFT_NREP));
       }
     }
     memcpy(active, next_active, (size_t)n_next * sizeof(int));
@@ -884,11 +881,6 @@ int cudeft_pmm_batch(const cudeft_pmm_request *req,
   int use_gpu = 0;
   if (resolve_device(device, &use_gpu) != 0) return -1;
 
-  if (opt->print_results >= 1) {
-    for (int i = 0; i < req->nk; i++) {
-      printf("k[%d] = %f\n", i, exp(req->logk_eval[i]));
-    }
-  }
 
   if (use_gpu) {
     return cudeft_gpu_pmm_batch(req, opt, results_out);
@@ -955,12 +947,6 @@ int cudeft_bispec_batch(const cudeft_bispec_request *req,
     return -1;
   }
 
-  if (opt->print_results >= 1) {
-    for (int i = 0; i < req->ntri; i++) {
-      printf("k1[%d] = %f, k2[%d] = %f, k2theta[%d] = %f\n",
-             i, exp(req->logk1_eval[i]), i, exp(req->logk2_eval[i]), i, req->k2_theta_eval[i]);
-    }
-  }
 
   /* Tree-level and counterterm bispectrum terms are algebraic (host-direct) */
   if (req->term != CUDEFT_BISPEC_1LOOP) {
@@ -1086,9 +1072,6 @@ int cudeft_bispec_batch(const cudeft_bispec_request *req,
       results_out[ti] = val;
       const double allow = (opt->epsrel * fabs(val) > epsabs_i) ? (opt->epsrel * fabs(val)) : epsabs_i;
       if (err <= allow) {
-        if (opt->print_results > 1) {
-          printf("Bispec[%d] = %f +/- %f (N=%llu)\n", ti, val, err, (unsigned long long)(done * CUDEFT_NREP));
-        }
         break;
       }
       const double ex = (allow > 0.0) ? (err / allow) : 8.0;

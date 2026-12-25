@@ -31,7 +31,7 @@ minimum-version = "0.10"
 cmake.version = ">=3.20,<5"
 ninja.version = ">=1.11,<2"
 cmake.build-type = "Release"
-wheel.packages = ["python/cudeft", "python/pycudeft"]
+wheel.packages = ["python/cudeft"]
 wheel.license-files = ["source/log.c/LICENSE"]
 sdist.exclude = [".claude", "build", "dist", "**/__pycache__"]
 

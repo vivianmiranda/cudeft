@@ -33,7 +33,6 @@ vector p_mm_cpp(
     const double epsrel,
     const double epsabs,
     const bool epsabs_scale,
-    const int print_results,
     const int n_calls,
     const std::string& device)
 {
@@ -44,9 +43,6 @@ vector p_mm_cpp(
   if (term_code < 0) {
     throw std::invalid_argument("cudeft: unknown p_mm term '" + term +
                                 "' (expected '1', '2', or 'quad')");
-  }
-  if (log_klin.n_elem != log_plin.n_elem) {
-    throw std::invalid_argument("cudeft: log_klin and log_plin must have equal length");
   }
 
   cudeft_pmm_request req;
@@ -62,7 +58,6 @@ vector p_mm_cpp(
   opt.epsrel        = epsrel;
   opt.epsabs        = epsabs;
   opt.epsabs_scale  = epsabs_scale ? 1 : 0;
-  opt.print_results = print_results;
   opt.n_calls       = n_calls;
 
   vector results(logk_eval.n_elem, arma::fill::zeros);
@@ -92,7 +87,6 @@ vector b_mmm_cpp(
     const double epsrel,
     const double epsabs,
     const bool epsabs_scale,
-    const int print_results,
     const int n_calls,
     const std::string& device)
 {
@@ -104,13 +98,6 @@ vector b_mmm_cpp(
     throw std::invalid_argument(
         "cudeft: unknown b_mmm term '" + term +
         "' (expected '0', '1', 'soundspeed', 'quad1', 'quad2', or 'quad3')");
-  }
-  if (log_klin.n_elem != log_plin.n_elem) {
-    throw std::invalid_argument("cudeft: log_klin and log_plin must have equal length");
-  }
-  if (logk1_eval.n_elem != logk2_eval.n_elem || logk1_eval.n_elem != k2_theta_eval.n_elem) {
-    throw std::invalid_argument(
-        "cudeft: logk1_eval, logk2_eval, and k2_theta_eval must have equal length");
   }
 
   cudeft_bispec_request req;
@@ -128,7 +115,6 @@ vector b_mmm_cpp(
   opt.epsrel        = epsrel;
   opt.epsabs        = epsabs;
   opt.epsabs_scale  = epsabs_scale ? 1 : 0;
-  opt.print_results = print_results;
   opt.n_calls       = n_calls;
 
   vector results(logk1_eval.n_elem, arma::fill::zeros);

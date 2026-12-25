@@ -55,7 +55,6 @@ typedef struct {
   double epsrel;       /* target relative error */
   double epsabs;       /* target absolute error */
   int epsabs_scale;    /* 1: scale epsabs by P_L(k) or |B_tree|; 0: raw */
-  int print_results;   /* verbosity level (0, 1, 2) */
   int n_calls;         /* nominal sample count scaling maxeval */
 } cudeft_options;
 

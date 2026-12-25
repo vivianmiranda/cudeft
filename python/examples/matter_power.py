@@ -112,10 +112,8 @@ def main():
     # Warm up the CUDA context / OpenMP thread pool before timing.
     _ = cudeft.p_mm(
         logk_eval[:1],
-        1,
         log_plin_z0,
         log_klin,
-        len(log_klin),
         LAMBDA_CUTOFF,
         "1",
         epsrel=1.0e-2,
@@ -134,10 +132,8 @@ def main():
         t0 = time.perf_counter()
         P0_loop[term] = cudeft.p_mm(
             logk_eval,
-            len(logk_eval),
             log_plin_z0,
             log_klin,
-            len(log_klin),
             LAMBDA_CUTOFF,
             term,
             epsrel=EPSREL,
