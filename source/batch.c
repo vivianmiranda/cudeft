@@ -14,7 +14,6 @@
 
 #include "batch.h"
 #include "batch_gpu.h"
-#include "spt_fast.h"
 #include "log.c/src/log.h"
 
 #include <math.h>
@@ -26,6 +25,12 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+
+#define REAL double
+#define SPT(x) cudeft_##x
+#define KERNEL static inline
+#define LOG(x) log(x)
+#include "spt_kernels.h"
 
 #define CUDEFT_BUCKET_DLNK 1.3862943611198906  // ln 4: range of ln k in one bucket
 
@@ -168,121 +173,6 @@ static inline void map_lattice_point(
   *grid_jac = gj;
 }
 
-typedef struct {
-  double k_closed;
-  double k4[4];
-  double ln_s4[4];
-  double k3[4];
-  double ln_s3[4];
-  uint8_t mask4;
-  uint8_t mask3;
-} loop2_kernels;
-
-static inline void eval_2loop_kernels_dimless(
-    double r1, double r2, double A, double B, double C, loop2_kernels *out)
-{
-  const double R1 = r1 * r1;
-  const double R2 = r2 * r2;
-  double f3_1 = 0.0, f3_2 = 0.0;
-  const double f5 = cudeft_f5_closed_from_dots(1.0, R1, R2, A, B, C, &f3_1, &f3_2);
-  out->k_closed = 60.0 * f5 + 18.0 * f3_1 * f3_2;
-  out->mask4 = 0;
-  out->mask3 = 0;
-
-  const double dm1 = 1.0 - 2.0 * A;
-  if (dm1 > 0.0) {
-    const double s2 = dm1 + R1;
-    double f2 = 0.0;
-    const double f4 = cudeft_f4_pair_from_dots(R1, s2, R2, A - R1, C, B - C, &f2);
-    out->k4[0] = 24.0 * f2 * f4;
-    out->ln_s4[0] = 0.5 * log(s2);
-    out->mask4 |= 1u;
-  }
-  const double dp1 = 1.0 + 2.0 * A;
-  if (dp1 > 0.0) {
-    const double s2 = dp1 + R1;
-    double f2 = 0.0;
-    const double f4 = cudeft_f4_pair_from_dots(R1, s2, R2, -A - R1, -C, B + C, &f2);
-    out->k4[1] = 24.0 * f2 * f4;
-    out->ln_s4[1] = 0.5 * log(s2);
-    out->mask4 |= 2u;
-  }
-  const double dm2 = 1.0 - 2.0 * B;
-  if (dm2 > 0.0) {
-    const double s2 = dm2 + R2;
-    double f2 = 0.0;
-    const double f4 = cudeft_f4_pair_from_dots(R2, s2, R1, B - R2, C, A - C, &f2);
-    out->k4[2] = 24.0 * f2 * f4;
-    out->ln_s4[2] = 0.5 * log(s2);
-    out->mask4 |= 4u;
-  }
-  const double dp2 = 1.0 + 2.0 * B;
-  if (dp2 > 0.0) {
-    const double s2 = dp2 + R2;
-    double f2 = 0.0;
-    const double f4 = cudeft_f4_pair_from_dots(R2, s2, R1, -B - R2, -C, A + C, &f2);
-    out->k4[3] = 24.0 * f2 * f4;
-    out->ln_s4[3] = 0.5 * log(s2);
-    out->mask4 |= 8u;
-  }
-
-  const double base = 1.0 + R1;
-  const double d_mm = base - 2.0 * A - 2.0 * B + 2.0 * C;
-  if (d_mm > 0.0) {
-    const double cc = d_mm + R2;
-    const double f3 = cudeft_f3_from_dots(R1, R2, cc,  C,  A - R1 - C,  B - C - R2);
-    out->k3[0] = 9.0 * f3 * f3;
-    out->ln_s3[0] = 0.5 * log(cc);
-    out->mask3 |= 1u;
-  }
-  const double d_pm = base + 2.0 * A - 2.0 * B - 2.0 * C;
-  if (d_pm > 0.0) {
-    const double cc = d_pm + R2;
-    const double f3 = cudeft_f3_from_dots(R1, R2, cc, -C, -A - R1 + C,  B + C - R2);
-    out->k3[1] = 9.0 * f3 * f3;
-    out->ln_s3[1] = 0.5 * log(cc);
-    out->mask3 |= 2u;
-  }
-  const double d_mp = base - 2.0 * A + 2.0 * B - 2.0 * C;
-  if (d_mp > 0.0) {
-    const double cc = d_mp + R2;
-    const double f3 = cudeft_f3_from_dots(R1, R2, cc, -C,  A - R1 + C, -B + C - R2);
-    out->k3[2] = 9.0 * f3 * f3;
-    out->ln_s3[2] = 0.5 * log(cc);
-    out->mask3 |= 4u;
-  }
-  const double d_pp = base + 2.0 * A + 2.0 * B + 2.0 * C;
-  if (d_pp > 0.0) {
-    const double cc = d_pp + R2;
-    const double f3 = cudeft_f3_from_dots(R1, R2, cc,  C, -A - R1 - C, -B - C - R2);
-    out->k3[3] = 9.0 * f3 * f3;
-    out->ln_s3[3] = 0.5 * log(cc);
-    out->mask3 |= 8u;
-  }
-}
-
-static inline void eval_1loop_mu_point(
-    int is_quad, double rv, double r2, double mu,
-    double *k_f3, double *k_m, double *k_p,
-    double *ln_sm, double *ln_sp)
-{
-  const double rd_p = rv * mu;
-  const double sp2 = 1.0 + 2.0 * rd_p + r2;
-  *ln_sp = 0.5 * log(sp2);
-  const double f2p = cudeft_f2_from_dots(sp2, r2, -rd_p - r2);
-  *k_p = is_quad ? (2.0 * f2p) : (2.0 * f2p * f2p);
-
-  const double mu_max = (rv > 0.5) ? (0.5 / rv) : 1.0;
-  const double mu_m = mu * mu_max;
-  const double rd_m = rv * mu_m;
-  const double sm2 = (1.0 - 2.0 * rd_m) + r2;
-  *ln_sm = 0.5 * log(sm2);
-  const double f2m = cudeft_f2_from_dots(sm2, r2, rd_m - r2);
-  *k_m = mu_max * (is_quad ? (2.0 * f2m) : (2.0 * f2m * f2m));
-
-  *k_f3 = is_quad ? 0.0 : (6.0 * cudeft_f3_closed_from_dots(1.0, r2, rd_p));
-}
-
 static void eval_1loop_batch_cpu(
     int is_quad,
     const cudeft_spectrum *spec,
@@ -345,15 +235,17 @@ static void eval_1loop_batch_cpu(
       const double rv = exp(lnr);
       const double r2 = rv * rv;
 
-      double kf3_a, km_a, kp_a, lsm_a, lsp_a;
-      double kf3_b, km_b, kp_b, lsm_b, lsp_b;
-      eval_1loop_mu_point(is_quad, rv, r2, mu_a, &kf3_a, &km_a, &kp_a, &lsm_a, &lsp_a);
+      cudeft_one_loop a = cudeft_kernels_one_loop(is_quad, rv, r2, mu_a);
       const double j1a = w1a * (double)CUDEFT_GRID_NCELLS;
-      kf3_a *= j1a; km_a *= j1a; kp_a *= j1a;
+      a.closed *= j1a;
+      a.minus  *= j1a;
+      a.plus   *= j1a;
 
-      eval_1loop_mu_point(is_quad, rv, r2, mu_b, &kf3_b, &km_b, &kp_b, &lsm_b, &lsp_b);
+      cudeft_one_loop b = cudeft_kernels_one_loop(is_quad, rv, r2, mu_b);
       const double j1b = w1b * (double)CUDEFT_GRID_NCELLS;
-      kf3_b *= j1b; km_b *= j1b; kp_b *= j1b;
+      b.closed *= j1b;
+      b.minus  *= j1b;
+      b.plus   *= j1b;
 
       const double jac_r = half_pref_1l * bk->L * (w0 * (double)CUDEFT_GRID_NCELLS) * (r2 * rv);
 
@@ -364,9 +256,9 @@ static void eval_1loop_batch_cpu(
         const double lnq = lk + lnr;
         if (lnq >= bk->log_qmin && lnq <= bk->log_cutoff) {
           const double P_q = eval_P_fast(spec, lnq);
-          double inner = is_quad ? 0.0 : ((kf3_a + kf3_b) * bk->P_k[ak]);
-          inner += km_a * eval_P_fast(spec, lk + lsm_a) + kp_a * eval_P_fast(spec, lk + lsp_a);
-          inner += km_b * eval_P_fast(spec, lk + lsm_b) + kp_b * eval_P_fast(spec, lk + lsp_b);
+          double inner = is_quad ? 0.0 : ((a.closed + b.closed) * bk->P_k[ak]);
+          inner += a.minus * eval_P_fast(spec, lk + a.ln_minus) + a.plus * eval_P_fast(spec, lk + a.ln_plus);
+          inner += b.minus * eval_P_fast(spec, lk + b.ln_minus) + b.plus * eval_P_fast(spec, lk + b.ln_plus);
           const double val = jac_r * bk->k3[ak] * P_q * inner;
           rsum[ak] += val;
           if (r == 0 && val != 0.0) loc_hit[ak]++;
@@ -446,8 +338,7 @@ static void eval_2loop_batch_cpu(
       const double B = r2 * mu2;
       const double C = r1 * r2 * fma(s1 * s2, cphi, mu1 * mu2);
 
-      loop2_kernels ker;
-      eval_2loop_kernels_dimless(r1, r2, A, B, C, &ker);
+      const cudeft_two_loops ker = cudeft_kernels_two_loops(r1, r2, A, B, C);
       const double jac_r = pref_2l_half * (bk->L * bk->L) * gjac * (r1 * r1 * r1) * (r2 * r2 * r2);
 
       double adapt_e = 0.0;
@@ -458,12 +349,16 @@ static void eval_2loop_batch_cpu(
         const double lnq2 = lk + lnr2;
         if (lnq1 >= bk->log_qmin && lnq2 <= bk->log_cutoff) {
           const double P12 = eval_P_fast(spec, lnq1) * eval_P_fast(spec, lnq2);
-          double inner = ker.k_closed * bk->P_k[ak];
+          double inner = ker.closed * bk->P_k[ak];
           for (int j = 0; j < 4; j++) {
-            if (ker.mask4 & (1u << j)) inner += ker.k4[j] * eval_P_fast(spec, lk + ker.ln_s4[j]);
+            if (ker.has_P42[j]) {
+              inner += ker.P42[j] * eval_P_fast(spec, lk + ker.ln_P42[j]);
+            }
           }
           for (int j = 0; j < 4; j++) {
-            if (ker.mask3 & (1u << j)) inner += ker.k3[j] * eval_P_fast(spec, lk + ker.ln_s3[j]);
+            if (ker.has_P33[j]) {
+              inner += ker.P33[j] * eval_P_fast(spec, lk + ker.ln_P33[j]);
+            }
           }
           const double val = jac_r * bk->k6[ak] * P12 * inner;
           rsum[ak] += val;
@@ -489,158 +384,57 @@ static void eval_2loop_batch_cpu(
   }
 }
 
-static inline double eval_bispec_open_sign_cpu(
-    const cudeft_triangle *t,
-    double q2, double d1, double d2, double d3,
-    double m1, double m2, double m3, double p1, double p2,
-    double Pm1, double Pm2, double Pm3, double Pp1, double Pp2)
-{
-  double acc = 0.0;
-  if (m2 > q2) {
-    const double f2 = cudeft_f2_from_dots(q2, m2, d2 - q2);
-    const double f3_a = cudeft_f3_from_dots(t->k3_2, q2, m2, d3, t->k2dk3 - d3, d2 - q2);
-    const double f3_b = cudeft_f3_from_dots(t->k1_2, q2, m2, d1, t->k1dk2 - d1, d2 - q2);
-    acc += 12.0 * f2 * Pm2 * (f3_a * t->P3 + f3_b * t->P1);
-  }
-  if (m3 > q2) {
-    const double f2 = cudeft_f2_from_dots(q2, m3, d3 - q2);
-    const double f3_a = cudeft_f3_from_dots(t->k2_2, q2, m3, d2, t->k2dk3 - d2, d3 - q2);
-    const double f3_b = cudeft_f3_from_dots(t->k1_2, q2, m3, d1, t->k1dk3 - d1, d3 - q2);
-    acc += 12.0 * f2 * Pm3 * (f3_a * t->P2 + f3_b * t->P1);
-  }
-  if (m1 > q2) {
-    const double f2 = cudeft_f2_from_dots(q2, m1, d1 - q2);
-    const double f3_a = cudeft_f3_from_dots(t->k3_2, q2, m1, d3, t->k1dk3 - d3, d1 - q2);
-    const double f3_b = cudeft_f3_from_dots(t->k2_2, q2, m1, d2, t->k1dk2 - d2, d1 - q2);
-    acc += 12.0 * f2 * Pm1 * (f3_a * t->P3 + f3_b * t->P2);
-  }
-
-  const int k3mq_g_q = (m3 > q2);
-  const int k2pq_g_q = (p2 > q2);
-  const int q1_or_q4 = (k3mq_g_q && k2pq_g_q) || ((q2 > m3) && (q2 > p2));
-  const int do_q2    = k3mq_g_q && (p1 > m3);
-  const int do_q3    = k2pq_g_q && (m1 > p2);
-
-  double f2_m3_q = 0.0;
-  if (q1_or_q4 || do_q2) f2_m3_q = cudeft_f2_from_dots(m3, q2, d3 - q2);
-  double f2_p2_mq = 0.0;
-  if (q1_or_q4 || do_q3) f2_p2_mq = cudeft_f2_from_dots(p2, q2, -d2 - q2);
-
-  if (q1_or_q4) {
-    const double f2_3 = cudeft_f2_from_dots(m3, p2, t->k2dk3 + d3 - d2 - q2);
-    acc += 8.0 * f2_m3_q * f2_p2_mq * f2_3 * Pm3 * Pp2;
-  }
-  if (do_q2) {
-    const double f2_2 = cudeft_f2_from_dots(p1, m3, t->k1dk3 - d1 + d3 - q2);
-    const double f2_3 = cudeft_f2_from_dots(p1, q2, -d1 - q2);
-    acc += 8.0 * f2_m3_q * f2_2 * f2_3 * Pm3 * Pp1;
-  }
-  if (do_q3) {
-    const double f2_1 = cudeft_f2_from_dots(m1, p2, t->k1dk2 + d1 - d2 - q2);
-    const double f2_3 = cudeft_f2_from_dots(m1, q2, d1 - q2);
-    acc += 8.0 * f2_1 * f2_p2_mq * f2_3 * Pm1 * Pp2;
-  }
-  return acc;
-}
-
-static inline double f4_from_pre_cpu(
-    double q2,
-    double aa, double bb, double ab, double ap, double bp,
-    double cc, double cp_n2, double cm_n2,
-    double ap2, double am2, double bp2, double bm2,
-    cudeft_fg k_ap, cudeft_fg k_am,
-    cudeft_fg k_bp, cudeft_fg k_bm,
-    cudeft_fg k_appm, cudeft_fg k_bppm)
-{
-  const double g3_00 = 7.0 / 18.0, g3_01 = 1.0 / 9.0;
-  const double g3_10 = 1.0 / 6.0,  g3_11 = 1.0 / 3.0;
-  const double fac3  = 2.0 / 3.0;
-
-  const cudeft_fg k_ab = cudeft_fg2_from_dots(aa, bb, ab);
-  cudeft_fg k_abp = {0.0, 0.0};
-  if (cm_n2 > 0.0) {
-    cudeft_combine_1n_fg(&k_abp, aa, bp2, ab + ap, k_bp, fac3, g3_00, g3_01, g3_10, g3_11);
-    cudeft_combine_1n_fg(&k_abp, bb, ap2, ab + bp, k_ap, fac3, g3_00, g3_01, g3_10, g3_11);
-    cudeft_combine_1n_fg(&k_abp, q2, cc,  ap + bp, k_ab, fac3, g3_00, g3_01, g3_10, g3_11);
-  }
-  cudeft_fg k_abm = {0.0, 0.0};
-  if (cp_n2 > 0.0) {
-    cudeft_combine_1n_fg(&k_abm, aa, bm2, ab - ap, k_bm, fac3, g3_00, g3_01, g3_10, g3_11);
-    cudeft_combine_1n_fg(&k_abm, bb, am2, ab - bp, k_am, fac3, g3_00, g3_01, g3_10, g3_11);
-    cudeft_combine_1n_fg(&k_abm, q2, cc, -ap - bp, k_ab, fac3, g3_00, g3_01, g3_10, g3_11);
-  }
-  const double g4_00 = 3.0 / 11.0, g4_01 = 2.0 / 33.0;
-  double f4 = 0.0;
-  f4 += cudeft_combine_1n_f_only(aa, bb, ab, k_bppm, 0.5, g4_00, g4_01);
-  f4 += cudeft_combine_1n_f_only(bb, aa, ab, k_appm, 0.5, g4_00, g4_01);
-  f4 += cudeft_combine_1n_f_only(q2, cp_n2,  ap + bp - q2, k_abm, 0.5, g4_00, g4_01);
-  f4 += cudeft_combine_1n_f_only(q2, cm_n2, -ap - bp - q2, k_abp, 0.5, g4_00, g4_01);
-  f4 += cudeft_combine_f_only(ap2, bm2, ab - ap + bp - q2, k_ap, k_bm, 1.0 / 3.0, g4_00, g4_01);
-  f4 += cudeft_combine_f_only(am2, bp2, ab + ap - bp - q2, k_am, k_bp, 1.0 / 3.0, g4_00, g4_01);
-  return f4;
-}
-
-static inline double eval_bispec_sym64_cpu(
-    const cudeft_spectrum *spec, const cudeft_triangle *t,
+static double bispectrum_integrand(
+    const cudeft_spectrum *spec, const cudeft_triangle *t, const cudeft_sides *sides,
     double u, double mu, double cphi, double L)
 {
-  const double q = exp(u);
-  const double q2 = q * q;
+  const double q   = exp(u);
+  const double q2  = q * q;
   const double st2 = 1.0 - mu * mu;
-  const double st = sqrt(st2 > 0.0 ? st2 : 0.0);
-  const double qx = q * st * cphi;
-  const double qz = q * mu;
+  const double st  = sqrt(st2 > 0.0 ? st2 : 0.0);
+  const double qx  = q * st * cphi;
+  const double qz  = q * mu;
 
-  const double d1 = t->k1 * qz;
-  const double d2 = t->k2x * qx + t->k2z * qz;
-  const double d3 = -d1 - d2;
-
-  const double m1 = t->k1_2 + q2 - 2.0 * d1, p1 = t->k1_2 + q2 + 2.0 * d1;
-  const double m2 = t->k2_2 + q2 - 2.0 * d2, p2 = t->k2_2 + q2 + 2.0 * d2;
-  const double m3 = t->k3_2 + q2 - 2.0 * d3, p3 = t->k3_2 + q2 + 2.0 * d3;
-
+  const double k2[3] = {t->k1_2, t->k2_2, t->k3_2};
+  cudeft_loop_point x;
+  x.q2     = q2;
+  x.dot[0] = t->k1 * qz;
+  x.dot[1] = t->k2x * qx + t->k2z * qz;
+  x.dot[2] = -x.dot[0] - x.dot[1];
+  for (int i = 0; i < 3; i++) {
+    x.minus2[i]  = k2[i] + q2 - 2.0 * x.dot[i];
+    x.plus2[i]   = k2[i] + q2 + 2.0 * x.dot[i];
+    x.P_minus[i] = (x.minus2[i] > 0.0) ? eval_P_fast(spec, 0.5 * log(x.minus2[i])) : 0.0;
+    x.P_plus[i]  = (x.plus2[i] > 0.0) ? eval_P_fast(spec, 0.5 * log(x.plus2[i])) : 0.0;
+  }
+  const cudeft_loop_point y = cudeft_opposite_point(&x);
   const double P_q = eval_P_fast(spec, u);
-  const double Pm1 = (m1 > 0.0) ? eval_P_fast(spec, 0.5 * log(m1)) : 0.0;
-  const double Pm2 = (m2 > 0.0) ? eval_P_fast(spec, 0.5 * log(m2)) : 0.0;
-  const double Pm3 = (m3 > 0.0) ? eval_P_fast(spec, 0.5 * log(m3)) : 0.0;
-  const double Pp1 = (p1 > 0.0) ? eval_P_fast(spec, 0.5 * log(p1)) : 0.0;
-  const double Pp2 = (p2 > 0.0) ? eval_P_fast(spec, 0.5 * log(p2)) : 0.0;
-  const double Pp3 = (p3 > 0.0) ? eval_P_fast(spec, 0.5 * log(p3)) : 0.0;
 
-  const cudeft_fg k1p = cudeft_fg2_from_dots(t->k1_2, q2,  d1);
-  const cudeft_fg k1m = cudeft_fg2_from_dots(t->k1_2, q2, -d1);
-  const cudeft_fg k2p = cudeft_fg2_from_dots(t->k2_2, q2,  d2);
-  const cudeft_fg k2m = cudeft_fg2_from_dots(t->k2_2, q2, -d2);
-  const cudeft_fg k3p = cudeft_fg2_from_dots(t->k3_2, q2,  d3);
-  const cudeft_fg k3m = cudeft_fg2_from_dots(t->k3_2, q2, -d3);
-
-  const double g3_00 = 7.0 / 18.0, g3_01 = 1.0 / 9.0;
-  const double g3_10 = 1.0 / 6.0,  g3_11 = 1.0 / 3.0;
-  const double fac3  = 2.0 / 3.0;
-
-  cudeft_fg g3_1 = {0.0, 0.0};
-  cudeft_combine_1n_fg(&g3_1, q2, m1,  d1 - q2, k1m, fac3, g3_00, g3_01, g3_10, g3_11);
-  cudeft_combine_1n_fg(&g3_1, q2, p1, -d1 - q2, k1p, fac3, g3_00, g3_01, g3_10, g3_11);
-
-  cudeft_fg g3_2 = {0.0, 0.0};
-  cudeft_combine_1n_fg(&g3_2, q2, m2,  d2 - q2, k2m, fac3, g3_00, g3_01, g3_10, g3_11);
-  cudeft_combine_1n_fg(&g3_2, q2, p2, -d2 - q2, k2p, fac3, g3_00, g3_01, g3_10, g3_11);
-
-  cudeft_fg g3_3 = {0.0, 0.0};
-  cudeft_combine_1n_fg(&g3_3, q2, m3,  d3 - q2, k3m, fac3, g3_00, g3_01, g3_10, g3_11);
-  cudeft_combine_1n_fg(&g3_3, q2, p3, -d3 - q2, k3p, fac3, g3_00, g3_01, g3_10, g3_11);
-
-  double acc = t->B321_c1 * g3_1.f + t->B321_c2 * g3_2.f + t->B321_c3 * g3_3.f;
-
-  const double f4_23 = f4_from_pre_cpu(q2, t->k2_2, t->k3_2, t->k2dk3, d2, d3, t->k1_2, p1, m1, p2, m2, p3, m3, k2p, k2m, k3p, k3m, g3_2, g3_3);
-  const double f4_13 = f4_from_pre_cpu(q2, t->k1_2, t->k3_2, t->k1dk3, d1, d3, t->k2_2, p2, m2, p1, m1, p3, m3, k1p, k1m, k3p, k3m, g3_1, g3_3);
-  const double f4_12 = f4_from_pre_cpu(q2, t->k1_2, t->k2_2, t->k1dk2, d1, d2, t->k3_2, p3, m3, p1, m1, p2, m2, k1p, k1m, k2p, k2m, g3_1, g3_2);
-
-  acc += 24.0 * (t->P2P3 * f4_23 + t->P1P3 * f4_13 + t->P1P2 * f4_12);
-  acc += eval_bispec_open_sign_cpu(t, q2,  d1,  d2,  d3, m1, m2, m3, p1, p2, Pm1, Pm2, Pm3, Pp1, Pp2);
-  acc += eval_bispec_open_sign_cpu(t, q2, -d1, -d2, -d3, p1, p2, p3, m1, m2, Pp1, Pp2, Pp3, Pm1, Pm2);
-
+  double acc = cudeft_bispectrum_closed(sides, &x);
+  acc += cudeft_bispectrum_open(sides, &x);
+  acc += cudeft_bispectrum_open(sides, &y);
   return (L / (4.0 * CUDEFT_PI * CUDEFT_PI)) * (q2 * q) * P_q * acc;
+}
+
+static cudeft_sides triangle_sides(const cudeft_triangle *t)
+{
+  cudeft_sides s;
+  s.k1_2  = t->k1_2;
+  s.k2_2  = t->k2_2;
+  s.k3_2  = t->k3_2;
+  s.k1dk2 = t->k1dk2;
+  s.k1dk3 = t->k1dk3;
+  s.k2dk3 = t->k2dk3;
+  s.P1    = t->P1;
+  s.P2    = t->P2;
+  s.P3    = t->P3;
+  s.P1P2  = t->P1P2;
+  s.P1P3  = t->P1P3;
+  s.P2P3  = t->P2P3;
+  s.c1    = t->B321_c1;
+  s.c2    = t->B321_c2;
+  s.c3    = t->B321_c3;
+  return s;
 }
 
 void cudeft_fill_bucket(cudeft_bucket *bk,
@@ -999,6 +793,7 @@ int cudeft_bispec_batch(const cudeft_bispec_request *req,
   for (int ti = 0; ti < req->ntri; ti++) {
     const cudeft_triangle tr = cudeft_make_triangle(
         &spec, req->logk1_eval[ti], req->logk2_eval[ti], req->k2_theta_eval[ti]);
+    const cudeft_sides sides = triangle_sides(&tr);
     const double b0 = cudeft_eval_bispec_tree(&tr, CUDEFT_BISPEC_0LOOP);
     const double epsabs_i = opt->epsabs_scale ? (opt->epsabs * fabs(b0)) : opt->epsabs;
 
@@ -1024,8 +819,8 @@ int cudeft_bispec_batch(const cudeft_bispec_request *req,
           double x[3], gjac;
           int cell[3];
           map_lattice_point(&lat, &grid, 3, r, off, x, cell, &gjac);
-          const double val = gjac * eval_bispec_sym64_cpu(
-              &spec, &tr, fma(L, x[0], xl), x[1], cos(CUDEFT_PI * x[2]), L);
+          const double val = gjac * bispectrum_integrand(
+              &spec, &tr, &sides, fma(L, x[0], xl), x[1], cos(CUDEFT_PI * x[2]), L);
           const double v2 = val * val;
           lc[cell[0]] += v2;
           lc[CUDEFT_GRID_NCELLS + cell[1]] += v2;
@@ -1063,8 +858,8 @@ int cudeft_bispec_batch(const cudeft_bispec_request *req,
           double x[3], gjac;
           int cell[3];
           map_lattice_point(&lat0, &grid, 3, r, done + off, x, cell, &gjac);
-          ls[r] += gjac * eval_bispec_sym64_cpu(
-              &spec, &tr, fma(L, x[0], xl), x[1], cos(CUDEFT_PI * x[2]), L);
+          ls[r] += gjac * bispectrum_integrand(
+              &spec, &tr, &sides, fma(L, x[0], xl), x[1], cos(CUDEFT_PI * x[2]), L);
         }
         #pragma omp critical
         {

@@ -1,10 +1,15 @@
 #include "structs.h"
-#include "spt_fast.h"
 #include "log.c/src/log.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define REAL double
+#define SPT(x) cudeft_##x
+#define KERNEL static inline
+#define LOG(x) log(x)
+#include "spt_kernels.h"
 
 double cudeft_spectrum_logp(const cudeft_spectrum *spec, double logk)
 {
@@ -214,9 +219,9 @@ cudeft_triangle cudeft_make_triangle(const cudeft_spectrum *spec,
   t.P1P3 = exp(lp1 + lp3);
   t.P2P3 = exp(lp2 + lp3);
 
-  t.F2_12 = cudeft_f2_from_dots(t.k1_2, t.k2_2, t.k1dk2);
-  t.F2_13 = cudeft_f2_from_dots(t.k1_2, t.k3_2, t.k1dk3);
-  t.F2_23 = cudeft_f2_from_dots(t.k2_2, t.k3_2, t.k2dk3);
+  t.F2_12 = cudeft_pair(t.k1_2, t.k2_2, t.k1dk2).f;
+  t.F2_13 = cudeft_pair(t.k1_2, t.k3_2, t.k1dk3).f;
+  t.F2_23 = cudeft_pair(t.k2_2, t.k3_2, t.k2dk3).f;
 
   const double w12 = t.F2_12 * t.P1P2;
   const double w13 = t.F2_13 * t.P1P3;
