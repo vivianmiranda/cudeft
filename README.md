@@ -53,6 +53,15 @@ python matter_power.py --device gpu # force NVIDIA CUDA GPU
 
 *Measured after the built-in warmup call in `matter_power.py` (mean of 2 runs). CPU and GPU 2-loop boost tables agree to `3.3e-5` max relative difference across all 31 modes (`1.1e-4` median / `1.1e-3` max on $P_\text{2-loop}$).*
 
+### Comparison to Original `cudeft` (`epsrel = 1e-3`)
+
+| Benchmark | Original `cudeft` (RTX 3090) | New CPU-only (EPYC 16T) | New GPU (RTX 3090) | Speedup (CPU / GPU) |
+|---|---:|---:|---:|---:|
+| $\Lambda$CDM 20 $k$-modes (`1-loop + quad + 2-loop`) | `76.0 s` | **`3.32 s`** | **`0.23 s`** | **`23×`** / **`333×`** |
+| $\Lambda$CDM 80 $k$-modes (`1-loop + quad + 2-loop`) | `356.6 s` | **`7.62 s`** | **`0.47 s`** | **`47×`** / **`765×`** |
+| 1-loop bispectrum (10 triangles) | `71.2 s` | **`5.53 s`** | **`0.15 s`** | **`13×`** / **`482×`** |
+| **Full 15-case suite** | **`505.5 s`** | **`17.59 s`** | **`1.04 s`** | **`29×`** / **`485×`** |
+
 ## Quick Python Usage
 
 ```python

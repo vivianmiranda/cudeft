@@ -19,6 +19,7 @@ Then run from this folder (`cd python/examples`):
   python matter_power.py --device cpu # force OpenMP CPU
   python matter_power.py --device gpu # force CUDA GPU
   ```
+  Measured warm runtimes (`epsrel = 1e-3`, 31 $k$-modes, `1-loop + quad + 2-loop`): **`0.30 s`** on NVIDIA RTX 3090 (`0.006 s` + `0.007 s` + `0.287 s`) and **`5.83 s`** on AMD EPYC 7452 16T CPU (`0.061 s` + `0.062 s` + `5.703 s`).
 - **`camb_spectrum.py`**: Shared CAMB helper (mirrors `bias_2L/python/examples/camb_spectrum.py`)
   producing a 1200-point uniformly $\ln k$-spaced linear spectrum and HMCode2020
   nonlinear reference.
