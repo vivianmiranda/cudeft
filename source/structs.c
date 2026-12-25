@@ -10,9 +10,11 @@
 #include <string.h>
 
 #define REAL double
-#define SPT(x) cudeft_##x
-#define KERNEL static inline __attribute__((always_inline))
+#define SPT(x) x##_double
+#define RC(x) (x)
+#define IF_LARGER(a, b, x, y) (((a) > (b)) ? (x) : (y))
 #define LOG(x) log(x)
+#define KERNEL static inline
 #include "spt_kernels.h"
 
 #define MIN_LAMBDA 1.0e-4  // the smallest loop momentum [h/Mpc]
@@ -210,9 +212,9 @@ cudeft_triangle cudeft_make_triangle(
   t.P1P3 = exp(lnP1 + lnP3);
   t.P2P3 = exp(lnP2 + lnP3);
 
-  t.F2_12 = cudeft_pair(t.k1_2, t.k2_2, t.k1dk2).f;
-  t.F2_13 = cudeft_pair(t.k1_2, t.k3_2, t.k1dk3).f;
-  t.F2_23 = cudeft_pair(t.k2_2, t.k3_2, t.k2dk3).f;
+  t.F2_12 = pair_double(t.k1_2, t.k2_2, t.k1dk2).f;
+  t.F2_13 = pair_double(t.k1_2, t.k3_2, t.k1dk3).f;
+  t.F2_23 = pair_double(t.k2_2, t.k3_2, t.k2dk3).f;
 
   const double w12 = t.F2_12*t.P1P2;
   const double w13 = t.F2_13*t.P1P3;

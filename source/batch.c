@@ -11,12 +11,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define REAL double
-#define SPT(x) cudeft_##x
-#define KERNEL static inline __attribute__((always_inline))  // a call costs 10%
-#define LOG(x) log(x)
+#define KERNEL_V4D
+#include "kernel_types.h"
 #include "spt_kernels.h"
 
+#define LOOP_BLOCK 64                     // samples of one block, a multiple
+                                          // of NLANES
+#define MAX_ENTRIES 8                     // most open momenta of a sample
 #define NADAPT_POINTS 2048ULL             // points of a replicate in one
                                           // adaptation round
 #define BUCKET_DLNK 1.3862943611198906    // ln 4: range of ln k in one bucket
@@ -60,7 +61,6 @@ typedef struct
   const cudeft_grid* grid;
   const cudeft_bucket* bucket;     // power spectrum only
   const cudeft_triangle* triangle; // bispectrum only
-  const cudeft_sides* sides;       // bispectrum only
   double lnq_lo;                   // bispectrum: smallest ln q
   double lnq_range;                // bispectrum: range of ln q
 } integrand;
@@ -68,9 +68,25 @@ typedef struct
 typedef struct
 {
   double sum[CUDEFT_MAX_BATCH_K];                         // of each integral
-  int64_t hits[CUDEFT_MAX_BATCH_K];                       // nonzero samples
+  double largest[CUDEFT_MAX_BATCH_K];                     // |value| of a sample
   double cells[CUDEFT_MAX_NDIM][CUDEFT_GRID_NCELLS];      // weight of each cell
 } sample_sums;
+
+// Samples of the power spectrum with their kernels. A term is
+//   (closed P(k) + sum_e kernel[e] P(s_e)) P(q1) P(q2), one loop without q2.
+typedef struct
+{
+  int n;                                   // number of samples
+  int nloops;                              // 1 or 2
+  int nentries;                            // open momenta s_e: 4 or 8
+  int cell[LOOP_BLOCK][CUDEFT_MAX_NDIM];   // cells of the importance grid
+  double J[LOOP_BLOCK];                    // volume of the sample
+  double lnr1[LOOP_BLOCK];                 // ln q1/k, the shorter momentum
+  double lnr2[LOOP_BLOCK];                 // ln q2/k; ln q1/k at one loop
+  double closed[LOOP_BLOCK];
+  double kernel[MAX_ENTRIES][LOOP_BLOCK];  // 0 if the entry does not count
+  double ln_s[MAX_ENTRIES][LOOP_BLOCK];    // ln s_e/k
+} sample_block;
 
 // ============================================================================
 // [SECTION] LATTICE AND IMPORTANCE GRID
@@ -387,6 +403,48 @@ static inline double linear_spectrum(
   return spec->p_val[i]*e;
 }
 
+static inline v4d linear_spectrum_v4d(
+    const cudeft_spectrum* spec,
+    const v4d logk
+  )
+{
+  const v4d zero = simde_mm256_setzero_pd();
+  const v4d last = simde_mm256_set1_pd((double) spec->max_idx);
+  const v4d x    = logk - spec->logk0;
+  v4d row = simde_mm256_floor_pd(x*spec->inv_dk);
+  row = simde_mm256_min_pd(simde_mm256_max_pd(row, zero), last);
+
+  int i[NLANES];
+  simde_mm_storeu_si128((simde__m128i*) i, simde_mm256_cvttpd_epi32(row));
+  const double* p = spec->p_val;
+  const double* s = spec->slope;
+  const v4d P     = simde_mm256_set_pd(p[i[3]], p[i[2]], p[i[1]], p[i[0]]);
+  const v4d slope = simde_mm256_set_pd(s[i[3]], s[i[2]], s[i[1]], s[i[0]]);
+  const v4d u     = (x - row*spec->dk)*slope;
+
+  const v4d size = simde_mm256_max_pd(u, -u);
+  const v4d far  = simde_mm256_cmp_pd(size, simde_mm256_set1_pd(MAX_HORNER),
+                                      SIMDE_CMP_GT_OQ);
+  if (0 != simde_mm256_movemask_pd(far)) {
+    double lane[NLANES];
+    simde_mm256_storeu_pd(lane, u);
+    for (int l=0; l<NLANES; l++) {
+      lane[l] = exp(lane[l]);
+    }
+    return P*simde_mm256_loadu_pd(lane);
+  }
+  v4d e = simde_mm256_set1_pd(1.0/40320.0);
+  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0/5040.0));
+  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0/720.0));
+  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0/120.0));
+  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0/24.0));
+  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0/6.0));
+  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(0.5));
+  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0));
+  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0));
+  return P*e;
+}
+
 static inline double lattice_point(
     const cudeft_lattice* lattice,
     const int r,
@@ -446,97 +504,94 @@ static inline void add_cells(
 }
 
 // P22, P13 and quad: variables ln r and mu, each point with its mirror 1 - mu
-static void add_samples_one_loop(
+static void fill_one_loop(
     const integrand* f,
     const int r,
     const uint64_t begin,
-    const uint64_t end,
-    const int do_adapt,
-    sample_sums* out
+    const int n,
+    sample_block* block
   )
 {
-  const cudeft_bucket* bucket = f->bucket;
-  const cudeft_spectrum* spec = f->spec;
   const int is_quad  = (CUDEFT_PMM_QUAD == f->term);
   const double front = 0.5/(2.0*CUDEFT_PI*CUDEFT_PI);
+  double q[LOOP_BLOCK];
+  double mu[2][LOOP_BLOCK];
+  double J_mu[2][LOOP_BLOCK];
 
-  for (uint64_t i=begin; i<end; i++) {
-    int cell[CUDEFT_MAX_NDIM] = {0};
+  for (int i=0; i<n; i++) {
+    const uint64_t point = begin + (uint64_t) i;
+    const double u = lattice_point(f->lattice, r, point, 1);
     int mirror_cell = 0;
     double J_r = 0.0;
-    double J_a = 0.0;
-    double J_b = 0.0;
-    const double u_r  = lattice_point(f->lattice, r, i, 0);
-    const double u    = lattice_point(f->lattice, r, i, 1);
-    const double x    = map_axis(f->grid->edge[0], u_r, &cell[0], &J_r);
-    const double mu_a = map_axis(f->grid->edge[1], u, &cell[1], &J_a);
-    const double mu_b = map_axis(f->grid->edge[1], 1.0 - u, &mirror_cell, &J_b);
+    const double x = map_axis(f->grid->edge[0],
+                              lattice_point(f->lattice, r, point, 0),
+                              &block->cell[i][0], &J_r);
+    mu[0][i] = map_axis(f->grid->edge[1], u, &block->cell[i][1], &J_mu[0][i]);
+    mu[1][i] = map_axis(f->grid->edge[1], 1.0 - u, &mirror_cell, &J_mu[1][i]);
+    block->lnr1[i] = fma(f->bucket->L, x, f->bucket->lnr_lo);
+    block->lnr2[i] = block->lnr1[i];
+    q[i]           = exp(block->lnr1[i]);
+    block->J[i]    = front*f->bucket->L*J_r*(q[i]*q[i]*q[i]);
+  }
+  for (int i=n; i<LOOP_BLOCK; i++) {
+    q[i]       = 1.0;
+    mu[0][i]   = 0.5;
+    mu[1][i]   = 0.5;
+    J_mu[0][i] = 0.0;
+    J_mu[1][i] = 0.0;
+  }
 
-    const double lnr = fma(bucket->L, x, bucket->lnr_lo);
-    const double q   = exp(lnr);
-    const double q2  = q*q;
-    cudeft_one_loop a = cudeft_kernels_one_loop(is_quad, q, q2, mu_a);
-    cudeft_one_loop b = cudeft_kernels_one_loop(is_quad, q, q2, mu_b);
-    a.closed *= J_a;
-    a.minus  *= J_a;
-    a.plus   *= J_a;
-    b.closed *= J_b;
-    b.minus  *= J_b;
-    b.plus   *= J_b;
-    const double J = front*bucket->L*J_r*(q2*q);
-
-    double weight = 0.0;
-    for (int j=0; j<bucket->nk; j++) {
-      const double lnk = bucket->logk[j];
-      const double lnq = lnk + lnr;
-      if (lnq < bucket->log_qmin || lnq > bucket->log_cutoff) {
-        continue;
-      }
-      const double P_q = linear_spectrum(spec, lnq);
-      double inner = is_quad ? 0.0 : ((a.closed + b.closed)*bucket->P_k[j]);
-      inner += a.minus*linear_spectrum(spec, lnk + a.ln_minus)
-             + a.plus*linear_spectrum(spec, lnk + a.ln_plus);
-      inner += b.minus*linear_spectrum(spec, lnk + b.ln_minus)
-             + b.plus*linear_spectrum(spec, lnk + b.ln_plus);
-      const double value = J*bucket->k3[j]*P_q*inner;
-      out->sum[j]  += value;
-      out->hits[j] += (0.0 != value);
-      weight       += value*value*bucket->adapt_w[j];
+  block->n        = n;
+  block->nloops   = 1;
+  block->nentries = 4;
+  for (int i=0; i<n; i+=NLANES) {
+    const v4d r1 = simde_mm256_loadu_pd(q + i);
+    v4d closed   = simde_mm256_setzero_pd();
+    for (int m=0; m<2; m++) {
+      const v4d J = simde_mm256_loadu_pd(J_mu[m] + i);
+      const one_loop_v4d a = kernels_one_loop_v4d(is_quad, r1, r1*r1,
+                               simde_mm256_loadu_pd(mu[m] + i));
+      closed = closed + J*a.closed;
+      simde_mm256_storeu_pd(block->kernel[2*m] + i, J*a.minus);
+      simde_mm256_storeu_pd(block->kernel[2*m + 1] + i, J*a.plus);
+      simde_mm256_storeu_pd(block->ln_s[2*m] + i, a.ln_minus);
+      simde_mm256_storeu_pd(block->ln_s[2*m + 1] + i, a.ln_plus);
     }
-    if (do_adapt && weight > 0.0) {
-      add_cells(f, cell, weight, out);
-    }
+    simde_mm256_storeu_pd(block->closed + i, closed);
   }
 }
 
 // P51, P42, P33a and P33b: variables ln r of both momenta, their cosines
 // with k, and the angle phi between them around k
-static void add_samples_two_loops(
+static void fill_two_loops(
     const integrand* f,
     const int r,
     const uint64_t begin,
-    const uint64_t end,
-    const int do_adapt,
-    sample_sums* out
+    const int npoints,
+    sample_block* block
   )
 {
   const cudeft_bucket* bucket = f->bucket;
-  const cudeft_spectrum* spec = f->spec;
   const double front = 0.5/(4.0*CUDEFT_PI*CUDEFT_PI*CUDEFT_PI*CUDEFT_PI);
+  double r1[LOOP_BLOCK];
+  double r2[LOOP_BLOCK];
+  double A[LOOP_BLOCK];  // k.r1
+  double B[LOOP_BLOCK];  // k.r2
+  double C[LOOP_BLOCK];  // r1.r2
 
-  for (uint64_t i=begin; i<end; i++) {
+  int n = 0;
+  for (int i=0; i<npoints; i++) {
     double x[CUDEFT_MAX_NDIM];
-    int cell[CUDEFT_MAX_NDIM];
-    const double jacobian = map_point(f, r, i, x, cell);
+    const double jacobian = map_point(f, r, begin + (uint64_t) i, x,
+                                      block->cell[n]);
     const double lnr_a = fma(bucket->L, x[0], bucket->lnr_lo);
     const double lnr_b = fma(bucket->L, x[1], bucket->lnr_lo);
     const double lnr1  = (lnr_a < lnr_b) ? lnr_a : lnr_b;
     const double lnr2  = (lnr_a < lnr_b) ? lnr_b : lnr_a;
     if (bucket->logk[bucket->nk - 1] + lnr1 < bucket->log_qmin ||
         bucket->logk[0] + lnr2 > bucket->log_cutoff) {
-      continue;
+      continue;  // out of range for every k
     }
-
     const double mu1  = x[2];
     const double mu2  = fma(2.0, x[3], -1.0);
     const double cphi = cos(CUDEFT_PI*x[4]);
@@ -544,102 +599,193 @@ static void add_samples_two_loops(
     const double s2_2 = 1.0 - mu2*mu2;
     const double s1   = sqrt((s1_2 > 0.0) ? s1_2 : 0.0);
     const double s2   = sqrt((s2_2 > 0.0) ? s2_2 : 0.0);
-    const double r1   = exp(lnr1);
-    const double r2   = exp(lnr2);
-    const double r1r2 = r1*r2*fma(s1*s2, cphi, mu1*mu2);  // r1.r2
-    const cudeft_two_loops kernel = cudeft_kernels_two_loops(r1, r2, r1*mu1,
-                                                             r2*mu2, r1r2);
-    const double J = front*(bucket->L*bucket->L)*jacobian*(r1*r1*r1)*(r2*r2*r2);
+    r1[n] = exp(lnr1);
+    r2[n] = exp(lnr2);
+    A[n]  = r1[n]*mu1;
+    B[n]  = r2[n]*mu2;
+    C[n]  = r1[n]*r2[n]*fma(s1*s2, cphi, mu1*mu2);
+    block->lnr1[n] = lnr1;
+    block->lnr2[n] = lnr2;
+    block->J[n]    = front*(bucket->L*bucket->L)*jacobian
+                     *(r1[n]*r1[n]*r1[n])*(r2[n]*r2[n]*r2[n]);
+    n++;
+  }
+  for (int i=n; i<LOOP_BLOCK; i++) {
+    r1[i] = 1.0;
+    r2[i] = 1.0;
+    A[i]  = 0.0;
+    B[i]  = 0.0;
+    C[i]  = 0.0;
+  }
 
-    double weight = 0.0;
-    for (int j=0; j<bucket->nk; j++) {
-      const double lnk  = bucket->logk[j];
-      const double lnq1 = lnk + lnr1;
-      const double lnq2 = lnk + lnr2;
-      if (lnq1 < bucket->log_qmin || lnq2 > bucket->log_cutoff) {
+  block->n        = n;
+  block->nloops   = 2;
+  block->nentries = 8;
+  for (int i=0; i<n; i+=NLANES) {
+    const two_loops_v4d a = kernels_two_loops_v4d(
+      simde_mm256_loadu_pd(r1 + i), simde_mm256_loadu_pd(r2 + i),
+      simde_mm256_loadu_pd(A + i), simde_mm256_loadu_pd(B + i),
+      simde_mm256_loadu_pd(C + i));
+    simde_mm256_storeu_pd(block->closed + i, a.closed);
+    for (int e=0; e<4; e++) {
+      simde_mm256_storeu_pd(block->kernel[e] + i, a.P42[e]);
+      simde_mm256_storeu_pd(block->kernel[4 + e] + i, a.P33[e]);
+      simde_mm256_storeu_pd(block->ln_s[e] + i, a.ln_P42[e]);
+      simde_mm256_storeu_pd(block->ln_s[4 + e] + i, a.ln_P33[e]);
+    }
+  }
+}
+
+// Add the samples of a block at every wavenumber, four wavenumbers at a time.
+// The bucket holds zeros after the last wavenumber.
+static void add_block(
+    const integrand* f,
+    const sample_block* block,
+    const int do_adapt,
+    sample_sums* out
+  )
+{
+  const cudeft_bucket* bucket = f->bucket;
+  const cudeft_spectrum* spec = f->spec;
+  const double* volume = (1 == block->nloops) ? bucket->k3 : bucket->k6;
+  const v4d low  = simde_mm256_set1_pd(bucket->log_qmin);
+  const v4d high = simde_mm256_set1_pd(bucket->log_cutoff);
+
+  for (int i=0; i<block->n; i++) {
+    v4d weight = simde_mm256_setzero_pd();
+    for (int j=0; j<bucket->nk; j+=NLANES) {
+      const v4d lnk  = simde_mm256_loadu_pd(bucket->logk + j);
+      const v4d lnq1 = lnk + block->lnr1[i];
+      const v4d lnq2 = lnk + block->lnr2[i];
+      const v4d inside = simde_mm256_and_pd(
+        simde_mm256_cmp_pd(lnq1, low, SIMDE_CMP_GE_OQ),
+        simde_mm256_cmp_pd(lnq2, high, SIMDE_CMP_LE_OQ));
+      if (0 == simde_mm256_movemask_pd(inside)) {
         continue;
       }
-      const double P1  = linear_spectrum(spec, lnq1);
-      const double P2  = linear_spectrum(spec, lnq2);
-      double inner = kernel.closed*bucket->P_k[j];
-      for (int e=0; e<4; e++) {
-        if (kernel.has_P42[e]) {
-          inner += kernel.P42[e]*linear_spectrum(spec, lnk + kernel.ln_P42[e]);
+
+      v4d P_loops = linear_spectrum_v4d(spec, lnq1);
+      if (2 == block->nloops) {
+        P_loops = P_loops*linear_spectrum_v4d(spec, lnq2);
+      }
+      v4d inner = block->closed[i]*simde_mm256_loadu_pd(bucket->P_k + j);
+      for (int e=0; e<block->nentries; e++) {
+        if (0.0 != block->kernel[e][i]) {
+          inner += block->kernel[e][i]
+                   *linear_spectrum_v4d(spec, lnk + block->ln_s[e][i]);
         }
       }
-      for (int e=0; e<4; e++) {
-        if (kernel.has_P33[e]) {
-          inner += kernel.P33[e]*linear_spectrum(spec, lnk + kernel.ln_P33[e]);
-        }
-      }
-      const double value = J*bucket->k6[j]*(P1*P2)*inner;
-      out->sum[j]  += value;
-      out->hits[j] += (0.0 != value);
-      weight       += value*value*bucket->adapt_w[j];
+      v4d value = block->J[i]*simde_mm256_loadu_pd(volume + j)*P_loops*inner;
+      value = simde_mm256_and_pd(value, inside);
+
+      const v4d size = simde_mm256_max_pd(value, -value);
+      simde_mm256_storeu_pd(out->largest + j, simde_mm256_max_pd(size,
+                              simde_mm256_loadu_pd(out->largest + j)));
+      simde_mm256_storeu_pd(out->sum + j,
+                            simde_mm256_loadu_pd(out->sum + j) + value);
+      weight += value*value*simde_mm256_loadu_pd(bucket->adapt_w + j);
     }
-    if (do_adapt && weight > 0.0) {
-      add_cells(f, cell, weight, out);
+    if (do_adapt) {
+      double lane[NLANES];
+      simde_mm256_storeu_pd(lane, weight);
+      add_cells(f, block->cell[i], lane[0] + lane[1] + lane[2] + lane[3], out);
     }
   }
 }
 
 // The one-loop bispectrum: variables ln q, the cosine of q with k1, and the
-// angle of q around k1. Each sample counts q and -q.
-static void add_samples_bispectrum(
+// angle of q around k1. Four samples at a time, each with q and -q.
+static void add_bispectrum(
     const integrand* f,
     const int r,
     const uint64_t begin,
-    const uint64_t end,
+    const int n,
     const int do_adapt,
     sample_sums* out
   )
 {
   const cudeft_triangle* t = f->triangle;
-  const double k2[3] = {t->k1_2, t->k2_2, t->k3_2};
   const double front = f->lnq_range/(4.0*CUDEFT_PI*CUDEFT_PI);
+  const v4d zero     = simde_mm256_setzero_pd();
+  const v4d one      = simde_mm256_set1_pd(1.0);
+  const v4d k2[3]    = {
+    simde_mm256_set1_pd(t->k1_2),
+    simde_mm256_set1_pd(t->k2_2),
+    simde_mm256_set1_pd(t->k3_2)
+  };
+  sides_v4d sides;
+  sides.k1_2  = k2[0];
+  sides.k2_2  = k2[1];
+  sides.k3_2  = k2[2];
+  sides.k1dk2 = simde_mm256_set1_pd(t->k1dk2);
+  sides.k1dk3 = simde_mm256_set1_pd(t->k1dk3);
+  sides.k2dk3 = simde_mm256_set1_pd(t->k2dk3);
+  sides.P1    = simde_mm256_set1_pd(t->P1);
+  sides.P2    = simde_mm256_set1_pd(t->P2);
+  sides.P3    = simde_mm256_set1_pd(t->P3);
+  sides.P1P2  = simde_mm256_set1_pd(t->P1P2);
+  sides.P1P3  = simde_mm256_set1_pd(t->P1P3);
+  sides.P2P3  = simde_mm256_set1_pd(t->P2P3);
+  sides.c1    = simde_mm256_set1_pd(t->B321_c1);
+  sides.c2    = simde_mm256_set1_pd(t->B321_c2);
+  sides.c3    = simde_mm256_set1_pd(t->B321_c3);
 
-  for (uint64_t i=begin; i<end; i++) {
-    double x[CUDEFT_MAX_NDIM];
-    int cell[CUDEFT_MAX_NDIM];
-    const double jacobian = map_point(f, r, i, x, cell);
-    const double lnq  = fma(f->lnq_range, x[0], f->lnq_lo);
-    const double mu   = x[1];
-    const double cphi = cos(CUDEFT_PI*x[2]);
-    const double q    = exp(lnq);
-    const double q2   = q*q;
-    const double s_2  = 1.0 - mu*mu;
-    const double s    = sqrt((s_2 > 0.0) ? s_2 : 0.0);
-    const double qx   = q*s*cphi;
-    const double qz   = q*mu;
+  for (int start=0; start<n; start+=NLANES) {
+    int cell[NLANES][CUDEFT_MAX_NDIM] = {{0}};
+    double J[NLANES]    = {0.0};  // 0 for the lanes after the last sample
+    double lnq[NLANES]  = {0.0};
+    double q[NLANES]    = {1.0, 1.0, 1.0, 1.0};
+    double mu[NLANES]   = {0.0};
+    double cphi[NLANES] = {0.0};
+    for (int l=0; l<NLANES && start + l<n; l++) {
+      double x[CUDEFT_MAX_NDIM];
+      J[l]    = map_point(f, r, begin + (uint64_t) (start + l), x, cell[l]);
+      lnq[l]  = fma(f->lnq_range, x[0], f->lnq_lo);
+      q[l]    = exp(lnq[l]);
+      mu[l]   = x[1];
+      cphi[l] = cos(CUDEFT_PI*x[2]);
+    }
 
-    cudeft_loop_point plus;
+    const v4d vq  = simde_mm256_loadu_pd(q);
+    const v4d vmu = simde_mm256_loadu_pd(mu);
+    const v4d q2  = vq*vq;
+    const v4d s   = simde_mm256_sqrt_pd(
+      simde_mm256_max_pd(one - vmu*vmu, zero));
+    const v4d qx  = vq*s*simde_mm256_loadu_pd(cphi);
+    const v4d qz  = vq*vmu;
+
+    loop_point_v4d plus;
     plus.q2     = q2;
     plus.dot[0] = t->k1*qz;
     plus.dot[1] = t->k2x*qx + t->k2z*qz;
     plus.dot[2] = -plus.dot[0] - plus.dot[1];
     for (int j=0; j<3; j++) {
-      plus.minus2[j]  = k2[j] + q2 - 2.0*plus.dot[j];
-      plus.plus2[j]   = k2[j] + q2 + 2.0*plus.dot[j];
-      plus.P_minus[j] = 0.0;
-      plus.P_plus[j]  = 0.0;
-      if (plus.minus2[j] > 0.0) {
-        plus.P_minus[j] = linear_spectrum(f->spec, 0.5*log(plus.minus2[j]));
-      }
-      if (plus.plus2[j] > 0.0) {
-        plus.P_plus[j] = linear_spectrum(f->spec, 0.5*log(plus.plus2[j]));
-      }
+      const v4d minus2 = k2[j] + q2 - 2.0*plus.dot[j];
+      const v4d plus2  = k2[j] + q2 + 2.0*plus.dot[j];
+      // A squared length can round to 0. Its kernels are 0, and so is its term.
+      const v4d ln_minus = 0.5*log_v4d(if_larger_v4d(minus2, zero, minus2, one));
+      const v4d ln_plus  = 0.5*log_v4d(if_larger_v4d(plus2, zero, plus2, one));
+      plus.minus2[j]  = minus2;
+      plus.plus2[j]   = plus2;
+      plus.P_minus[j] = linear_spectrum_v4d(f->spec, ln_minus);
+      plus.P_plus[j]  = linear_spectrum_v4d(f->spec, ln_plus);
     }
-    const cudeft_loop_point minus = cudeft_opposite_point(&plus);
-    const double P_q = linear_spectrum(f->spec, lnq);
+    const loop_point_v4d minus = opposite_point_v4d(&plus);
+    const v4d P_q = linear_spectrum_v4d(f->spec, simde_mm256_loadu_pd(lnq));
 
-    double inner = cudeft_bispectrum_closed(f->sides, &plus);
-    inner += cudeft_bispectrum_open(f->sides, &plus);
-    inner += cudeft_bispectrum_open(f->sides, &minus);
-    const double value = jacobian*(front*(q2*q)*P_q*inner);
-    out->sum[0]  += value;
-    out->hits[0] += (0.0 != value);
-    if (do_adapt) {
-      add_cells(f, cell, value*value, out);
+    v4d inner = bispectrum_closed_v4d(&sides, &plus);
+    inner += bispectrum_open_v4d(&sides, &plus);
+    inner += bispectrum_open_v4d(&sides, &minus);
+
+    double value[NLANES];
+    simde_mm256_storeu_pd(value, simde_mm256_loadu_pd(J)
+                                 *(front*(q2*vq)*P_q*inner));
+    for (int l=0; l<NLANES; l++) {
+      out->sum[0]     += value[l];
+      out->largest[0]  = fmax(out->largest[0], fabs(value[l]));
+      if (do_adapt) {
+        add_cells(f, cell[l], value[l]*value[l], out);
+      }
     }
   }
 }
@@ -653,12 +799,20 @@ static void add_samples(
     sample_sums* out        // input and output
   )
 {
-  if (NULL != f->triangle) {
-    add_samples_bispectrum(f, r, begin, end, do_adapt, out);
-  } else if (CUDEFT_PMM_2LOOP == f->term) {
-    add_samples_two_loops(f, r, begin, end, do_adapt, out);
-  } else {
-    add_samples_one_loop(f, r, begin, end, do_adapt, out);
+  for (uint64_t start=begin; start<end; start+=LOOP_BLOCK) {
+    const uint64_t left = end - start;
+    const int n         = (left < LOOP_BLOCK) ? (int) left : LOOP_BLOCK;
+    if (NULL != f->triangle) {
+      add_bispectrum(f, r, start, n, do_adapt, out);
+      continue;
+    }
+    sample_block block;
+    if (CUDEFT_PMM_2LOOP == f->term) {
+      fill_two_loops(f, r, start, n, &block);
+    } else {
+      fill_one_loop(f, r, start, n, &block);
+    }
+    add_block(f, &block, do_adapt, out);
   }
 }
 
@@ -700,8 +854,8 @@ static void add_round(
     for (int p=0; p<NPARTS; p++) {
       const sample_sums* part = &parts[r*NPARTS + p];
       for (int j=0; j<f->n; j++) {
-        sum[j]       += part->sum[j];
-        all->hits[j] += part->hits[j];
+        sum[j] += part->sum[j];
+        all->largest[j] = fmax(all->largest[j], part->largest[j]);
       }
       if (do_adapt) {
         for (int d=0; d<f->ndim; d++) {
@@ -811,7 +965,7 @@ static int integrate(
       const double error   = cudeft_replicate_error(total + i, n, done,
                                                     &result[i]);
       const double allowed = cudeft_allowed_error(result[i], epsrel, epsabs[i]);
-      if (error <= allowed && (error > 0.0 || all.hits[a] > 0)) {
+      if (error <= allowed && (error > 0.0 || all.largest[a] > 0.0)) {
         continue;
       }
       const double excess = (allowed > 0.0) ? error/allowed : NO_ERROR_EXCESS;
@@ -953,10 +1107,6 @@ static int bispectrum_one_loop(
   for (int i=0; i<request->ntri; i++) {
     const cudeft_triangle t = cudeft_make_triangle(spec, request->logk1_eval[i],
         request->logk2_eval[i], request->k2_theta_eval[i]);
-    const cudeft_sides sides = {
-      t.k1_2, t.k2_2, t.k3_2, t.k1dk2, t.k1dk3, t.k2dk3, t.P1, t.P2, t.P3,
-      t.P1P2, t.P1P3, t.P2P3, t.B321_c1, t.B321_c2, t.B321_c3
-    };
     const double tree   = cudeft_eval_bispec_tree(&t, CUDEFT_BISPEC_0LOOP);
     const double epsabs = options->epsabs_scale ? options->epsabs*fabs(tree)
                                                 : options->epsabs;
@@ -966,7 +1116,6 @@ static int bispectrum_one_loop(
     f.n         = 1;
     f.spec      = spec;
     f.triangle  = &t;
-    f.sides     = &sides;
     f.lnq_lo    = CUDEFT_LOG_QMIN;
     f.lnq_range = log(request->lambda) - CUDEFT_LOG_QMIN;
     if (CUDEFT_OK != integrate(&f, &rounds, NULL, NULL, 0.0, options->epsrel,
