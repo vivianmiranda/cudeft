@@ -77,22 +77,36 @@ typedef struct
   float log_cutoff;
 } gpu_bucket;
 
-// The triangle of the bispectrum in 32 bits, in units of k1
+typedef cudeft_triangle triangle_double;
+
+// The triangle in 32 bits: lengths in units of k1, and spectra times scale
 typedef struct
 {
-  float inv_k1;
-  float lnk1;
-  float k2x, k2z;
-  float k2_2, k3_2;
-  float k1dk2, k1dk3, k2dk3;
-  float P1s, P2s, P3s;
-  float P1P2s, P1P3s, P2P3s;
-  float c1s, c2s, c3s;
-  float pscale;
-  float inv_pscale2;
-  float kmin_s;
-  float kmax_s;
-  float kmax2_s;
+  float k2x;          // see cudeft_triangle
+  float k2z;
+  float k1_2;
+  float k2_2;
+  float k3_2;
+  float k1dk2;
+  float k1dk3;
+  float k2dk3;
+  float P1;
+  float P2;
+  float P3;
+  float P1P2;
+  float P1P3;
+  float P2P3;
+  float B321_c1;
+  float B321_c2;
+  float B321_c3;
+  float k1;           // 1
+  float inv_k1;       // 1/k1 [Mpc/h]
+  float lnk1;         // ln k1, k1 in h/Mpc
+  float scale;        // 1/max(1, P1 + P2 + P3)
+  float inv_scale2;   // 1/scale^2
+  float k_min;        // shortest side
+  float k_max;        // longest side
+  float k_max2;
 } triangle_float;
 
 // The arrays of a bucket of wavenumbers on the GPU
