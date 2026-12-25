@@ -66,7 +66,6 @@
 #define MAX_HORNER 0.10                // |u| up to which exp(u) is a polynomial
 #define RANGE_MARGIN 1e-4f             // margin of ln q in 32 bits
 #define MIN_SPECTRUM 1e-300            // floor of P(k) in ln P(k)
-#define NO_ERROR_EXCESS 8.0            // excess if no error is allowed
 
 // The importance grid in 32 bits
 typedef struct

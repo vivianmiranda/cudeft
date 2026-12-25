@@ -1300,7 +1300,8 @@ static uint64_t finish_round(
     if (error <= allowed && is_sampled) {
       continue;
     }
-    const double excess = (allowed > 0.0) ? error/allowed : NO_ERROR_EXCESS;
+    const double excess = (allowed > 0.0) ? error/allowed
+                                          : CUDEFT_NO_ERROR_EXCESS;
     max_excess       = (excess > max_excess) ? excess : max_excess;
     x->active[nnext] = i;
     nnext++;

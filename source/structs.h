@@ -21,6 +21,7 @@ extern "C" {
 #define CUDEFT_GRID_NCELLS 64  // cells of the importance grid on each axis
 #define CUDEFT_MAX_BATCH_K 64  // largest number of wavenumbers in one bucket
 #define CUDEFT_MAX_NDIM    5   // largest number of integration variables
+#define CUDEFT_NO_ERROR_EXCESS 8.0  // error/allowed error if none is allowed
 
 // Terms of the power spectrum. python/cudeft/__init__.py uses the numbers.
 #define CUDEFT_PMM_1LOOP 1     // P22 + P13

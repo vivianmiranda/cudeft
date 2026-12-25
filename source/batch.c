@@ -20,7 +20,6 @@
 #define BUCKET_DLNK 1.3862943611198906    // ln 4: range of ln k in one bucket
 #define MIN_WEIGHT_P2 1.0e-30             // floors of 1/(allowed error)^2
 #define MIN_WEIGHT_ERROR2 1.0e-60
-#define NO_ERROR_EXCESS 8.0               // excess if no error is allowed
 #define NPARTS 16                         // parts of a replicate in a round:
                                           // a fixed number, so that the
                                           // threads do not change the sums
@@ -951,7 +950,8 @@ static int integrate(
       if (error <= allowed && (error > 0.0 || 0.0 != result[i])) {
         continue;
       }
-      const double excess = (allowed > 0.0) ? error/allowed : NO_ERROR_EXCESS;
+      const double excess = (allowed > 0.0) ? error/allowed
+                                            : CUDEFT_NO_ERROR_EXCESS;
       max_excess    = (excess > max_excess) ? excess : max_excess;
       active[nnext] = i;
       nnext++;
