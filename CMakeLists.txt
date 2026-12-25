@@ -5,6 +5,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(cudeft LANGUAGES C CXX)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 option(CUDEFT_GPU "Add the NVIDIA CUDA GPU backend" "$ENV{CUDEFT_GPU}")
 option(CUDEFT_ALLOW_FETCHCONTENT "Download CARMA headers if missing" ON)
 
