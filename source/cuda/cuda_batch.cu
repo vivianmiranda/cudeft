@@ -1302,18 +1302,63 @@ __global__ void correct_bispectrum(
 
 // ============================================================================
 // [SECTION] THE PROCESSOR SIDE
+//
+// Every int function returns CUDEFT_OK, or CUDEFT_ERROR after log_error wrote
+// the reason, if its comment does not say otherwise.
 // ============================================================================
 
-static int failed(             // 1 after an error of CUDA, else 0
+static int failed(             // CUDEFT_ERROR after an error of CUDA
     const cudaError_t error,
-    const char* action
+    const char* action         // what the call did, for the message
   )
 {
   if (cudaSuccess == error) {
-    return 0;
+    return CUDEFT_OK;
   }
   log_error("cudeft CUDA: %s failed: %s", action, cudaGetErrorString(error));
-  return 1;
+  return CUDEFT_ERROR;
+}
+
+static int upload(
+    gpu_state* s,
+    void* target,              // on the GPU
+    const void* source,
+    const size_t bytes
+  )
+{
+  return failed(cudaMemcpyAsync(target, source, bytes, cudaMemcpyHostToDevice,
+                                s->stream), "copying the input");
+}
+
+static int download(           // target is complete after wait_for
+    gpu_state* s,
+    void* target,
+    const void* source,        // on the GPU
+    const size_t bytes
+  )
+{
+  return failed(cudaMemcpyAsync(target, source, bytes, cudaMemcpyDeviceToHost,
+                                s->stream), "copying the sums");
+}
+
+static int clear(
+    gpu_state* s,
+    void* target,              // on the GPU
+    const size_t bytes
+  )
+{
+  return failed(cudaMemsetAsync(target, 0, bytes, s->stream),
+                "clearing the sums");
+}
+
+static int wait_for(gpu_state* s)
+{
+  return failed(cudaStreamSynchronize(s->stream), "adding the samples");
+}
+
+static int check_launch(void)  // a launch reports its error only here
+{
+  return failed(cudaGetLastError(), "starting a stage");
 }
 
 // Blocks for n points with the given number of samples in each thread
@@ -1331,7 +1376,7 @@ static void complete_bucket(gpu_bucket* bucket)
 {
   const cudeft_bucket* b = &bucket->b;
   for (int a=0; a<b->nk; a++) {
-    const double P  = (b->P_k[a] > MIN_SPECTRUM) ? b->P_k[a] : MIN_SPECTRUM;
+    const double P    = (b->P_k[a] > MIN_SPECTRUM) ? b->P_k[a] : MIN_SPECTRUM;
     bucket->logk[a]   = (float) b->logk[a];
     bucket->log_Pk[a] = (float) log(P);
   }
@@ -1346,7 +1391,7 @@ static void complete_bucket(gpu_bucket* bucket)
 static void adapt_grid(
     cudeft_grid* grid,
     const int ndim,
-    const double* cells      // [ndim][CUDEFT_GRID_NCELLS]
+    const double* cells        // [ndim][CUDEFT_GRID_NCELLS]
   )
 {
   const int n = CUDEFT_GRID_NCELLS;
@@ -1372,7 +1417,7 @@ static uint64_t finish_round(
     const double* sums,        // of the active integrals and replicates
     const int integral_step,   // distance of two integrals in sums
     const int replicate_step,  // distance of two replicates
-    const unsigned int* hits,  // nonzero samples, or NULL [x->nactive]
+    const unsigned int* hits,  // nonzero samples [x->nactive], or NULL
     const double epsrel,
     const uint64_t done,       // points of each replicate so far
     const uint64_t max_points
@@ -1385,8 +1430,10 @@ static uint64_t finish_round(
     for (int r=0; r<CUDEFT_NREP; r++) {
       x->total[i][r] += sums[a*integral_step + r*replicate_step];
     }
-    const double error   = cudeft_replicate_error(x->total[i], 1, done, &x->result[i]);
-    const double allowed = cudeft_allowed_error(x->result[i], epsrel, x->epsabs[i]);
+    const double error   = cudeft_replicate_error(x->total[i], 1, done,
+                                                  &x->result[i]);
+    const double allowed = cudeft_allowed_error(x->result[i], epsrel,
+                                                x->epsabs[i]);
     const int is_sampled = (error > 0.0 || NULL == hits || hits[a] > 0);
     if (error <= allowed && is_sampled) {
       continue;
@@ -1400,39 +1447,47 @@ static uint64_t finish_round(
   return cudeft_next_goal(done, max_excess, max_points);
 }
 
-// Rows of the spectrum for the GPU: nrows double2, then nrows float2
+// Rows of the spectrum for the GPU: nrows double2, then nrows float2. NULL if
+// there is no memory.
 static double2* make_spectrum_rows(
-    const cudeft_spectrum* spec,
+    const cudeft_spectrum* table,
     const int nrows
   )
 {
-  double2* row = (double2*) malloc((size_t) nrows*(sizeof(double2) + sizeof(float2)));
+  const size_t bytes = (size_t) nrows*(sizeof(double2) + sizeof(float2));
+  double2* row = (double2*) malloc(bytes);
   if (NULL == row) {
     return NULL;
   }
   float2* row_float = (float2*) (row + nrows);
   for (int i=0; i<nrows; i++) {
-    row[i]       = make_double2(spec->p_val[i], spec->slope[i]);
-    row_float[i] = make_float2((float) spec->logp[i], (float) spec->slope[i]);
+    row[i]       = make_double2(table->p_val[i], table->slope[i]);
+    row_float[i] = make_float2((float) table->logp[i],
+                               (float) table->slope[i]);
   }
   return row;
 }
 
-static void close_state(gpu_state* s)
+static int close_state(gpu_state* s)
 {
+  int status = CUDEFT_OK;
   if (NULL != s->stream) {
-    cudaStreamDestroy(s->stream);
+    status |= failed(cudaStreamDestroy(s->stream), "closing the stream");
   }
-  cudaFree(s->memory);
+  if (NULL != s->memory) {
+    status |= failed(cudaFree(s->memory), "releasing the memory");
+  }
+  return status;
 }
 
-// Memory, stream and spectrum of one worker. close_state follows in any case.
+// Memory, stream and spectrum of one worker. close_state releases them, also
+// after an error.
 static int open_state(
-    gpu_state* s,                // output
+    gpu_state* s,              // output
     const int gpu,
-    const size_t bytes,          // of the arrays
+    const size_t bytes,        // of the arrays
     const cudeft_spectrum* table,
-    const double2* row,          // make_spectrum_rows
+    const double2* row,        // see make_spectrum_rows
     const int nrows
   )
 {
@@ -1440,18 +1495,18 @@ static int open_state(
   const size_t rows_bytes = (size_t) nrows*(sizeof(double2) + sizeof(float2));
   int ratio = 0;
   memset(s, 0, sizeof(*s));
+  cudaGetLastError();  // clears the error of an earlier call
   if (failed(cudaSetDevice(gpu), "selecting the GPU") ||
-      failed(cudaDeviceGetAttribute(&ratio, cudaDevAttrSingleToDoublePrecisionPerfRatio, gpu),
+      failed(cudaDeviceGetAttribute(&ratio,
+               cudaDevAttrSingleToDoublePrecisionPerfRatio, gpu),
              "asking for the speed in 64 bits") ||
-      failed(cudaMalloc(&s->memory, rows_start + rows_bytes), "allocating the memory") ||
-      failed(cudaStreamCreateWithFlags(&s->stream, cudaStreamNonBlocking), "opening a stream")) {
+      failed(cudaMalloc(&s->memory, rows_start + rows_bytes),
+             "allocating the memory") ||
+      failed(cudaStreamCreateWithFlags(&s->stream, cudaStreamNonBlocking),
+             "opening a stream")) {
     return CUDEFT_ERROR;
   }
-  double2* gpu_row = (double2*) ((char*) s->memory + rows_start);
-  if (failed(cudaMemcpyAsync(gpu_row, row, rows_bytes, cudaMemcpyHostToDevice, s->stream),
-             "copying the spectrum")) {
-    return CUDEFT_ERROR;
-  }
+  double2* gpu_row      = (double2*) ((char*) s->memory + rows_start);
   s->slow_double        = (ratio >= SLOW_DOUBLE_RATIO);
   s->spec.row           = gpu_row;
   s->spec.logk0         = table->logk0;
@@ -1463,16 +1518,16 @@ static int open_state(
   s->spec_float.dk      = (float) table->dk;
   s->spec_float.inv_dk  = (float) table->inv_dk;
   s->spec_float.max_idx = table->max_idx;
-  return CUDEFT_OK;
+  return upload(s, gpu_row, row, rows_bytes);
 }
 
 // ============================================================================
 // [SECTION] THE POWER SPECTRUM
 // ============================================================================
 
-// Start the 64-bit sums of the points first ... first + npoints - 1. hits and
-// cells may be NULL.
-static void start_sum(
+// Start the 64-bit sums of the points first ... first + npoints - 1. cells is
+// NULL except in the rounds that adapt the grid, and hits is NULL in those.
+static int start_sum(
     gpu_state* s,
     const int term,
     const cudeft_lattice& lattice,
@@ -1482,76 +1537,94 @@ static void start_sum(
     double* cells
   )
 {
-  bucket_arrays* g     = (bucket_arrays*) s->memory;
-  const uint64_t many  = (CUDEFT_PMM_2LOOP == term) ? MANY_POINTS : MANY_POINTS_ONE_LOOP;
-  const int samples    = (npoints >= many) ? MANY_SAMPLES : FEW_SAMPLES;
+  bucket_arrays* g    = (bucket_arrays*) s->memory;
+  const int is_2loop  = (CUDEFT_PMM_2LOOP == term);
+  const uint64_t many = is_2loop ? MANY_POINTS : MANY_POINTS_ONE_LOOP;
+  const int samples   = (npoints >= many) ? MANY_SAMPLES : FEW_SAMPLES;
   const dim3 grid(blocks(npoints, samples), CUDEFT_NREP);
-  const bool do_adapt  = (NULL != cells);
-  if (CUDEFT_PMM_2LOOP == term) {
-    sum_two_loops<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(s->spec, &g->bucket, &g->grid,
-      lattice, first, npoints, samples, g->sums, hits, cells, do_adapt);
+  if (is_2loop) {
+    sum_two_loops<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(
+      s->spec, &g->bucket, &g->grid, lattice, first, npoints, samples,
+      g->sums, hits, cells, NULL != cells);
   } else {
-    sum_one_loop<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(CUDEFT_PMM_QUAD == term, s->spec,
-      &g->bucket, &g->grid, lattice, first, npoints, samples, g->sums, hits, cells, do_adapt);
+    sum_one_loop<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(
+      CUDEFT_PMM_QUAD == term, s->spec, &g->bucket, &g->grid, lattice, first,
+      npoints, samples, g->sums, hits, cells, NULL != cells);
   }
+  return check_launch();
 }
 
 // The same sums of two loops in 32 bits, corrected by every CORRECTION_STEP-th
 // sample in both precisions. The samples that need 64 bits go to a list. A
-// chunk has at most as many samples as the list has places. Returns the number
-// of listed samples.
-static uint64_t add_two_loops_mixed(
+// chunk has at most as many samples as the list has places.
+static int add_two_loops_mixed(
     gpu_state* s,
     const cudeft_lattice& lattice,
     const uint64_t first,
-    const uint64_t npoints      // a multiple of CORRECTION_STEP
+    const uint64_t npoints,    // a multiple of CORRECTION_STEP
+    uint64_t* nhard            // output: number of listed samples
   )
 {
-  bucket_arrays* g         = (bucket_arrays*) s->memory;
-  const uint64_t max_chunk = MAX_HARD/CUDEFT_NREP/CORRECTION_STEP*CORRECTION_STEP;
-  uint64_t nhard = 0;
+  bucket_arrays* g = (bucket_arrays*) s->memory;
+  const uint64_t max_chunk = MAX_HARD/CUDEFT_NREP/CORRECTION_STEP
+                             *CORRECTION_STEP;
+  *nhard = 0;
   for (uint64_t offset=0; offset<npoints; offset+=max_chunk) {
     const uint64_t start = first + offset;
-    const uint64_t n     = (npoints - offset < max_chunk) ? npoints - offset : max_chunk;
+    const uint64_t left  = npoints - offset;
+    const uint64_t n     = (left < max_chunk) ? left : max_chunk;
     const int samples    = (n >= MANY_POINTS) ? MANY_SAMPLES : FEW_SAMPLES;
-    cudaMemsetAsync(&g->nhard, 0, sizeof(unsigned int), s->stream);
-    sum_two_loops_32bit<<<dim3(blocks(n, samples), CUDEFT_NREP), THREADS_PER_BLOCK, 0, s->stream>>>(
-      s->spec_float, &g->bucket, &g->grid_32bit, lattice, start, n, samples, g->sums, g->hits,
-      g->hard, &g->nhard);
+    const dim3 grid(blocks(n, samples), CUDEFT_NREP);
+    if (clear(s, &g->nhard, sizeof(g->nhard))) {
+      return CUDEFT_ERROR;
+    }
+    sum_two_loops_32bit<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(
+      s->spec_float, &g->bucket, &g->grid_32bit, lattice, start, n, samples,
+      g->sums, g->hits, g->hard, &g->nhard);
 
     const uint64_t ncorrect = n/CORRECTION_STEP;
     const int per_thread    = (ncorrect >= MANY_CORRECTIONS) ? FEW_SAMPLES : 1;
-    correct_two_loops<<<dim3(blocks(ncorrect, per_thread), CUDEFT_NREP), THREADS_PER_BLOCK, 0, s->stream>>>(
-      s->spec, s->spec_float, &g->bucket, &g->grid, &g->grid_32bit, lattice, start, ncorrect, per_thread,
-      g->sums);
+    const dim3 correction(blocks(ncorrect, per_thread), CUDEFT_NREP);
+    correct_two_loops<<<correction, THREADS_PER_BLOCK, 0, s->stream>>>(
+      s->spec, s->spec_float, &g->bucket, &g->grid, &g->grid_32bit, lattice,
+      start, ncorrect, per_thread, g->sums);
 
     unsigned int listed = 0;
-    cudaMemcpyAsync(&listed, &g->nhard, sizeof(listed), cudaMemcpyDeviceToHost, s->stream);
-    cudaStreamSynchronize(s->stream);
-    nhard += listed;
-    if (listed > 0) {
-      int samples_hard = 1;
-      if (listed >= MANY_HARD) {
-        samples_hard = 8;
-      } else if (listed >= SOME_HARD) {
-        samples_hard = 4;
-      }
-      sum_two_loops_hard<<<dim3(blocks(listed, samples_hard)), THREADS_PER_BLOCK, 0, s->stream>>>(
-        s->spec, &g->bucket, &g->grid, lattice, g->hard, listed, samples_hard, g->sums, g->hits);
+    if (check_launch() ||
+        download(s, &listed, &g->nhard, sizeof(listed)) ||
+        wait_for(s)) {
+      return CUDEFT_ERROR;
+    }
+    *nhard += listed;
+    if (0 == listed) {
+      continue;
+    }
+    int samples_hard = 1;
+    if (listed >= MANY_HARD) {
+      samples_hard = 8;
+    } else if (listed >= SOME_HARD) {
+      samples_hard = 4;
+    }
+    const dim3 list(blocks(listed, samples_hard));
+    sum_two_loops_hard<<<list, THREADS_PER_BLOCK, 0, s->stream>>>(
+      s->spec, &g->bucket, &g->grid, lattice, g->hard, listed, samples_hard,
+      g->sums, g->hits);
+    if (check_launch()) {
+      return CUDEFT_ERROR;
     }
   }
-  return nhard;
+  return CUDEFT_OK;
 }
 
 // All wavenumbers of one bucket, as integrate of batch.c
-static void integrate_bucket(
+static int integrate_bucket(
     gpu_state* s,
     const cudeft_spectrum* table,
     const cudeft_pmm_request* request,
     const cudeft_options* options,
-    const int* wavenumber,       // their numbers in the request [nk]
+    const int* wavenumber,     // their numbers in the request [nk]
     const int nk,
-    double* results              // output, of the whole request
+    double* results            // output, of the whole request
   )
 {
   bucket_arrays* g        = (bucket_arrays*) s->memory;
@@ -1571,44 +1644,53 @@ static void integrate_bucket(
   for (int i=0; i<nk; i++) {
     logk[i]     = request->logk_eval[wavenumber[i]];
     P_k[i]      = exp(cudeft_spectrum_logp(table, logk[i]));
-    x.epsabs[i] = options->epsabs_scale ? options->epsabs*P_k[i] : options->epsabs;
     x.active[i] = i;
+    x.epsabs[i] = options->epsabs;
+    if (options->epsabs_scale) {
+      x.epsabs[i] = options->epsabs*P_k[i];
+    }
   }
 
   gpu_bucket bucket;
   cudeft_grid grid;
-  grid_float grid32;
+  grid_float grid_32bit;
   cudeft_lattice lattice;
-  const size_t cells_bytes = (size_t) ndim*CUDEFT_GRID_NCELLS*sizeof(double);
-  size_t sums_bytes        = (size_t) CUDEFT_NREP*nk*sizeof(double);
+  const size_t cells_bytes = ndim*CUDEFT_GRID_NCELLS*sizeof(double);
+  size_t sums_bytes        = CUDEFT_NREP*nk*sizeof(double);
 
   // --- 1. ADAPT THE IMPORTANCE GRID ---
   cudeft_make_uniform_grid(&grid);
-  cudeft_fill_bucket(&bucket.b, logk, P_k, x.active, nk, NULL, CUDEFT_LOG_QMIN, log_cutoff);
+  cudeft_fill_bucket(&bucket.b, logk, P_k, x.active, nk, NULL,
+                     CUDEFT_LOG_QMIN, log_cutoff);
   complete_bucket(&bucket);
   for (int a=0; a<rounds.nadapt; a++) {
     cudeft_make_lattice(&lattice, ndim, rounds.seed, (uint64_t) (a + 1));
-    cudaMemcpyAsync(&g->bucket, &bucket, sizeof(bucket), cudaMemcpyHostToDevice, s->stream);
-    cudaMemcpyAsync(&g->grid, &grid, sizeof(grid), cudaMemcpyHostToDevice, s->stream);
-    cudaMemsetAsync(g->sums, 0, sums_bytes, s->stream);
-    cudaMemsetAsync(g->cells, 0, cells_bytes, s->stream);
-    start_sum(s, term, lattice, 0, rounds.npoints, NULL, g->cells);
-    cudaMemcpyAsync(sums, g->sums, sums_bytes, cudaMemcpyDeviceToHost, s->stream);
-    cudaMemcpyAsync(cells, g->cells, cells_bytes, cudaMemcpyDeviceToHost, s->stream);
-    cudaStreamSynchronize(s->stream);
-
+    if (upload(s, &g->bucket, &bucket, sizeof(bucket)) ||
+        upload(s, &g->grid, &grid, sizeof(grid)) ||
+        clear(s, g->sums, sums_bytes) ||
+        clear(s, g->cells, cells_bytes) ||
+        start_sum(s, term, lattice, 0, rounds.npoints, NULL, g->cells) ||
+        download(s, sums, g->sums, sums_bytes) ||
+        download(s, cells, g->cells, cells_bytes) ||
+        wait_for(s)) {
+      return CUDEFT_ERROR;
+    }
     adapt_grid(&grid, ndim, cells);
     for (int i=0; i<nk; i++) {
       double value = 0.0;
       cudeft_replicate_error(sums + i, nk, rounds.npoints, &value);
-      weight[i] = cudeft_adapt_weight(cudeft_allowed_error(value, options->epsrel, x.epsabs[i]));
+      weight[i] = cudeft_adapt_weight(
+        cudeft_allowed_error(value, options->epsrel, x.epsabs[i]));
     }
-    cudeft_fill_bucket(&bucket.b, logk, P_k, x.active, nk, weight, CUDEFT_LOG_QMIN, log_cutoff);
+    cudeft_fill_bucket(&bucket.b, logk, P_k, x.active, nk, weight,
+                       CUDEFT_LOG_QMIN, log_cutoff);
     complete_bucket(&bucket);
   }
-  make_grid_float(&grid, &grid32);
-  cudaMemcpyAsync(&g->grid, &grid, sizeof(grid), cudaMemcpyHostToDevice, s->stream);
-  cudaMemcpyAsync(&g->grid_32bit, &grid32, sizeof(grid32), cudaMemcpyHostToDevice, s->stream);
+  make_grid_float(&grid, &grid_32bit);
+  if (upload(s, &g->grid, &grid, sizeof(grid)) ||
+      upload(s, &g->grid_32bit, &grid_32bit, sizeof(grid_32bit))) {
+    return CUDEFT_ERROR;
+  }
 
   // --- 2. ADD SAMPLES UNTIL EVERY ERROR IS ALLOWED ---
   // The mixed sum corrects every CORRECTION_STEP-th sample, so the rounds of
@@ -1616,72 +1698,90 @@ static void integrate_bucket(
   int is_mixed = 0;
   if (CUDEFT_PMM_2LOOP == term) {
     rounds.max_points -= rounds.max_points % CORRECTION_STEP;
-    is_mixed = s->slow_double && (log_cutoff - logk[nk - 1] <= MAX_LN_CUTOFF_MIXED);
+    is_mixed = s->slow_double &&
+               (log_cutoff - logk[nk - 1] <= MAX_LN_CUTOFF_MIXED);
   }
   cudeft_make_lattice(&lattice, ndim, rounds.seed, 0);
   uint64_t done = 0;
   uint64_t goal = rounds.first_goal;
   while (x.nactive > 0 && done < rounds.max_points) {
-    const uint64_t npoints = goal - done;
-    sums_bytes = (size_t) CUDEFT_NREP*x.nactive*sizeof(double);
-    cudeft_fill_bucket(&bucket.b, logk, P_k, x.active, x.nactive, NULL, CUDEFT_LOG_QMIN, log_cutoff);
+    const uint64_t npoints  = goal - done;
+    const size_t hits_bytes = x.nactive*sizeof(unsigned int);
+    uint64_t nhard          = 0;
+    int status              = CUDEFT_OK;
+    sums_bytes = CUDEFT_NREP*x.nactive*sizeof(double);
+    cudeft_fill_bucket(&bucket.b, logk, P_k, x.active, x.nactive, NULL,
+                       CUDEFT_LOG_QMIN, log_cutoff);
     complete_bucket(&bucket);
-    cudaMemcpyAsync(&g->bucket, &bucket, sizeof(bucket), cudaMemcpyHostToDevice, s->stream);
-    cudaMemsetAsync(g->sums, 0, sums_bytes, s->stream);
-    cudaMemsetAsync(g->hits, 0, x.nactive*sizeof(unsigned int), s->stream);
-    if (is_mixed) {
-      const uint64_t nhard = add_two_loops_mixed(s, lattice, done, npoints);
-      if (0 == done && nhard > (npoints*CUDEFT_NREP*MAX_HARD_PERCENT)/100ULL) {
-        is_mixed = 0;
-      }
-    } else {
-      start_sum(s, term, lattice, done, npoints, g->hits, NULL);
+    if (upload(s, &g->bucket, &bucket, sizeof(bucket)) ||
+        clear(s, g->sums, sums_bytes) ||
+        clear(s, g->hits, hits_bytes)) {
+      return CUDEFT_ERROR;
     }
-    cudaMemcpyAsync(sums, g->sums, sums_bytes, cudaMemcpyDeviceToHost, s->stream);
-    cudaMemcpyAsync(hits, g->hits, x.nactive*sizeof(unsigned int), cudaMemcpyDeviceToHost, s->stream);
-    cudaStreamSynchronize(s->stream);
+    if (is_mixed) {
+      status = add_two_loops_mixed(s, lattice, done, npoints, &nhard);
+    } else {
+      status = start_sum(s, term, lattice, done, npoints, g->hits, NULL);
+    }
+    if (CUDEFT_OK != status ||
+        download(s, sums, g->sums, sums_bytes) ||
+        download(s, hits, g->hits, hits_bytes) ||
+        wait_for(s)) {
+      return CUDEFT_ERROR;
+    }
+    if (0 == done && nhard > (npoints*CUDEFT_NREP*MAX_HARD_PERCENT)/100ULL) {
+      is_mixed = 0;
+    }
     done = goal;
-    goal = finish_round(&x, sums, 1, x.nactive, hits, options->epsrel, done, rounds.max_points);
+    goal = finish_round(&x, sums, 1, x.nactive, hits, options->epsrel, done,
+                        rounds.max_points);
   }
   for (int i=0; i<nk; i++) {
     results[wavenumber[i]] = x.result[i];
   }
+  return CUDEFT_OK;
 }
 
-// All buckets, with WORKERS_PER_GPU threads for each GPU
+// All buckets, with WORKERS_PER_GPU threads for each GPU. A worker stops after
+// an error, and the reduction passes it on.
 static int integrate_buckets(
     const cudeft_pmm_request* request,
     const cudeft_options* options,
     const cudeft_spectrum* table,
-    const double2* row,          // make_spectrum_rows
-    const int* order,            // wavenumbers by size [nk]
-    const int* first,            // first of each bucket [nbuckets + 1]
+    const double2* row,        // see make_spectrum_rows
+    const int* order,          // wavenumbers by size [nk]
+    const int* first,          // first of each bucket [nbuckets + 1]
     const int nbuckets,
     double* results
   )
 {
   int ngpus = 0;
-  if (failed(cudaGetDeviceCount(&ngpus), "counting the GPUs") || 0 == ngpus) {
+  if (failed(cudaGetDeviceCount(&ngpus), "counting the GPUs")) {
     return CUDEFT_ERROR;
   }
   int nworkers = ngpus*WORKERS_PER_GPU;
   nworkers     = (nworkers > nbuckets) ? nbuckets : nworkers;
-  // One loop and quad have no hard samples and no list of them.
-  const size_t bytes = (CUDEFT_PMM_2LOOP == request->term) ? sizeof(bucket_arrays)
-                                                           : offsetof(bucket_arrays, hard);
+  // One loop and quad need no list of hard samples.
+  size_t bytes = offsetof(bucket_arrays, hard);
+  if (CUDEFT_PMM_2LOOP == request->term) {
+    bytes = sizeof(bucket_arrays);
+  }
+
   int status = CUDEFT_OK;
   #pragma omp parallel num_threads(nworkers) reduction(|:status)
   {
     gpu_state state;
-    status = open_state(&state, omp_get_thread_num() % ngpus, bytes, table, row, request->nrows);
+    status = open_state(&state, omp_get_thread_num() % ngpus, bytes, table,
+                        row, request->nrows);
     #pragma omp for schedule(dynamic,1)
     for (int b=0; b<nbuckets; b++) {
       if (CUDEFT_OK == status) {
-        integrate_bucket(&state, table, request, options, order + first[b],
-          first[b + 1] - first[b], results);
+        status = integrate_bucket(&state, table, request, options,
+                                  order + first[b], first[b + 1] - first[b],
+                                  results);
       }
     }
-    close_state(&state);
+    status |= close_state(&state);
   }
   return status;
 }
@@ -1690,14 +1790,34 @@ static int integrate_buckets(
 // [SECTION] THE BISPECTRUM
 // ============================================================================
 
-// The same as add_two_loops_mixed, for all active triangles
-static void add_bispectrum_mixed(
+static int start_bispectrum_sum(
     gpu_state* s,
     const cudeft_lattice& lattice,
     const double lnq_range,
     const int nactive,
     const uint64_t first,
-    const uint64_t npoints       // a multiple of CORRECTION_STEP
+    const uint64_t npoints,
+    double* cells              // NULL except to adapt the grids
+  )
+{
+  bispectrum_arrays* g = (bispectrum_arrays*) s->memory;
+  const int samples    = (npoints >= MANY_POINTS) ? MANY_SAMPLES : FEW_SAMPLES;
+  const dim3 grid(blocks(npoints, samples), nactive*CUDEFT_NREP);
+  sum_bispectrum<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(
+    s->spec, g->in.triangle, g->in.grid, g->active, CUDEFT_LOG_QMIN,
+    lnq_range, lattice, first, npoints, samples, g->sums, cells,
+    NULL != cells);
+  return check_launch();
+}
+
+// The same as add_two_loops_mixed, for all active triangles
+static int add_bispectrum_mixed(
+    gpu_state* s,
+    const cudeft_lattice& lattice,
+    const double lnq_range,
+    const int nactive,
+    const uint64_t first,
+    const uint64_t npoints     // a multiple of CORRECTION_STEP
   )
 {
   bispectrum_arrays* g      = (bispectrum_arrays*) s->memory;
@@ -1705,61 +1825,86 @@ static void add_bispectrum_mixed(
   const uint64_t max_chunk  = MAX_HARD/nslots/CORRECTION_STEP*CORRECTION_STEP;
   for (uint64_t offset=0; offset<npoints; offset+=max_chunk) {
     const uint64_t start = first + offset;
-    const uint64_t n     = (npoints - offset < max_chunk) ? npoints - offset : max_chunk;
+    const uint64_t left  = npoints - offset;
+    const uint64_t n     = (left < max_chunk) ? left : max_chunk;
     const int samples    = (n >= MANY_POINTS) ? MANY_SAMPLES : FEW_SAMPLES;
-    cudaMemsetAsync(&g->nhard, 0, sizeof(unsigned int), s->stream);
-    sum_bispectrum_32bit<<<dim3(blocks(n, samples), nslots), THREADS_PER_BLOCK, 0, s->stream>>>(
-      s->spec_float, g->in.triangle_32bit, g->in.grid_32bit, g->active, (float) CUDEFT_LOG_QMIN, (float) lnq_range,
-      lattice, start, n, samples, g->sums, g->hard, &g->nhard);
+    const dim3 grid(blocks(n, samples), nslots);
+    if (clear(s, &g->nhard, sizeof(g->nhard))) {
+      return CUDEFT_ERROR;
+    }
+    sum_bispectrum_32bit<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(
+      s->spec_float, g->in.triangle_32bit, g->in.grid_32bit, g->active,
+      (float) CUDEFT_LOG_QMIN, (float) lnq_range, lattice, start, n, samples,
+      g->sums, g->hard, &g->nhard);
 
     const uint64_t ncorrect = n/CORRECTION_STEP;
     const int per_thread    = (ncorrect >= MANY_CORRECTIONS) ? FEW_SAMPLES : 1;
-    correct_bispectrum<<<dim3(blocks(ncorrect, per_thread), nslots), THREADS_PER_BLOCK, 0, s->stream>>>(
-      s->spec, s->spec_float, g->in.triangle, g->in.triangle_32bit, g->in.grid, g->in.grid_32bit, g->active,
-      CUDEFT_LOG_QMIN, lnq_range, lattice, start, ncorrect, per_thread, g->sums);
+    const dim3 correction(blocks(ncorrect, per_thread), nslots);
+    correct_bispectrum<<<correction, THREADS_PER_BLOCK, 0, s->stream>>>(
+      s->spec, s->spec_float, g->in.triangle, g->in.triangle_32bit,
+      g->in.grid, g->in.grid_32bit, g->active, CUDEFT_LOG_QMIN, lnq_range,
+      lattice, start, ncorrect, per_thread, g->sums);
 
     unsigned int listed = 0;
-    cudaMemcpyAsync(&listed, &g->nhard, sizeof(listed), cudaMemcpyDeviceToHost, s->stream);
-    cudaStreamSynchronize(s->stream);
-    if (listed > 0) {
-      sum_bispectrum_hard<<<dim3(blocks(listed, 1)), THREADS_PER_BLOCK, 0, s->stream>>>(
-        s->spec, g->in.triangle, g->in.grid, g->active, CUDEFT_LOG_QMIN, lnq_range, lattice,
-        g->hard, listed, g->sums);
+    if (check_launch() ||
+        download(s, &listed, &g->nhard, sizeof(listed)) ||
+        wait_for(s)) {
+      return CUDEFT_ERROR;
+    }
+    if (0 == listed) {
+      continue;
+    }
+    const dim3 list(blocks(listed, 1));
+    sum_bispectrum_hard<<<list, THREADS_PER_BLOCK, 0, s->stream>>>(
+      s->spec, g->in.triangle, g->in.grid, g->active, CUDEFT_LOG_QMIN,
+      lnq_range, lattice, g->hard, listed, g->sums);
+    if (check_launch()) {
+      return CUDEFT_ERROR;
     }
   }
+  return CUDEFT_OK;
 }
 
 // At most MAX_TRIANGLES triangles, starting with triangle first of the request
-static void integrate_triangles(
+static int integrate_triangles(
     gpu_state* s,
-    bispectrum_host* host,       // workspace
+    bispectrum_host* host,     // workspace
     const cudeft_bispec_request* request,
     const cudeft_options* options,
     const cudeft_spectrum* table,
     const int first,
     const int n,
-    double* results
+    double* results            // output, of the whole request
   )
 {
   bispectrum_arrays* g    = (bispectrum_arrays*) s->memory;
   triangle_arrays* in     = &host->in;
   integral_set* x         = &host->set;
   const double lnq_range  = log(request->lambda) - CUDEFT_LOG_QMIN;
-  const size_t cells_step = 3*CUDEFT_GRID_NCELLS;
+  const size_t ncells     = 3*CUDEFT_GRID_NCELLS;
+  const size_t grid_bytes = n*sizeof(cudeft_grid);
   memset(x, 0, sizeof(*x));
   x->nactive = n;
   for (int i=0; i<n; i++) {
-    in->triangle[i] = cudeft_make_triangle(table, request->logk1_eval[first + i],
-      request->logk2_eval[first + i], request->k2_theta_eval[first + i]);
+    in->triangle[i] = cudeft_make_triangle(table,
+                                           request->logk1_eval[first + i],
+                                           request->logk2_eval[first + i],
+                                           request->k2_theta_eval[first + i]);
     make_triangle_float(&in->triangle[i], &in->triangle_32bit[i]);
     cudeft_make_uniform_grid(&in->grid[i]);
-    const double tree = cudeft_eval_bispec_tree(&in->triangle[i], CUDEFT_BISPEC_0LOOP);
-    x->epsabs[i] = options->epsabs_scale ? options->epsabs*fabs(tree) : options->epsabs;
     x->active[i] = i;
+    x->epsabs[i] = options->epsabs;
+    if (options->epsabs_scale) {
+      x->epsabs[i] = options->epsabs*fabs(
+        cudeft_eval_bispec_tree(&in->triangle[i], CUDEFT_BISPEC_0LOOP));
+    }
   }
-  cudaMemcpyAsync(g->in.triangle, in->triangle, n*sizeof(cudeft_triangle), cudaMemcpyHostToDevice, s->stream);
-  cudaMemcpyAsync(g->in.triangle_32bit, in->triangle_32bit, n*sizeof(triangle_float), cudaMemcpyHostToDevice, s->stream);
-  cudaMemcpyAsync(g->active, x->active, n*sizeof(int), cudaMemcpyHostToDevice, s->stream);
+  if (upload(s, g->in.triangle, in->triangle, n*sizeof(cudeft_triangle)) ||
+      upload(s, g->in.triangle_32bit, in->triangle_32bit,
+             n*sizeof(triangle_float)) ||
+      upload(s, g->active, x->active, n*sizeof(int))) {
+    return CUDEFT_ERROR;
+  }
 
   // --- 1. ADAPT THE IMPORTANCE GRIDS ---
   cudeft_rounds rounds = cudeft_make_rounds(3, options->n_calls);
@@ -1767,23 +1912,26 @@ static void integrate_triangles(
   cudeft_lattice lattice;
   for (int a=0; a<rounds.nadapt; a++) {
     cudeft_make_lattice(&lattice, 3, rounds.seed, (uint64_t) (a + 1));
-    cudaMemcpyAsync(g->in.grid, in->grid, n*sizeof(cudeft_grid), cudaMemcpyHostToDevice, s->stream);
-    cudaMemsetAsync(g->sums, 0, (size_t) n*CUDEFT_NREP*sizeof(double), s->stream);
-    cudaMemsetAsync(g->cells, 0, n*cells_step*sizeof(double), s->stream);
-    sum_bispectrum<<<dim3(blocks(rounds.npoints, FEW_SAMPLES), n*CUDEFT_NREP), THREADS_PER_BLOCK, 0, s->stream>>>(
-      s->spec, g->in.triangle, g->in.grid, g->active, CUDEFT_LOG_QMIN, lnq_range, lattice, 0, rounds.npoints,
-      FEW_SAMPLES, g->sums, g->cells, true);
-    cudaMemcpyAsync(host->cells, g->cells, n*cells_step*sizeof(double), cudaMemcpyDeviceToHost, s->stream);
-    cudaStreamSynchronize(s->stream);
+    if (upload(s, g->in.grid, in->grid, grid_bytes) ||
+        clear(s, g->sums, n*CUDEFT_NREP*sizeof(double)) ||
+        clear(s, g->cells, n*ncells*sizeof(double)) ||
+        start_bispectrum_sum(s, lattice, lnq_range, n, 0, rounds.npoints,
+                             g->cells) ||
+        download(s, host->cells, g->cells, n*ncells*sizeof(double)) ||
+        wait_for(s)) {
+      return CUDEFT_ERROR;
+    }
     for (int i=0; i<n; i++) {
-      adapt_grid(&in->grid[i], 3, host->cells + i*cells_step);
+      adapt_grid(&in->grid[i], 3, host->cells + i*ncells);
     }
   }
   for (int i=0; i<n; i++) {
     make_grid_float(&in->grid[i], &in->grid_32bit[i]);
   }
-  cudaMemcpyAsync(g->in.grid, in->grid, n*sizeof(cudeft_grid), cudaMemcpyHostToDevice, s->stream);
-  cudaMemcpyAsync(g->in.grid_32bit, in->grid_32bit, n*sizeof(grid_float), cudaMemcpyHostToDevice, s->stream);
+  if (upload(s, g->in.grid, in->grid, grid_bytes) ||
+      upload(s, g->in.grid_32bit, in->grid_32bit, n*sizeof(grid_float))) {
+    return CUDEFT_ERROR;
+  }
 
   // --- 2. ADD SAMPLES UNTIL EVERY ERROR IS ALLOWED ---
   cudeft_make_lattice(&lattice, 3, rounds.seed, 0);
@@ -1791,25 +1939,32 @@ static void integrate_triangles(
   uint64_t goal = rounds.first_goal;
   while (x->nactive > 0 && done < rounds.max_points) {
     const uint64_t npoints  = goal - done;
-    const size_t sums_bytes = (size_t) x->nactive*CUDEFT_NREP*sizeof(double);
-    cudaMemcpyAsync(g->active, x->active, x->nactive*sizeof(int), cudaMemcpyHostToDevice, s->stream);
-    cudaMemsetAsync(g->sums, 0, sums_bytes, s->stream);
-    if (s->slow_double) {
-      add_bispectrum_mixed(s, lattice, lnq_range, x->nactive, done, npoints);
-    } else {
-      const int samples = (npoints >= MANY_POINTS) ? MANY_SAMPLES : FEW_SAMPLES;
-      sum_bispectrum<<<dim3(blocks(npoints, samples), x->nactive*CUDEFT_NREP), THREADS_PER_BLOCK, 0, s->stream>>>(
-        s->spec, g->in.triangle, g->in.grid, g->active, CUDEFT_LOG_QMIN, lnq_range, lattice, done, npoints,
-        samples, g->sums, NULL, false);
+    const size_t sums_bytes = x->nactive*CUDEFT_NREP*sizeof(double);
+    int status = CUDEFT_OK;
+    if (upload(s, g->active, x->active, x->nactive*sizeof(int)) ||
+        clear(s, g->sums, sums_bytes)) {
+      return CUDEFT_ERROR;
     }
-    cudaMemcpyAsync(host->sums, g->sums, sums_bytes, cudaMemcpyDeviceToHost, s->stream);
-    cudaStreamSynchronize(s->stream);
+    if (s->slow_double) {
+      status = add_bispectrum_mixed(s, lattice, lnq_range, x->nactive, done,
+                                    npoints);
+    } else {
+      status = start_bispectrum_sum(s, lattice, lnq_range, x->nactive, done,
+                                    npoints, NULL);
+    }
+    if (CUDEFT_OK != status ||
+        download(s, host->sums, g->sums, sums_bytes) ||
+        wait_for(s)) {
+      return CUDEFT_ERROR;
+    }
     done = goal;
-    goal = finish_round(x, host->sums, CUDEFT_NREP, 1, NULL, options->epsrel, done, rounds.max_points);
+    goal = finish_round(x, host->sums, CUDEFT_NREP, 1, NULL, options->epsrel,
+                        done, rounds.max_points);
   }
   for (int i=0; i<n; i++) {
     results[first + i] = x->result[i];
   }
+  return CUDEFT_OK;
 }
 
 // ============================================================================
@@ -1828,20 +1983,24 @@ extern "C" int cudeft_gpu_pmm_batch(
     double* results
   )
 {
-  int status = CUDEFT_ERROR;
   cudeft_spectrum table;
-  if (CUDEFT_OK != cudeft_spectrum_init(&table, request->log_klin, request->log_plin, request->nrows)) {
+  if (CUDEFT_OK != cudeft_spectrum_init(&table, request->log_klin,
+                                        request->log_plin, request->nrows)) {
     return CUDEFT_ERROR;
   }
-  double2* row = make_spectrum_rows(&table, request->nrows);
-  int* order   = (int*) malloc((size_t) request->nk*sizeof(int));
-  int* first   = (int*) malloc(((size_t) request->nk + 1)*sizeof(int));
+  int status     = CUDEFT_ERROR;
+  const size_t n = request->nk;
+  double2* row   = make_spectrum_rows(&table, request->nrows);
+  int* order     = (int*) malloc(n*sizeof(int));
+  int* first     = (int*) malloc((n + 1)*sizeof(int));
   if (NULL == row || NULL == order || NULL == first) {
     log_error("cudeft CUDA: no memory for %d wavenumbers", request->nk);
   } else {
-    const int nbuckets = cudeft_make_buckets(request->logk_eval, request->nk, order, first);
+    const int nbuckets = cudeft_make_buckets(request->logk_eval, request->nk,
+                                             order, first);
     if (nbuckets > 0) {
-      status = integrate_buckets(request, options, &table, row, order, first, nbuckets, results);
+      status = integrate_buckets(request, options, &table, row, order, first,
+                                 nbuckets, results);
     }
   }
   free(row);
@@ -1857,24 +2016,29 @@ extern "C" int cudeft_gpu_bispec_1loop_batch(
     double* results
   )
 {
-  int status = CUDEFT_ERROR;
   cudeft_spectrum table;
-  if (CUDEFT_OK != cudeft_spectrum_init(&table, request->log_klin, request->log_plin, request->nrows)) {
+  if (CUDEFT_OK != cudeft_spectrum_init(&table, request->log_klin,
+                                        request->log_plin, request->nrows)) {
     return CUDEFT_ERROR;
   }
+  int status            = CUDEFT_ERROR;
   double2* row          = make_spectrum_rows(&table, request->nrows);
   bispectrum_host* host = (bispectrum_host*) malloc(sizeof(bispectrum_host));
   if (NULL == row || NULL == host) {
     log_error("cudeft CUDA: no memory for %d triangles", request->ntri);
   } else {
     gpu_state state;
-    status = open_state(&state, 0, sizeof(bispectrum_arrays), &table, row, request->nrows);
-    for (int first=0; first<request->ntri && CUDEFT_OK == status; first+=MAX_TRIANGLES) {
+    status = open_state(&state, 0, sizeof(bispectrum_arrays), &table, row,
+                        request->nrows);
+    for (int first=0; first<request->ntri; first+=MAX_TRIANGLES) {
       const int left = request->ntri - first;
       const int n    = (left < MAX_TRIANGLES) ? left : MAX_TRIANGLES;
-      integrate_triangles(&state, host, request, options, &table, first, n, results);
+      if (CUDEFT_OK == status) {
+        status = integrate_triangles(&state, host, request, options, &table,
+                                     first, n, results);
+      }
     }
-    close_state(&state);
+    status |= close_state(&state);
   }
   free(row);
   free(host);
