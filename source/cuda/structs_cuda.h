@@ -7,21 +7,17 @@
 // structs_cuda.h: the constants and structs of the CUDA code
 // ---------------------------------------------------------------------------
 
-static constexpr int NREP          = 16;
-static constexpr int GRID_NCELLS   = 64;
-static constexpr int MAX_BATCH_K   = 64;
-static constexpr int BLOCK_THREADS = 128;
-static constexpr int NUM_WARPS     = BLOCK_THREADS / 32;
-static constexpr int MLMC_STRIDE   = 64;  // 1-in-64 exact FP64 control-variate sublattice (100% active lanes!)
-static constexpr int MLMC_MASK     = MLMC_STRIDE - 1;
-static constexpr uint32_t MAX_HARD_CAP = 2097152u; // 16 MB compacted hard buffer (chunks guarantee zero overflow)
-
-#define MAX_HORNER 0.10  // |u| up to which exp(u) is a polynomial
+#define THREADS_PER_BLOCK 128  // threads of every block
+#define WARPS_PER_BLOCK (THREADS_PER_BLOCK/32)
+#define CORRECTION_STEP 64     // one sample in 64 corrects the 32-bit sums
+#define MAX_HARD 2097152u      // length of the list of the hard samples
+#define MAX_HORNER 0.10        // |u| up to which linear_spectrum_double
+                               // computes exp(u) with a polynomial
 
 // The importance grid in 32 bits
 typedef struct
 {
-  float edge[CUDEFT_MAX_NDIM][GRID_NCELLS + 1];
+  float edge[CUDEFT_MAX_NDIM][CUDEFT_GRID_NCELLS + 1];
 } grid_float;
 
 // The linear spectrum in 64 bits
@@ -46,15 +42,15 @@ typedef struct
 
 // Active-k descriptor stored in device memory and cooperatively loaded into __shared__
 // (keeps kernel parameter block < 1 KB for CUDA 11.x+ compatibility and lower launch overhead!)
-struct BatchKDesc {
+struct gpu_bucket {
   int nk;
-  double logk[MAX_BATCH_K];
-  double k3[MAX_BATCH_K];
-  double k6[MAX_BATCH_K];
-  double P_k[MAX_BATCH_K];
-  double adapt_w[MAX_BATCH_K];
-  float  logk_f[MAX_BATCH_K];
-  float  log_Pk_f[MAX_BATCH_K];
+  double logk[CUDEFT_MAX_BATCH_K];
+  double k3[CUDEFT_MAX_BATCH_K];
+  double k6[CUDEFT_MAX_BATCH_K];
+  double P_k[CUDEFT_MAX_BATCH_K];
+  double adapt_w[CUDEFT_MAX_BATCH_K];
+  float  logk_f[CUDEFT_MAX_BATCH_K];
+  float  log_Pk_f[CUDEFT_MAX_BATCH_K];
   double lnr_lo;
   double lnr_hi;
   double L;
@@ -67,7 +63,7 @@ struct BatchKDesc {
 };
 
 // Pre-rescaled FP32 bispectrum triangle descriptor (eliminates ~25 divisions/logs/casts per sample!)
-struct BispecTriangle32 {
+struct triangle_float {
   float inv_k1;
   float lnk1;
   float k2x, k2z;

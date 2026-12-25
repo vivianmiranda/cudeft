@@ -43,14 +43,14 @@ static void make_grid_float(
   )
 {
   for (int d=0; d<CUDEFT_MAX_NDIM; d++) {
-    for (int c=0; c<=GRID_NCELLS; c++) {
+    for (int c=0; c<=CUDEFT_GRID_NCELLS; c++) {
       out->edge[d][c] = (float) grid->edge[d][c];
     }
   }
 }
 
-static inline BispecTriangle32 make_bispec_triangle32(const cudeft_triangle& t) {
-  BispecTriangle32 s{};
+static inline triangle_float make_bispec_triangle32(const cudeft_triangle& t) {
+  triangle_float s{};
   const double inv_k = 1.0 / t.k1;
   const double inv_k2 = inv_k * inv_k;
   const double pscale = 1.0 / std::max(1.0, t.P1 + t.P2 + t.P3);
@@ -146,7 +146,7 @@ static __device__ __forceinline__ void load_shared(
   uint32_t* to         = (uint32_t*) target;
   const uint32_t* from = (const uint32_t*) source;
   const int nwords     = bytes/(int) sizeof(uint32_t);
-  for (int i=t; i<nwords; i+=BLOCK_THREADS) {
+  for (int i=t; i<nwords; i+=THREADS_PER_BLOCK) {
     to[i] = __ldg(&from[i]);
   }
 }
@@ -168,16 +168,16 @@ static __device__ __forceinline__ void map_point_double(
   for (int d=0; d<ndim; d++) {
     const uint64_t position = lattice.shift[r][d] + idx*lattice.alpha[d];
     const double u = ((double) (position >> 12) + 0.5)*(1.0/4503599627370496.0);
-    const double s = u*(double) GRID_NCELLS;
+    const double s = u*(double) CUDEFT_GRID_NCELLS;
     int c = (int) s;
-    if (c >= GRID_NCELLS) {
-      c = GRID_NCELLS - 1;
+    if (c >= CUDEFT_GRID_NCELLS) {
+      c = CUDEFT_GRID_NCELLS - 1;
     }
     const double low   = grid.edge[d][c];
     const double width = grid.edge[d][c + 1] - low;
     x[d]       = fma(s - (double) c, width, low);
     cell[d]    = c;
-    *jacobian *= width*(double) GRID_NCELLS;
+    *jacobian *= width*(double) CUDEFT_GRID_NCELLS;
   }
 }
 
@@ -197,15 +197,15 @@ static __device__ __forceinline__ void map_point_float(
   for (int d=0; d<ndim; d++) {
     const uint64_t position = lattice.shift[r][d] + idx*lattice.alpha[d];
     const float u = ((float) (uint32_t) (position >> 40) + 0.5f)*(1.0f/16777216.0f);
-    const float s = u*(float) GRID_NCELLS;
+    const float s = u*(float) CUDEFT_GRID_NCELLS;
     int c = __float2int_rd(s);
-    if (c >= GRID_NCELLS) {
-      c = GRID_NCELLS - 1;
+    if (c >= CUDEFT_GRID_NCELLS) {
+      c = CUDEFT_GRID_NCELLS - 1;
     }
     const float low   = grid.edge[d][c];
     const float width = grid.edge[d][c + 1] - low;
     x[d]       = fmaf(s - (float) c, width, low);
-    *jacobian *= width*(float) GRID_NCELLS;
+    *jacobian *= width*(float) CUDEFT_GRID_NCELLS;
   }
 }
 
@@ -216,7 +216,7 @@ static __device__ __forceinline__ void map_point_float(
 //     discontinuity at mu = 1/(2r) while preserving 100% pointwise IR cancellation for r <= 0.5!
 //  2) Antithetic mu pairing (mu and 1 - mu at the same lnr) cuts linear mu-variation variance
 //     for free while reusing rv, r2, P_q!
-//  3) Shared-memory BatchKDesc + cudeft_grid keeps kernel parameters < 512 bytes.
+//  3) Shared-memory gpu_bucket + cudeft_grid keeps kernel parameters < 512 bytes.
 // -----------------------------------------------------------------------------
 
 __device__ __forceinline__ void eval_1loop_mu_point(
@@ -244,10 +244,10 @@ __device__ __forceinline__ void eval_1loop_mu_point(
   *k_f3 = is_quad ? 0.0 : (6.0 * spt_fast::f3_closed_from_dots(1.0, r2, rd_p));
 }
 
-__global__ void qmc_1loop_batch_kernel(
+__global__ void sum_one_loop(
     int is_quad,
     spectrum_double spec,
-    const BatchKDesc* __restrict__ d_bk,
+    const gpu_bucket* __restrict__ d_bk,
     const cudeft_grid* __restrict__ d_grid,
     cudeft_lattice lat,
     uint64_t i_start,
@@ -258,10 +258,10 @@ __global__ void qmc_1loop_batch_kernel(
     double* __restrict__ d_cells,
     bool do_adapt)
 {
-  __shared__ BatchKDesc s_bk;
+  __shared__ gpu_bucket s_bk;
   __shared__ cudeft_grid s_grid;
-  __shared__ double s_acc[MAX_BATCH_K][NUM_WARPS];
-  __shared__ double s_cells[2 * GRID_NCELLS];
+  __shared__ double s_acc[CUDEFT_MAX_BATCH_K][WARPS_PER_BLOCK];
+  __shared__ double s_cells[2 * CUDEFT_GRID_NCELLS];
 
   const int tx = threadIdx.x;
   const int lane = tx & 31;
@@ -273,11 +273,11 @@ __global__ void qmc_1loop_batch_kernel(
   __syncthreads();
 
   const int nk = s_bk.nk;
-  for (int idx = tx; idx < nk * NUM_WARPS; idx += blockDim.x) {
-    s_acc[idx / NUM_WARPS][idx % NUM_WARPS] = 0.0;
+  for (int idx = tx; idx < nk * WARPS_PER_BLOCK; idx += blockDim.x) {
+    s_acc[idx / WARPS_PER_BLOCK][idx % WARPS_PER_BLOCK] = 0.0;
   }
   if (do_adapt) {
-    for (int idx = tx; idx < 2 * GRID_NCELLS; idx += blockDim.x) s_cells[idx] = 0.0;
+    for (int idx = tx; idx < 2 * CUDEFT_GRID_NCELLS; idx += blockDim.x) s_cells[idx] = 0.0;
   }
   __syncthreads();
 
@@ -301,9 +301,9 @@ __global__ void qmc_1loop_batch_kernel(
       // Axis 0 (lnr)
       const uint64_t pos0 = lat.shift[r][0] + gidx * lat.alpha[0];
       const double u0 = (static_cast<double>(pos0 >> 12) + 0.5) * (1.0 / 4503599627370496.0);
-      const double s0 = u0 * static_cast<double>(GRID_NCELLS);
+      const double s0 = u0 * static_cast<double>(CUDEFT_GRID_NCELLS);
       int c0 = static_cast<int>(s0);
-      if (c0 >= GRID_NCELLS) c0 = GRID_NCELLS - 1;
+      if (c0 >= CUDEFT_GRID_NCELLS) c0 = CUDEFT_GRID_NCELLS - 1;
       const double e0_0 = s_grid.edge[0][c0];
       const double w0 = s_grid.edge[0][c0 + 1] - e0_0;
       const double x0 = fma(s0 - static_cast<double>(c0), w0, e0_0);
@@ -312,18 +312,18 @@ __global__ void qmc_1loop_batch_kernel(
       // Axis 1 (mu) + exact antithetic mirror (1 - u1) in uniform space (ZERO division!)
       const uint64_t pos1 = lat.shift[r][1] + gidx * lat.alpha[1];
       const double u1a = (static_cast<double>(pos1 >> 12) + 0.5) * (1.0 / 4503599627370496.0);
-      const double s1a = u1a * static_cast<double>(GRID_NCELLS);
+      const double s1a = u1a * static_cast<double>(CUDEFT_GRID_NCELLS);
       int c1a = static_cast<int>(s1a);
-      if (c1a >= GRID_NCELLS) c1a = GRID_NCELLS - 1;
+      if (c1a >= CUDEFT_GRID_NCELLS) c1a = CUDEFT_GRID_NCELLS - 1;
       const double e1a = s_grid.edge[1][c1a];
       const double w1a = s_grid.edge[1][c1a + 1] - e1a;
       const double mu_a = fma(s1a - static_cast<double>(c1a), w1a, e1a);
       cell[1] = c1a;
 
       const double u1b = 1.0 - u1a;
-      const double s1b = u1b * static_cast<double>(GRID_NCELLS);
+      const double s1b = u1b * static_cast<double>(CUDEFT_GRID_NCELLS);
       int c1b = static_cast<int>(s1b);
-      if (c1b >= GRID_NCELLS) c1b = GRID_NCELLS - 1;
+      if (c1b >= CUDEFT_GRID_NCELLS) c1b = CUDEFT_GRID_NCELLS - 1;
       const double e1b = s_grid.edge[1][c1b];
       const double w1b = s_grid.edge[1][c1b + 1] - e1b;
       const double mu_b = fma(s1b - static_cast<double>(c1b), w1b, e1b);
@@ -333,14 +333,14 @@ __global__ void qmc_1loop_batch_kernel(
       const double r2 = rv * rv;
 
       eval_1loop_mu_point(is_quad, rv, r2, mu_a, &kf3_a, &km_a, &kp_a, &lsm_a, &lsp_a);
-      const double j1a = w1a * static_cast<double>(GRID_NCELLS);
+      const double j1a = w1a * static_cast<double>(CUDEFT_GRID_NCELLS);
       kf3_a *= j1a; km_a *= j1a; kp_a *= j1a;
 
       eval_1loop_mu_point(is_quad, rv, r2, mu_b, &kf3_b, &km_b, &kp_b, &lsm_b, &lsp_b);
-      const double j1b = w1b * static_cast<double>(GRID_NCELLS);
+      const double j1b = w1b * static_cast<double>(CUDEFT_GRID_NCELLS);
       kf3_b *= j1b; km_b *= j1b; kp_b *= j1b;
 
-      jac_r = HALF_PREF_1L * s_bk.L * (w0 * static_cast<double>(GRID_NCELLS)) * (r2 * rv);
+      jac_r = HALF_PREF_1L * s_bk.L * (w0 * static_cast<double>(CUDEFT_GRID_NCELLS)) * (r2 * rv);
     }
 
     double adapt_energy = 0.0;
@@ -368,8 +368,8 @@ __global__ void qmc_1loop_batch_kernel(
       }
     }
     if (do_adapt && active && adapt_energy > 0.0) {
-      atomicAdd(&s_cells[0 * GRID_NCELLS + cell[0]], adapt_energy);
-      atomicAdd(&s_cells[1 * GRID_NCELLS + cell[1]], adapt_energy);
+      atomicAdd(&s_cells[0 * CUDEFT_GRID_NCELLS + cell[0]], adapt_energy);
+      atomicAdd(&s_cells[1 * CUDEFT_GRID_NCELLS + cell[1]], adapt_energy);
     }
   }
 
@@ -379,7 +379,7 @@ __global__ void qmc_1loop_batch_kernel(
     if (tot != 0.0) atomicAdd(&d_sums[r * nk + tx], tot);
   }
   if (do_adapt) {
-    for (int idx = tx; idx < 2 * GRID_NCELLS; idx += blockDim.x) {
+    for (int idx = tx; idx < 2 * CUDEFT_GRID_NCELLS; idx += blockDim.x) {
       const double v = s_cells[idx];
       if (v != 0.0) atomicAdd(&d_cells[idx], v);
     }
@@ -496,9 +496,9 @@ __device__ __forceinline__ bool map_and_check_2loop32(
 }
 
 // Pure-FP64 2-loop multi-k batched QMC kernel (used on fast-FP64 GPUs AND for adaptation)
-__global__ void qmc_2loop_batch_fp64_kernel(
+__global__ void sum_two_loops(
     spectrum_double spec,
-    const BatchKDesc* __restrict__ d_bk,
+    const gpu_bucket* __restrict__ d_bk,
     const cudeft_grid* __restrict__ d_grid,
     cudeft_lattice lat,
     uint64_t i_start,
@@ -509,10 +509,10 @@ __global__ void qmc_2loop_batch_fp64_kernel(
     double* __restrict__ d_cells,
     bool do_adapt)
 {
-  __shared__ BatchKDesc s_bk;
+  __shared__ gpu_bucket s_bk;
   __shared__ cudeft_grid s_grid;
-  __shared__ double s_acc[MAX_BATCH_K][NUM_WARPS];
-  __shared__ double s_cells[5 * GRID_NCELLS];
+  __shared__ double s_acc[CUDEFT_MAX_BATCH_K][WARPS_PER_BLOCK];
+  __shared__ double s_cells[5 * CUDEFT_GRID_NCELLS];
 
   const int tx = threadIdx.x;
   const int lane = tx & 31;
@@ -524,11 +524,11 @@ __global__ void qmc_2loop_batch_fp64_kernel(
   __syncthreads();
 
   const int nk = s_bk.nk;
-  for (int idx = tx; idx < nk * NUM_WARPS; idx += blockDim.x) {
-    s_acc[idx / NUM_WARPS][idx % NUM_WARPS] = 0.0;
+  for (int idx = tx; idx < nk * WARPS_PER_BLOCK; idx += blockDim.x) {
+    s_acc[idx / WARPS_PER_BLOCK][idx % WARPS_PER_BLOCK] = 0.0;
   }
   if (do_adapt) {
-    for (int idx = tx; idx < 5 * GRID_NCELLS; idx += blockDim.x) s_cells[idx] = 0.0;
+    for (int idx = tx; idx < 5 * CUDEFT_GRID_NCELLS; idx += blockDim.x) s_cells[idx] = 0.0;
   }
   __syncthreads();
 
@@ -595,7 +595,7 @@ __global__ void qmc_2loop_batch_fp64_kernel(
     if (do_adapt && in_range && adapt_e > 0.0) {
       #pragma unroll
       for (int d = 0; d < 5; d++) {
-        atomicAdd(&s_cells[d * GRID_NCELLS + cell[d]], adapt_e);
+        atomicAdd(&s_cells[d * CUDEFT_GRID_NCELLS + cell[d]], adapt_e);
       }
     }
   }
@@ -606,7 +606,7 @@ __global__ void qmc_2loop_batch_fp64_kernel(
     if (tot != 0.0) atomicAdd(&d_sums[r * nk + tx], tot);
   }
   if (do_adapt) {
-    for (int idx = tx; idx < 5 * GRID_NCELLS; idx += blockDim.x) {
+    for (int idx = tx; idx < 5 * CUDEFT_GRID_NCELLS; idx += blockDim.x) {
       const double v = s_cells[idx];
       if (v != 0.0) atomicAdd(&d_cells[idx], v);
     }
@@ -615,9 +615,9 @@ __global__ void qmc_2loop_batch_fp64_kernel(
 
 // Kernel 1 (RTX fast FP32 path): ZERO double trig/exp/SPT!
 // Evaluates !hard samples in pure FP32; warp-compacts hard (r, gidx) into d_hard_buf!
-__global__ void qmc_2loop_batch_fp32_compact_kernel(
+__global__ void sum_two_loops_32bit(
     spectrum_float spec32,
-    const BatchKDesc* __restrict__ d_bk,
+    const gpu_bucket* __restrict__ d_bk,
     const grid_float* __restrict__ d_grid32,
     cudeft_lattice lat,
     uint64_t i_start,
@@ -628,9 +628,9 @@ __global__ void qmc_2loop_batch_fp32_compact_kernel(
     uint64_t* __restrict__ d_hard_buf,
     unsigned int* __restrict__ d_hard_count)
 {
-  __shared__ BatchKDesc s_bk;
+  __shared__ gpu_bucket s_bk;
   __shared__ grid_float s_grid32;
-  __shared__ double s_acc[MAX_BATCH_K][NUM_WARPS];
+  __shared__ double s_acc[CUDEFT_MAX_BATCH_K][WARPS_PER_BLOCK];
 
   const int tx = threadIdx.x;
   const int lane = tx & 31;
@@ -642,8 +642,8 @@ __global__ void qmc_2loop_batch_fp32_compact_kernel(
   __syncthreads();
 
   const int nk = s_bk.nk;
-  for (int idx = tx; idx < nk * NUM_WARPS; idx += blockDim.x) {
-    s_acc[idx / NUM_WARPS][idx % NUM_WARPS] = 0.0;
+  for (int idx = tx; idx < nk * WARPS_PER_BLOCK; idx += blockDim.x) {
+    s_acc[idx / WARPS_PER_BLOCK][idx % WARPS_PER_BLOCK] = 0.0;
   }
   __syncthreads();
 
@@ -721,9 +721,9 @@ __global__ void qmc_2loop_batch_fp32_compact_kernel(
 }
 
 // Kernel 2 (Compacted FP64 hard points ONLY): 100% active lanes + spp_h batching (8x fewer block loads & atomics!)
-__global__ void qmc_2loop_hard_fp64_kernel(
+__global__ void sum_two_loops_hard(
     spectrum_double spec,
-    const BatchKDesc* __restrict__ d_bk,
+    const gpu_bucket* __restrict__ d_bk,
     const cudeft_grid* __restrict__ d_grid,
     cudeft_lattice lat,
     const uint64_t* __restrict__ d_hard_buf,
@@ -732,7 +732,7 @@ __global__ void qmc_2loop_hard_fp64_kernel(
     double* __restrict__ d_sums,
     unsigned int* __restrict__ d_hit)
 {
-  __shared__ BatchKDesc s_bk;
+  __shared__ gpu_bucket s_bk;
   __shared__ cudeft_grid s_grid;
 
   const int tx = threadIdx.x;
@@ -743,10 +743,10 @@ __global__ void qmc_2loop_hard_fp64_kernel(
 
   const int nk = s_bk.nk;
   constexpr double PREF_2L_HALF = 0.5 / (4.0 * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI);
-  const uint32_t blk_base = blockIdx.x * static_cast<uint32_t>(spp_h) * BLOCK_THREADS;
+  const uint32_t blk_base = blockIdx.x * static_cast<uint32_t>(spp_h) * THREADS_PER_BLOCK;
 
   for (int s = 0; s < spp_h; s++) {
-    const uint32_t idx = blk_base + static_cast<uint32_t>(s) * BLOCK_THREADS + tx;
+    const uint32_t idx = blk_base + static_cast<uint32_t>(s) * THREADS_PER_BLOCK + tx;
     const bool active = (idx < n_hard);
     if (!__any_sync(0xffffffffu, active)) continue;
 
@@ -807,12 +807,12 @@ __global__ void qmc_2loop_hard_fp64_kernel(
   }
 }
 
-// Kernel 3 (Dedicated strided 1-in-MLMC_STRIDE control variate):
-// Launches ONLY n_corr = n_pts / MLMC_STRIDE points -> 100% active warp lanes (64x fewer warps!)
-__global__ void qmc_2loop_mlmc_diff_kernel(
+// Kernel 3 (Dedicated strided 1-in-CORRECTION_STEP control variate):
+// Launches ONLY n_corr = n_pts / CORRECTION_STEP points -> 100% active warp lanes (64x fewer warps!)
+__global__ void correct_two_loops(
     spectrum_double spec,
     spectrum_float spec32,
-    const BatchKDesc* __restrict__ d_bk,
+    const gpu_bucket* __restrict__ d_bk,
     const cudeft_grid* __restrict__ d_grid,
     const grid_float* __restrict__ d_grid32,
     cudeft_lattice lat,
@@ -821,10 +821,10 @@ __global__ void qmc_2loop_mlmc_diff_kernel(
     int spp,
     double* __restrict__ d_sums)
 {
-  __shared__ BatchKDesc s_bk;
+  __shared__ gpu_bucket s_bk;
   __shared__ cudeft_grid s_grid;
   __shared__ grid_float s_grid32;
-  __shared__ double s_acc[MAX_BATCH_K][NUM_WARPS];
+  __shared__ double s_acc[CUDEFT_MAX_BATCH_K][WARPS_PER_BLOCK];
 
   const int tx = threadIdx.x;
   const int lane = tx & 31;
@@ -837,8 +837,8 @@ __global__ void qmc_2loop_mlmc_diff_kernel(
   __syncthreads();
 
   const int nk = s_bk.nk;
-  for (int idx = tx; idx < nk * NUM_WARPS; idx += blockDim.x) {
-    s_acc[idx / NUM_WARPS][idx % NUM_WARPS] = 0.0;
+  for (int idx = tx; idx < nk * WARPS_PER_BLOCK; idx += blockDim.x) {
+    s_acc[idx / WARPS_PER_BLOCK][idx % WARPS_PER_BLOCK] = 0.0;
   }
   __syncthreads();
 
@@ -849,7 +849,7 @@ __global__ void qmc_2loop_mlmc_diff_kernel(
   for (int s = 0; s < spp; s++) {
     const uint64_t coff = base_c + static_cast<uint64_t>(s);
     const bool active = (coff < n_corr);
-    const uint64_t gidx = i_start + coff * static_cast<uint64_t>(MLMC_STRIDE);
+    const uint64_t gidx = i_start + coff * static_cast<uint64_t>(CORRECTION_STEP);
 
     bool do_diff = false;
     double lnr1 = 0.0, lnr2 = 0.0, jac64 = 0.0;
@@ -907,7 +907,7 @@ __global__ void qmc_2loop_mlmc_diff_kernel(
                 spec32, ker32, lk_f, s_bk.log_Pk_f[ak], log_jac_f, lnr1_f, lnr2_f);
             if (isfinite(vf)) v32 = static_cast<double>(vf);
           }
-          val = static_cast<double>(MLMC_STRIDE) * (v64 - v32);
+          val = static_cast<double>(CORRECTION_STEP) * (v64 - v32);
         }
         const double wsum = warp_sum(val);
         if (lane == 0) s_acc[ak][wid] += wsum;
@@ -925,7 +925,7 @@ __global__ void qmc_2loop_mlmc_diff_kernel(
 // -----------------------------------------------------------------------------
 // BISPECTRUM 1-LOOP BATCHED 3D QMC KERNELS (NDIM = 3)
 // Pass 3 upgrades:
-//  1) Pre-rescaled BispecTriangle32 + pure-FP32 mapping & is_hard_bispec_f (~1.5% hard!)
+//  1) Pre-rescaled triangle_float + pure-FP32 mapping & is_hard_bispec_f (~1.5% hard!)
 //  2) 3-Kernel Compacted Unbiased MLMC on slow_double GPUs:
 //     - Kernel 1 (fp32_compact): pure FP32, __launch_bounds__(128, 3), compacts ~1.5% hard pts
 //     - Kernel 2 (hard_fp64): runs exact FP64 ONLY on d_hard_count compacted items (100% warp util!)
@@ -976,7 +976,7 @@ __device__ __forceinline__ double eval_bispec_sym64(
 // Called identically in Kernel 1 (fp32_compact) and Kernel 3 (mlmc_diff) -> 100% exact partition!
 __device__ __forceinline__ bool eval_bispec_point32(
     const spectrum_float& spec32,
-    const BispecTriangle32& t,
+    const triangle_float& t,
     const cudeft_lattice& lat,
     const grid_float& grid32,
     float xl_f, float L_f,
@@ -1036,7 +1036,7 @@ __device__ __forceinline__ bool eval_bispec_point32(
 }
 
 // Pure-FP64 batched 3D bispectrum QMC kernel (used on fast-FP64 GPUs AND for adaptation)
-__global__ void qmc_bispec_fp64_kernel(
+__global__ void sum_bispectrum(
     spectrum_double spec,
     const cudeft_triangle* __restrict__ tris,
     const cudeft_grid* __restrict__ grids,
@@ -1050,21 +1050,21 @@ __global__ void qmc_bispec_fp64_kernel(
     double* __restrict__ d_cells,
     bool do_adapt)
 {
-  __shared__ double s_warp[NUM_WARPS];
-  __shared__ double s_cells[3 * GRID_NCELLS];
+  __shared__ double s_warp[WARPS_PER_BLOCK];
+  __shared__ double s_cells[3 * CUDEFT_GRID_NCELLS];
   __shared__ cudeft_grid s_grid;
 
   const int tx = threadIdx.x;
   const int lane = tx & 31;
   const int wid = tx >> 5;
-  const int at = blockIdx.y / NREP;
-  const int r  = blockIdx.y % NREP;
+  const int at = blockIdx.y / CUDEFT_NREP;
+  const int r  = blockIdx.y % CUDEFT_NREP;
   const int tri_id = active_ids[at];
   const cudeft_triangle t = tris[tri_id];
 
   load_shared(&s_grid, &grids[tri_id], 3*sizeof(s_grid.edge[0]), tx);
   if (do_adapt) {
-    for (int idx = tx; idx < 3 * GRID_NCELLS; idx += blockDim.x) s_cells[idx] = 0.0;
+    for (int idx = tx; idx < 3 * CUDEFT_GRID_NCELLS; idx += blockDim.x) s_cells[idx] = 0.0;
   }
   __syncthreads();
 
@@ -1087,9 +1087,9 @@ __global__ void qmc_bispec_fp64_kernel(
     acc_t += val;
     if (do_adapt && val != 0.0) {
       const double v2 = val * val;
-      atomicAdd(&s_cells[0 * GRID_NCELLS + cell[0]], v2);
-      atomicAdd(&s_cells[1 * GRID_NCELLS + cell[1]], v2);
-      atomicAdd(&s_cells[2 * GRID_NCELLS + cell[2]], v2);
+      atomicAdd(&s_cells[0 * CUDEFT_GRID_NCELLS + cell[0]], v2);
+      atomicAdd(&s_cells[1 * CUDEFT_GRID_NCELLS + cell[1]], v2);
+      atomicAdd(&s_cells[2 * CUDEFT_GRID_NCELLS + cell[2]], v2);
     }
   }
 
@@ -1098,11 +1098,11 @@ __global__ void qmc_bispec_fp64_kernel(
   __syncthreads();
   if (tx == 0) {
     double tot = s_warp[0] + s_warp[1] + s_warp[2] + s_warp[3];
-    if (tot != 0.0) atomicAdd(&d_sums[at * NREP + r], tot);
+    if (tot != 0.0) atomicAdd(&d_sums[at * CUDEFT_NREP + r], tot);
   }
   if (do_adapt) {
-    double* dst = d_cells + at * (3 * GRID_NCELLS);
-    for (int idx = tx; idx < 3 * GRID_NCELLS; idx += blockDim.x) {
+    double* dst = d_cells + at * (3 * CUDEFT_GRID_NCELLS);
+    for (int idx = tx; idx < 3 * CUDEFT_GRID_NCELLS; idx += blockDim.x) {
       const double v = s_cells[idx];
       if (v != 0.0) atomicAdd(&dst[idx], v);
     }
@@ -1111,10 +1111,10 @@ __global__ void qmc_bispec_fp64_kernel(
 
 // Bispectrum Kernel 1 (RTX fast FP32 + hard compaction):
 // Pure FP32, compact registers, warp-compacts the ~1.5% hard points into d_hard_buf!
-__global__ __launch_bounds__(BLOCK_THREADS, 3)
-void qmc_bispec_fp32_compact_kernel(
+__global__ __launch_bounds__(THREADS_PER_BLOCK, 3)
+void sum_bispectrum_32bit(
     spectrum_float spec32,
-    const BispecTriangle32* __restrict__ tris32,
+    const triangle_float* __restrict__ tris32,
     const grid_float* __restrict__ grids32,
     const int* __restrict__ active_ids,
     float xl_f, float L_f,
@@ -1126,17 +1126,17 @@ void qmc_bispec_fp32_compact_kernel(
     uint64_t* __restrict__ d_hard_buf,
     unsigned int* __restrict__ d_hard_count)
 {
-  __shared__ double s_warp[NUM_WARPS];
+  __shared__ double s_warp[WARPS_PER_BLOCK];
   __shared__ grid_float s_grid32;
 
   const int tx = threadIdx.x;
   const int lane = tx & 31;
   const int wid = tx >> 5;
   const int slot = blockIdx.y;
-  const int at = slot / NREP;
-  const int r  = slot % NREP;
+  const int at = slot / CUDEFT_NREP;
+  const int r  = slot % CUDEFT_NREP;
   const int tri_id = active_ids[at];
-  const BispecTriangle32 t = tris32[tri_id];
+  const triangle_float t = tris32[tri_id];
 
   load_shared(&s_grid32, &grids32[tri_id], 3*sizeof(s_grid32.edge[0]), tx);
   __syncthreads();
@@ -1182,7 +1182,7 @@ void qmc_bispec_fp32_compact_kernel(
 }
 
 // Bispectrum Kernel 2 (Compacted FP64 hard points ONLY): 100% warp lane utilization!
-__global__ void qmc_bispec_hard_fp64_kernel(
+__global__ void sum_bispectrum_hard(
     spectrum_double spec,
     const cudeft_triangle* __restrict__ tris,
     const cudeft_grid* __restrict__ grids,
@@ -1203,8 +1203,8 @@ __global__ void qmc_bispec_hard_fp64_kernel(
     const uint64_t item = d_hard_buf[idx];
     slot = static_cast<int>(item >> 40);
     const uint64_t gidx = item & 0x000000FFFFFFFFFFULL;
-    const int at = slot / NREP;
-    const int r  = slot % NREP;
+    const int at = slot / CUDEFT_NREP;
+    const int r  = slot % CUDEFT_NREP;
     const int tri_id = active_ids[at];
     const cudeft_triangle t = tris[tri_id];
 
@@ -1229,13 +1229,13 @@ __global__ void qmc_bispec_hard_fp64_kernel(
   }
 }
 
-// Bispectrum Kernel 3 (Dedicated strided 1-in-MLMC_STRIDE control variate):
+// Bispectrum Kernel 3 (Dedicated strided 1-in-CORRECTION_STEP control variate):
 // Launches ONLY n_corr = n_pts / 64 points -> 100% active warp lanes (64x fewer warps!)
-__global__ void qmc_bispec_mlmc_diff_kernel(
+__global__ void correct_bispectrum(
     spectrum_double spec,
     spectrum_float spec32,
     const cudeft_triangle* __restrict__ tris,
-    const BispecTriangle32* __restrict__ tris32,
+    const triangle_float* __restrict__ tris32,
     const cudeft_grid* __restrict__ grids,
     const grid_float* __restrict__ grids32,
     const int* __restrict__ active_ids,
@@ -1246,7 +1246,7 @@ __global__ void qmc_bispec_mlmc_diff_kernel(
     int spp,
     double* __restrict__ d_sums)
 {
-  __shared__ double s_warp[NUM_WARPS];
+  __shared__ double s_warp[WARPS_PER_BLOCK];
   __shared__ cudeft_grid s_grid;
   __shared__ grid_float s_grid32;
 
@@ -1254,11 +1254,11 @@ __global__ void qmc_bispec_mlmc_diff_kernel(
   const int lane = tx & 31;
   const int wid = tx >> 5;
   const int slot = blockIdx.y;
-  const int at = slot / NREP;
-  const int r  = slot % NREP;
+  const int at = slot / CUDEFT_NREP;
+  const int r  = slot % CUDEFT_NREP;
   const int tri_id = active_ids[at];
   const cudeft_triangle t64 = tris[tri_id];
-  const BispecTriangle32 t32 = tris32[tri_id];
+  const triangle_float t32 = tris32[tri_id];
 
   load_shared(&s_grid, &grids[tri_id], 3*sizeof(s_grid.edge[0]), tx);
   load_shared(&s_grid32, &grids32[tri_id], 3*sizeof(s_grid32.edge[0]), tx);
@@ -1273,7 +1273,7 @@ __global__ void qmc_bispec_mlmc_diff_kernel(
   for (int s = 0; s < spp; s++) {
     const uint64_t coff = base_c + static_cast<uint64_t>(s);
     if (coff >= n_corr) break;
-    const uint64_t gidx = i_start + coff * static_cast<uint64_t>(MLMC_STRIDE);
+    const uint64_t gidx = i_start + coff * static_cast<uint64_t>(CORRECTION_STEP);
 
     float vf = 0.0f;
     const bool hard = eval_bispec_point32(spec32, t32, lat, s_grid32, xl_f, L_f, r, gidx, &vf);
@@ -1286,7 +1286,7 @@ __global__ void qmc_bispec_mlmc_diff_kernel(
       const double cphi = cospi(x[2]);
       const double v64 = gjac * eval_bispec_sym64(spec, t64, u, mu, cphi, L);
       const double v32 = isfinite(vf) ? static_cast<double>(vf) : 0.0;
-      acc_t += static_cast<double>(MLMC_STRIDE) * (v64 - v32);
+      acc_t += static_cast<double>(CORRECTION_STEP) * (v64 - v32);
     }
   }
 
@@ -1310,7 +1310,7 @@ struct PmmWorkerCache {
   double* d_sums = nullptr;
   double* d_cells = nullptr;
   unsigned int* d_hit = nullptr;
-  BatchKDesc* d_bk = nullptr;
+  gpu_bucket* d_bk = nullptr;
   cudeft_grid* d_grid64 = nullptr;
   grid_float* d_grid32 = nullptr;
   uint64_t* d_hard_buf = nullptr;
@@ -1325,19 +1325,19 @@ struct PmmWorkerCache {
     gpu_id = gid;
     cudaSetDevice(gid);
     cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
-    const size_t sums_bytes  = static_cast<size_t>(NREP) * MAX_BATCH_K * sizeof(double);
-    const size_t cells_bytes = static_cast<size_t>(5) * GRID_NCELLS * sizeof(double);
+    const size_t sums_bytes  = static_cast<size_t>(CUDEFT_NREP) * CUDEFT_MAX_BATCH_K * sizeof(double);
+    const size_t cells_bytes = static_cast<size_t>(5) * CUDEFT_GRID_NCELLS * sizeof(double);
     cudaMalloc(&d_sums, sums_bytes);
     cudaMalloc(&d_cells, cells_bytes);
-    cudaMalloc(&d_hit, MAX_BATCH_K * sizeof(unsigned int));
-    cudaMalloc(&d_bk, sizeof(BatchKDesc));
+    cudaMalloc(&d_hit, CUDEFT_MAX_BATCH_K * sizeof(unsigned int));
+    cudaMalloc(&d_bk, sizeof(gpu_bucket));
     cudaMalloc(&d_grid64, sizeof(cudeft_grid));
     cudaMalloc(&d_grid32, sizeof(grid_float));
-    cudaMalloc(&d_hard_buf, static_cast<size_t>(MAX_HARD_CAP) * sizeof(uint64_t));
+    cudaMalloc(&d_hard_buf, static_cast<size_t>(MAX_HARD) * sizeof(uint64_t));
     cudaMalloc(&d_hard_count, sizeof(unsigned int));
     cudaMallocHost(&h_sums, sums_bytes);
     cudaMallocHost(&h_cells, cells_bytes);
-    cudaMallocHost(&h_hit, MAX_BATCH_K * sizeof(unsigned int));
+    cudaMallocHost(&h_hit, CUDEFT_MAX_BATCH_K * sizeof(unsigned int));
     cudaMallocHost(&h_hard_count, sizeof(unsigned int));
     inited = true;
   }
@@ -1363,7 +1363,7 @@ struct BispecGpuCache {
   int cap_tri = 0;
   cudaStream_t stream = nullptr;
   cudeft_triangle* d_tris = nullptr;
-  BispecTriangle32* d_tris32 = nullptr;
+  triangle_float* d_tris32 = nullptr;
   cudeft_grid* d_grids64 = nullptr;
   grid_float* d_grids32 = nullptr;
   int* d_active = nullptr;
@@ -1379,7 +1379,7 @@ struct BispecGpuCache {
     cudaSetDevice(gid);
     if (!inited) {
       cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
-      cudaMalloc(&d_hard_buf, static_cast<size_t>(MAX_HARD_CAP) * sizeof(uint64_t));
+      cudaMalloc(&d_hard_buf, static_cast<size_t>(MAX_HARD) * sizeof(uint64_t));
       cudaMalloc(&d_hard_count, sizeof(unsigned int));
       cudaMallocHost(&h_hard_count, sizeof(unsigned int));
       inited = true;
@@ -1396,10 +1396,10 @@ struct BispecGpuCache {
     if (h_cells)   cudaFreeHost(h_cells);
 
     cap_tri = std::max(n_tri, 64);
-    const size_t sums_bytes  = static_cast<size_t>(cap_tri) * NREP * sizeof(double);
-    const size_t cells_bytes = static_cast<size_t>(cap_tri) * 3 * GRID_NCELLS * sizeof(double);
+    const size_t sums_bytes  = static_cast<size_t>(cap_tri) * CUDEFT_NREP * sizeof(double);
+    const size_t cells_bytes = static_cast<size_t>(cap_tri) * 3 * CUDEFT_GRID_NCELLS * sizeof(double);
     cudaMalloc(&d_tris,    static_cast<size_t>(cap_tri) * sizeof(cudeft_triangle));
-    cudaMalloc(&d_tris32,  static_cast<size_t>(cap_tri) * sizeof(BispecTriangle32));
+    cudaMalloc(&d_tris32,  static_cast<size_t>(cap_tri) * sizeof(triangle_float));
     cudaMalloc(&d_grids64, static_cast<size_t>(cap_tri) * sizeof(cudeft_grid));
     cudaMalloc(&d_grids32, static_cast<size_t>(cap_tri) * sizeof(grid_float));
     cudaMalloc(&d_active,  static_cast<size_t>(cap_tri) * sizeof(int));
@@ -1447,13 +1447,13 @@ static inline void compute_rep_stats(
     std::vector<double>& mean_out, std::vector<double>& err_out)
 {
   const double inv_n = 1.0 / static_cast<double>(n_pts_per_rep);
-  const double denom = static_cast<double>(NREP * (NREP - 1));
+  const double denom = static_cast<double>(CUDEFT_NREP * (CUDEFT_NREP - 1));
   for (int ak = 0; ak < n_active; ak++) {
     double mean = 0.0;
-    for (int r = 0; r < NREP; r++) mean += rep_sums[r * stride_k + ak];
-    mean /= static_cast<double>(NREP);
+    for (int r = 0; r < CUDEFT_NREP; r++) mean += rep_sums[r * stride_k + ak];
+    mean /= static_cast<double>(CUDEFT_NREP);
     double var = 0.0;
-    for (int r = 0; r < NREP; r++) {
+    for (int r = 0; r < CUDEFT_NREP; r++) {
       const double d = rep_sums[r * stride_k + ak] - mean;
       var += d * d;
     }
@@ -1462,7 +1462,7 @@ static inline void compute_rep_stats(
   }
 }
 
-// Solve a single bucket of <= MAX_BATCH_K wavenumbers for term "1", "quad", or "2"
+// Solve a single bucket of <= CUDEFT_MAX_BATCH_K wavenumbers for term "1", "quad", or "2"
 static inline void run_pmm_bucket(
     int gpu_id, PmmWorkerCache& wc,
     const spectrum_double& spec64,
@@ -1491,8 +1491,8 @@ static inline void run_pmm_bucket(
   std::vector<int> active(nk_all);
   for (int i = 0; i < nk_all; i++) active[i] = i;
 
-  auto fill_desc = [&](const std::vector<int>& act, const std::vector<double>* adapt_w_all) -> BatchKDesc {
-    BatchKDesc bk{};
+  auto fill_desc = [&](const std::vector<int>& act, const std::vector<double>* adapt_w_all) -> gpu_bucket {
+    gpu_bucket bk{};
     bk.nk = static_cast<int>(act.size());
     double lk_min = logk_b[act[0]], lk_max = logk_b[act[0]];
     for (int a = 0; a < bk.nk; a++) {
@@ -1522,10 +1522,10 @@ static inline void run_pmm_bucket(
     return bk;
   };
 
-  const size_t sums_bytes  = static_cast<size_t>(NREP) * nk_all * sizeof(double);
-  const size_t cells_bytes = static_cast<size_t>(is_2loop ? 5 : 2) * GRID_NCELLS * sizeof(double);
+  const size_t sums_bytes  = static_cast<size_t>(CUDEFT_NREP) * nk_all * sizeof(double);
+  const size_t cells_bytes = static_cast<size_t>(is_2loop ? 5 : 2) * CUDEFT_GRID_NCELLS * sizeof(double);
 
-  std::vector<double> total_sums(static_cast<size_t>(NREP) * nk_all, 0.0);
+  std::vector<double> total_sums(static_cast<size_t>(CUDEFT_NREP) * nk_all, 0.0);
   std::vector<double> cur_val(nk_all, 0.0), cur_err(nk_all, 0.0);
   std::vector<double> adapt_w(nk_all, 1.0);
   for (int i = 0; i < nk_all; i++) {
@@ -1533,33 +1533,33 @@ static inline void run_pmm_bucket(
   }
 
   const uint64_t seed = 20261224ULL;
-  const dim3 blk(BLOCK_THREADS);
+  const dim3 blk(THREADS_PER_BLOCK);
 
   if (!is_2loop) {
     // --- 2D (1-loop or quad): smooth mu_m + antithetic pairing ---
     cudeft_grid grid;
     cudeft_make_uniform_grid(&grid);
-    BatchKDesc bk = fill_desc(active, &adapt_w);
+    gpu_bucket bk = fill_desc(active, &adapt_w);
 
     const uint64_t n_adapt = 2048ULL;
     const int spp_a = 4;
-    const dim3 grd_a(static_cast<unsigned>((n_adapt + BLOCK_THREADS * spp_a - 1) / (BLOCK_THREADS * spp_a)), NREP);
+    const dim3 grd_a(static_cast<unsigned>((n_adapt + THREADS_PER_BLOCK * spp_a - 1) / (THREADS_PER_BLOCK * spp_a)), CUDEFT_NREP);
 
     for (int ad = 0; ad < 3; ad++) {
       cudeft_lattice lat;
     cudeft_make_lattice(&lat, 2, seed, static_cast<uint64_t>(ad + 1));
-      cudaMemcpyAsync(wc.d_bk, &bk, sizeof(BatchKDesc), cudaMemcpyHostToDevice, stream);
+      cudaMemcpyAsync(wc.d_bk, &bk, sizeof(gpu_bucket), cudaMemcpyHostToDevice, stream);
       cudaMemcpyAsync(wc.d_grid64, &grid, sizeof(cudeft_grid), cudaMemcpyHostToDevice, stream);
       cudaMemsetAsync(wc.d_sums, 0, sums_bytes, stream);
       cudaMemsetAsync(wc.d_cells, 0, cells_bytes, stream);
-      qmc_1loop_batch_kernel<<<grd_a, blk, 0, stream>>>(
+      sum_one_loop<<<grd_a, blk, 0, stream>>>(
           is_quad, spec64, wc.d_bk, wc.d_grid64,
           lat, 0ULL, n_adapt, spp_a, wc.d_sums, nullptr, wc.d_cells, true);
       cudaMemcpyAsync(wc.h_sums, wc.d_sums, sums_bytes, cudaMemcpyDeviceToHost, stream);
       cudaMemcpyAsync(wc.h_cells, wc.d_cells, cells_bytes, cudaMemcpyDeviceToHost, stream);
       cudaStreamSynchronize(stream);
 
-      for (int d = 0; d < 2; d++) cudeft_refine_axis(grid.edge[d], wc.h_cells + d * GRID_NCELLS);
+      for (int d = 0; d < 2; d++) cudeft_refine_axis(grid.edge[d], wc.h_cells + d * CUDEFT_GRID_NCELLS);
       compute_rep_stats(wc.h_sums, nk_all, nk_all, n_adapt, cur_val, cur_err);
       for (int i = 0; i < nk_all; i++) {
         const double allow = std::max(epsrel * std::abs(cur_val[i]), epsabs_b[i]);
@@ -1575,28 +1575,28 @@ static inline void run_pmm_bucket(
     uint64_t done = 0;
     uint64_t goal = 4096ULL;
     // Allow generous cap on 2D (microseconds per launch!) so zero-crossing modes converge cleanly
-    const uint64_t max_per_rep = std::max<uint64_t>(static_cast<uint64_t>(n_calls) * 64ULL / NREP, 1048576ULL);
+    const uint64_t max_per_rep = std::max<uint64_t>(static_cast<uint64_t>(n_calls) * 64ULL / CUDEFT_NREP, 1048576ULL);
 
     while (!active.empty() && done < max_per_rep) {
       const uint64_t n_new = goal - done;
       const int n_act = static_cast<int>(active.size());
       bk = fill_desc(active, nullptr);
       const int spp = (n_new >= 32768ULL) ? 16 : 4;
-      const dim3 grd(static_cast<unsigned>((n_new + BLOCK_THREADS * spp - 1) / (BLOCK_THREADS * spp)), NREP);
+      const dim3 grd(static_cast<unsigned>((n_new + THREADS_PER_BLOCK * spp - 1) / (THREADS_PER_BLOCK * spp)), CUDEFT_NREP);
 
-      cudaMemcpyAsync(wc.d_bk, &bk, sizeof(BatchKDesc), cudaMemcpyHostToDevice, stream);
-      cudaMemsetAsync(wc.d_sums, 0, static_cast<size_t>(NREP) * n_act * sizeof(double), stream);
+      cudaMemcpyAsync(wc.d_bk, &bk, sizeof(gpu_bucket), cudaMemcpyHostToDevice, stream);
+      cudaMemsetAsync(wc.d_sums, 0, static_cast<size_t>(CUDEFT_NREP) * n_act * sizeof(double), stream);
       cudaMemsetAsync(wc.d_hit, 0, n_act * sizeof(unsigned int), stream);
-      qmc_1loop_batch_kernel<<<grd, blk, 0, stream>>>(
+      sum_one_loop<<<grd, blk, 0, stream>>>(
           is_quad, spec64, wc.d_bk, wc.d_grid64,
           lat0, done, n_new, spp, wc.d_sums, wc.d_hit, nullptr, false);
-      cudaMemcpyAsync(wc.h_sums, wc.d_sums, static_cast<size_t>(NREP) * n_act * sizeof(double), cudaMemcpyDeviceToHost, stream);
+      cudaMemcpyAsync(wc.h_sums, wc.d_sums, static_cast<size_t>(CUDEFT_NREP) * n_act * sizeof(double), cudaMemcpyDeviceToHost, stream);
       cudaMemcpyAsync(wc.h_hit, wc.d_hit, n_act * sizeof(unsigned int), cudaMemcpyDeviceToHost, stream);
       cudaStreamSynchronize(stream);
 
       for (int a = 0; a < n_act; a++) {
         const int id = active[a];
-        for (int r = 0; r < NREP; r++) {
+        for (int r = 0; r < CUDEFT_NREP; r++) {
           total_sums[r * nk_all + id] += wc.h_sums[r * n_act + a];
         }
       }
@@ -1608,15 +1608,15 @@ static inline void run_pmm_bucket(
       for (int a = 0; a < n_act; a++) {
         const int id = active[a];
         double mean = 0.0;
-        for (int r = 0; r < NREP; r++) mean += total_sums[r * nk_all + id];
-        mean /= static_cast<double>(NREP);
+        for (int r = 0; r < CUDEFT_NREP; r++) mean += total_sums[r * nk_all + id];
+        mean /= static_cast<double>(CUDEFT_NREP);
         double var = 0.0;
-        for (int r = 0; r < NREP; r++) {
+        for (int r = 0; r < CUDEFT_NREP; r++) {
           const double d = total_sums[r * nk_all + id] - mean;
           var += d * d;
         }
         const double val = mean / static_cast<double>(done);
-        const double err = sqrt(var / static_cast<double>(NREP * (NREP - 1))) / static_cast<double>(done);
+        const double err = sqrt(var / static_cast<double>(CUDEFT_NREP * (CUDEFT_NREP - 1))) / static_cast<double>(done);
         res_b[id] = val;
         const double allow = std::max(epsrel * std::abs(val), epsabs_b[id]);
         const bool ok = (err <= allow) && (err > 0.0 || wc.h_hit[a] > 0u);
@@ -1635,34 +1635,34 @@ static inline void run_pmm_bucket(
     // --- 5D (2-loop): Symmetric Folded Square + 3-Kernel Compacted Unbiased MLMC ---
     cudeft_grid grid;
     cudeft_make_uniform_grid(&grid);
-    BatchKDesc bk = fill_desc(active, &adapt_w);
+    gpu_bucket bk = fill_desc(active, &adapt_w);
 
     // 4 lightweight adaptation rounds in exact FP64 (2048 pts/rep = 32k total; radial axes combined -> 1024 pts/cell!)
     const uint64_t n_adapt = 2048ULL;
     const int spp_a = 4;
-    const dim3 grd_a(static_cast<unsigned>((n_adapt + BLOCK_THREADS * spp_a - 1) / (BLOCK_THREADS * spp_a)), NREP);
+    const dim3 grd_a(static_cast<unsigned>((n_adapt + THREADS_PER_BLOCK * spp_a - 1) / (THREADS_PER_BLOCK * spp_a)), CUDEFT_NREP);
 
     for (int ad = 0; ad < 4; ad++) {
       cudeft_lattice lat;
     cudeft_make_lattice(&lat, 5, seed, static_cast<uint64_t>(ad + 1));
-      cudaMemcpyAsync(wc.d_bk, &bk, sizeof(BatchKDesc), cudaMemcpyHostToDevice, stream);
+      cudaMemcpyAsync(wc.d_bk, &bk, sizeof(gpu_bucket), cudaMemcpyHostToDevice, stream);
       cudaMemcpyAsync(wc.d_grid64, &grid, sizeof(cudeft_grid), cudaMemcpyHostToDevice, stream);
       cudaMemsetAsync(wc.d_sums, 0, sums_bytes, stream);
       cudaMemsetAsync(wc.d_cells, 0, cells_bytes, stream);
-      qmc_2loop_batch_fp64_kernel<<<grd_a, blk, 0, stream>>>(
+      sum_two_loops<<<grd_a, blk, 0, stream>>>(
           spec64, wc.d_bk, wc.d_grid64, lat, 0ULL, n_adapt, spp_a, wc.d_sums, nullptr, wc.d_cells, true);
       cudaMemcpyAsync(wc.h_sums, wc.d_sums, sums_bytes, cudaMemcpyDeviceToHost, stream);
       cudaMemcpyAsync(wc.h_cells, wc.d_cells, cells_bytes, cudaMemcpyDeviceToHost, stream);
       cudaStreamSynchronize(stream);
 
       // Combine symmetric radial axes 0 & 1 so g_r is shared identically across (ua, ub)!
-      double c01[GRID_NCELLS];
-      for (int c = 0; c < GRID_NCELLS; c++) {
-        c01[c] = 0.5 * (wc.h_cells[c] + wc.h_cells[GRID_NCELLS + c]);
+      double c01[CUDEFT_GRID_NCELLS];
+      for (int c = 0; c < CUDEFT_GRID_NCELLS; c++) {
+        c01[c] = 0.5 * (wc.h_cells[c] + wc.h_cells[CUDEFT_GRID_NCELLS + c]);
       }
       cudeft_refine_axis(grid.edge[0], c01);
-      for (int c = 0; c <= GRID_NCELLS; c++) grid.edge[1][c] = grid.edge[0][c];
-      for (int d = 2; d < 5; d++) cudeft_refine_axis(grid.edge[d], wc.h_cells + d * GRID_NCELLS);
+      for (int c = 0; c <= CUDEFT_GRID_NCELLS; c++) grid.edge[1][c] = grid.edge[0][c];
+      for (int d = 2; d < 5; d++) cudeft_refine_axis(grid.edge[d], wc.h_cells + d * CUDEFT_GRID_NCELLS);
 
       compute_rep_stats(wc.h_sums, nk_all, nk_all, n_adapt, cur_val, cur_err);
       for (int i = 0; i < nk_all; i++) {
@@ -1680,22 +1680,22 @@ static inline void run_pmm_bucket(
     cudeft_lattice lat0;
     cudeft_make_lattice(&lat0, 5, seed, 0ULL);
     uint64_t done = 0;
-    uint64_t goal = 16384ULL; // 262k samples in round 1 (exact multiple of MLMC_STRIDE = 64!)
-    const uint64_t max_per_rep = std::max<uint64_t>(static_cast<uint64_t>(n_calls) * 32ULL / NREP, 65536ULL);
-    const uint64_t max_chunk_per_rep = (static_cast<uint64_t>(MAX_HARD_CAP) / NREP) & ~static_cast<uint64_t>(MLMC_MASK);
+    uint64_t goal = 16384ULL; // 262k samples in round 1 (exact multiple of CORRECTION_STEP = 64!)
+    const uint64_t max_per_rep = std::max<uint64_t>(static_cast<uint64_t>(n_calls) * 32ULL / CUDEFT_NREP, 65536ULL);
+    const uint64_t max_chunk_per_rep = (static_cast<uint64_t>(MAX_HARD) / CUDEFT_NREP) & ~static_cast<uint64_t>(CORRECTION_STEP - 1);
     // Deep-UV buckets (lambda / k_max > 250) have >80% r2>45 hard points; start in direct FP64 immediately!
     bool use_mlmc = slow_dbl && ((log_cut - logk_b.back()) <= 5.521460917862246);
 
     while (!active.empty() && done < max_per_rep) {
-      if ((goal & MLMC_MASK) != 0ULL) goal = (goal + MLMC_STRIDE) & ~static_cast<uint64_t>(MLMC_MASK);
-      if (goal > max_per_rep) goal = max_per_rep & ~static_cast<uint64_t>(MLMC_MASK);
+      if ((goal & (CORRECTION_STEP - 1)) != 0ULL) goal = (goal + CORRECTION_STEP) & ~static_cast<uint64_t>(CORRECTION_STEP - 1);
+      if (goal > max_per_rep) goal = max_per_rep & ~static_cast<uint64_t>(CORRECTION_STEP - 1);
       if (goal <= done) break;
 
       const uint64_t n_new = goal - done;
       const int n_act = static_cast<int>(active.size());
       bk = fill_desc(active, nullptr);
-      cudaMemcpyAsync(wc.d_bk, &bk, sizeof(BatchKDesc), cudaMemcpyHostToDevice, stream);
-      cudaMemsetAsync(wc.d_sums, 0, static_cast<size_t>(NREP) * n_act * sizeof(double), stream);
+      cudaMemcpyAsync(wc.d_bk, &bk, sizeof(gpu_bucket), cudaMemcpyHostToDevice, stream);
+      cudaMemsetAsync(wc.d_sums, 0, static_cast<size_t>(CUDEFT_NREP) * n_act * sizeof(double), stream);
       cudaMemsetAsync(wc.d_hit, 0, n_act * sizeof(unsigned int), stream);
 
       if (use_mlmc) {
@@ -1706,20 +1706,20 @@ static inline void run_pmm_bucket(
         while (rem > 0) {
           const uint64_t n_ch = std::min(rem, max_chunk_per_rep);
           const int spp = (n_ch >= 65536ULL) ? 16 : 4;
-          const dim3 grd1(static_cast<unsigned>((n_ch + BLOCK_THREADS * spp - 1) / (BLOCK_THREADS * spp)), NREP);
+          const dim3 grd1(static_cast<unsigned>((n_ch + THREADS_PER_BLOCK * spp - 1) / (THREADS_PER_BLOCK * spp)), CUDEFT_NREP);
 
           cudaMemsetAsync(wc.d_hard_count, 0, sizeof(unsigned int), stream);
-          qmc_2loop_batch_fp32_compact_kernel<<<grd1, blk, 0, stream>>>(
+          sum_two_loops_32bit<<<grd1, blk, 0, stream>>>(
               spec32, wc.d_bk, wc.d_grid32, lat0, c_start, n_ch, spp,
               wc.d_sums, wc.d_hit, wc.d_hard_buf, wc.d_hard_count);
           cudaMemcpyAsync(wc.h_hard_count, wc.d_hard_count, sizeof(unsigned int), cudaMemcpyDeviceToHost, stream);
 
           // Kernel 3 (1-in-64 strided MLMC diff): 100% active lanes, overlaps host wait nicely!
-          const uint64_t n_corr = n_ch / MLMC_STRIDE;
+          const uint64_t n_corr = n_ch / CORRECTION_STEP;
           if (n_corr > 0) {
             const int spp_c = (n_corr >= 1024ULL) ? 4 : 1;
-            const dim3 grd3(static_cast<unsigned>((n_corr + BLOCK_THREADS * spp_c - 1) / (BLOCK_THREADS * spp_c)), NREP);
-            qmc_2loop_mlmc_diff_kernel<<<grd3, blk, 0, stream>>>(
+            const dim3 grd3(static_cast<unsigned>((n_corr + THREADS_PER_BLOCK * spp_c - 1) / (THREADS_PER_BLOCK * spp_c)), CUDEFT_NREP);
+            correct_two_loops<<<grd3, blk, 0, stream>>>(
                 spec64, spec32, wc.d_bk, wc.d_grid64, wc.d_grid32, lat0, c_start, n_corr, spp_c, wc.d_sums);
           }
 
@@ -1728,8 +1728,8 @@ static inline void run_pmm_bucket(
           round_hard_tot += n_hard;
           if (n_hard > 0u) {
             const int spp_h = (n_hard >= 65536u) ? 8 : ((n_hard >= 8192u) ? 4 : 1);
-            const dim3 grd2((n_hard + BLOCK_THREADS * spp_h - 1u) / (BLOCK_THREADS * spp_h));
-            qmc_2loop_hard_fp64_kernel<<<grd2, blk, 0, stream>>>(
+            const dim3 grd2((n_hard + THREADS_PER_BLOCK * spp_h - 1u) / (THREADS_PER_BLOCK * spp_h));
+            sum_two_loops_hard<<<grd2, blk, 0, stream>>>(
                 spec64, wc.d_bk, wc.d_grid64, lat0, wc.d_hard_buf, n_hard, spp_h, wc.d_sums, wc.d_hit);
           }
 
@@ -1737,23 +1737,23 @@ static inline void run_pmm_bucket(
           rem -= n_ch;
         }
         // If >55% of points in this low-k/UV bucket require FP64 anyway, skip MLMC overhead on future rounds!
-        if (done == 0 && round_hard_tot > (n_new * NREP * 55ULL) / 100ULL) {
+        if (done == 0 && round_hard_tot > (n_new * CUDEFT_NREP * 55ULL) / 100ULL) {
           use_mlmc = false;
         }
       } else {
         const int spp = (n_new >= 65536ULL) ? 16 : 4;
-        const dim3 grd(static_cast<unsigned>((n_new + BLOCK_THREADS * spp - 1) / (BLOCK_THREADS * spp)), NREP);
-        qmc_2loop_batch_fp64_kernel<<<grd, blk, 0, stream>>>(
+        const dim3 grd(static_cast<unsigned>((n_new + THREADS_PER_BLOCK * spp - 1) / (THREADS_PER_BLOCK * spp)), CUDEFT_NREP);
+        sum_two_loops<<<grd, blk, 0, stream>>>(
             spec64, wc.d_bk, wc.d_grid64, lat0, done, n_new, spp, wc.d_sums, wc.d_hit, nullptr, false);
       }
 
-      cudaMemcpyAsync(wc.h_sums, wc.d_sums, static_cast<size_t>(NREP) * n_act * sizeof(double), cudaMemcpyDeviceToHost, stream);
+      cudaMemcpyAsync(wc.h_sums, wc.d_sums, static_cast<size_t>(CUDEFT_NREP) * n_act * sizeof(double), cudaMemcpyDeviceToHost, stream);
       cudaMemcpyAsync(wc.h_hit, wc.d_hit, n_act * sizeof(unsigned int), cudaMemcpyDeviceToHost, stream);
       cudaStreamSynchronize(stream);
 
       for (int a = 0; a < n_act; a++) {
         const int id = active[a];
-        for (int r = 0; r < NREP; r++) {
+        for (int r = 0; r < CUDEFT_NREP; r++) {
           total_sums[r * nk_all + id] += wc.h_sums[r * n_act + a];
         }
       }
@@ -1765,15 +1765,15 @@ static inline void run_pmm_bucket(
       for (int a = 0; a < n_act; a++) {
         const int id = active[a];
         double mean = 0.0;
-        for (int r = 0; r < NREP; r++) mean += total_sums[r * nk_all + id];
-        mean /= static_cast<double>(NREP);
+        for (int r = 0; r < CUDEFT_NREP; r++) mean += total_sums[r * nk_all + id];
+        mean /= static_cast<double>(CUDEFT_NREP);
         double var = 0.0;
-        for (int r = 0; r < NREP; r++) {
+        for (int r = 0; r < CUDEFT_NREP; r++) {
           const double d = total_sums[r * nk_all + id] - mean;
           var += d * d;
         }
         const double val = mean / static_cast<double>(done);
-        const double err = sqrt(var / static_cast<double>(NREP * (NREP - 1))) / static_cast<double>(done);
+        const double err = sqrt(var / static_cast<double>(CUDEFT_NREP * (CUDEFT_NREP - 1))) / static_cast<double>(done);
         res_b[id] = val;
         const double allow = std::max(epsrel * std::abs(val), epsabs_b[id]);
         const bool ok = (err <= allow) && (err > 0.0 || wc.h_hit[a] > 0u);
@@ -1791,7 +1791,7 @@ static inline void run_pmm_bucket(
   }
 }
 
-// Top-level batched p_mm driver: sorts k into tight ratio buckets (<= 4x, <= MAX_BATCH_K),
+// Top-level batched p_mm driver: sorts k into tight ratio buckets (<= 4x, <= CUDEFT_MAX_BATCH_K),
 // uses persistent cached GPU workspaces (zero per-call cudaMalloc/cudaHostAlloc!),
 // runs buckets across available GPUs / streams, and writes results in original order.
 static inline int run_pmm_batched(
@@ -1837,7 +1837,7 @@ static inline int run_pmm_batched(
   for (int idx : order) {
     const double lk = h_logk_eval[idx];
     if (buckets.empty() ||
-        static_cast<int>(buckets.back().orig_idx.size()) >= MAX_BATCH_K ||
+        static_cast<int>(buckets.back().orig_idx.size()) >= CUDEFT_MAX_BATCH_K ||
         (lk - buckets.back().logk.front()) > MAX_BUCKET_DLOGK) {
       buckets.emplace_back();
     }
@@ -1917,7 +1917,7 @@ static inline int run_bispec_1loop_chunk(
   }
 
   std::vector<cudeft_triangle> tris(n_tri);
-  std::vector<BispecTriangle32> tris32(n_tri);
+  std::vector<triangle_float> tris32(n_tri);
   std::vector<double> epsabs_v(n_tri);
   for (int i = 0; i < n_tri; i++) {
     tris[i] = cudeft_make_triangle(&spec, h_k1[i], h_k2[i], h_th[i]);
@@ -1939,7 +1939,7 @@ static inline int run_bispec_1loop_chunk(
   cudaMemcpyAsync(cache.spec[gpu_id].d_ps64, ps64_P.data(), size * sizeof(double2), cudaMemcpyHostToDevice, stream);
   cudaMemcpyAsync(cache.spec[gpu_id].d_ps32, ps32.data(), size * sizeof(float2), cudaMemcpyHostToDevice, stream);
   cudaMemcpyAsync(bc.d_tris, tris.data(), n_tri * sizeof(cudeft_triangle), cudaMemcpyHostToDevice, stream);
-  cudaMemcpyAsync(bc.d_tris32, tris32.data(), n_tri * sizeof(BispecTriangle32), cudaMemcpyHostToDevice, stream);
+  cudaMemcpyAsync(bc.d_tris32, tris32.data(), n_tri * sizeof(triangle_float), cudaMemcpyHostToDevice, stream);
 
   spectrum_double sv64{cache.spec[gpu_id].d_ps64, logk0, step, inv_dk, size - 2};
   spectrum_float sv32{cache.spec[gpu_id].d_ps32, static_cast<float>(logk0), static_cast<float>(step), static_cast<float>(inv_dk), size - 2};
@@ -1955,10 +1955,10 @@ static inline int run_bispec_1loop_chunk(
   const float xl_f = static_cast<float>(xl);
   const float L_f  = static_cast<float>(L);
   const uint64_t seed = 20261225ULL;
-  const dim3 blk(BLOCK_THREADS);
+  const dim3 blk(THREADS_PER_BLOCK);
 
-  const size_t sums_bytes  = static_cast<size_t>(n_tri) * NREP * sizeof(double);
-  const size_t cells_bytes = static_cast<size_t>(n_tri) * 3 * GRID_NCELLS * sizeof(double);
+  const size_t sums_bytes  = static_cast<size_t>(n_tri) * CUDEFT_NREP * sizeof(double);
+  const size_t cells_bytes = static_cast<size_t>(n_tri) * 3 * CUDEFT_GRID_NCELLS * sizeof(double);
 
   // 4 lightweight exact-FP64 adaptation rounds (2048 pts/rep = 32k total per triangle)
   const uint64_t n_adapt = 2048ULL;
@@ -1972,16 +1972,16 @@ static inline int run_bispec_1loop_chunk(
     cudaMemsetAsync(bc.d_sums, 0, sums_bytes, stream);
     cudaMemsetAsync(bc.d_cells, 0, cells_bytes, stream);
 
-    const dim3 grd(static_cast<unsigned>((n_adapt + BLOCK_THREADS * spp_a - 1) / (BLOCK_THREADS * spp_a)),
-                   static_cast<unsigned>(n_tri * NREP));
-    qmc_bispec_fp64_kernel<<<grd, blk, 0, stream>>>(
+    const dim3 grd(static_cast<unsigned>((n_adapt + THREADS_PER_BLOCK * spp_a - 1) / (THREADS_PER_BLOCK * spp_a)),
+                   static_cast<unsigned>(n_tri * CUDEFT_NREP));
+    sum_bispectrum<<<grd, blk, 0, stream>>>(
         sv64, bc.d_tris, bc.d_grids64, bc.d_active, xl, L, lat, 0ULL, n_adapt, spp_a, bc.d_sums, bc.d_cells, true);
     cudaMemcpyAsync(bc.h_cells, bc.d_cells, cells_bytes, cudaMemcpyDeviceToHost, stream);
     cudaStreamSynchronize(stream);
 
     for (int i = 0; i < n_tri; i++) {
-      const double* ci = bc.h_cells + i * (3 * GRID_NCELLS);
-      for (int d = 0; d < 3; d++) cudeft_refine_axis(grids[i].edge[d], ci + d * GRID_NCELLS);
+      const double* ci = bc.h_cells + i * (3 * CUDEFT_GRID_NCELLS);
+      for (int d = 0; d < 3; d++) cudeft_refine_axis(grids[i].edge[d], ci + d * CUDEFT_GRID_NCELLS);
     }
   }
 
@@ -1990,49 +1990,49 @@ static inline int run_bispec_1loop_chunk(
   cudaMemcpyAsync(bc.d_grids64, grids.data(), n_tri * sizeof(cudeft_grid), cudaMemcpyHostToDevice, stream);
   cudaMemcpyAsync(bc.d_grids32, grids32.data(), n_tri * sizeof(grid_float), cudaMemcpyHostToDevice, stream);
 
-  std::vector<double> total_sums(static_cast<size_t>(n_tri) * NREP, 0.0);
+  std::vector<double> total_sums(static_cast<size_t>(n_tri) * CUDEFT_NREP, 0.0);
   cudeft_lattice lat0;
     cudeft_make_lattice(&lat0, 3, seed, 0ULL);
   uint64_t done = 0;
   uint64_t goal = 8192ULL;
-  const uint64_t max_per_rep = std::max<uint64_t>(static_cast<uint64_t>(n_calls) * 64ULL / NREP, 2097152ULL);
+  const uint64_t max_per_rep = std::max<uint64_t>(static_cast<uint64_t>(n_calls) * 64ULL / CUDEFT_NREP, 2097152ULL);
 
   while (!active.empty() && done < max_per_rep) {
-    if ((goal & MLMC_MASK) != 0ULL) goal = (goal + MLMC_STRIDE) & ~static_cast<uint64_t>(MLMC_MASK);
-    if (goal > max_per_rep) goal = max_per_rep & ~static_cast<uint64_t>(MLMC_MASK);
+    if ((goal & (CORRECTION_STEP - 1)) != 0ULL) goal = (goal + CORRECTION_STEP) & ~static_cast<uint64_t>(CORRECTION_STEP - 1);
+    if (goal > max_per_rep) goal = max_per_rep & ~static_cast<uint64_t>(CORRECTION_STEP - 1);
     if (goal <= done) break;
 
     const uint64_t n_new = goal - done;
     const int n_act = static_cast<int>(active.size());
-    const unsigned int n_slots = static_cast<unsigned int>(n_act * NREP);
+    const unsigned int n_slots = static_cast<unsigned int>(n_act * CUDEFT_NREP);
 
     cudaMemcpyAsync(bc.d_active, active.data(), n_act * sizeof(int), cudaMemcpyHostToDevice, stream);
     cudaMemsetAsync(bc.d_sums, 0, static_cast<size_t>(n_slots) * sizeof(double), stream);
 
     if (slow_dbl) {
       // Chunk guarantees d_hard_buf NEVER overflows even if 100% of samples are hard!
-      uint64_t max_ch = (static_cast<uint64_t>(MAX_HARD_CAP) / n_slots) & ~static_cast<uint64_t>(MLMC_MASK);
-      if (max_ch < static_cast<uint64_t>(MLMC_STRIDE)) max_ch = MLMC_STRIDE;
+      uint64_t max_ch = (static_cast<uint64_t>(MAX_HARD) / n_slots) & ~static_cast<uint64_t>(CORRECTION_STEP - 1);
+      if (max_ch < static_cast<uint64_t>(CORRECTION_STEP)) max_ch = CORRECTION_STEP;
 
       uint64_t c_start = done;
       uint64_t rem = n_new;
       while (rem > 0) {
         const uint64_t n_ch = std::min(rem, max_ch);
         const int spp = (n_ch >= 65536ULL) ? 16 : 4;
-        const dim3 grd1(static_cast<unsigned>((n_ch + BLOCK_THREADS * spp - 1) / (BLOCK_THREADS * spp)), n_slots);
+        const dim3 grd1(static_cast<unsigned>((n_ch + THREADS_PER_BLOCK * spp - 1) / (THREADS_PER_BLOCK * spp)), n_slots);
 
         cudaMemsetAsync(bc.d_hard_count, 0, sizeof(unsigned int), stream);
-        qmc_bispec_fp32_compact_kernel<<<grd1, blk, 0, stream>>>(
+        sum_bispectrum_32bit<<<grd1, blk, 0, stream>>>(
             sv32, bc.d_tris32, bc.d_grids32, bc.d_active, xl_f, L_f, lat0, c_start, n_ch, spp,
             bc.d_sums, bc.d_hard_buf, bc.d_hard_count);
         cudaMemcpyAsync(bc.h_hard_count, bc.d_hard_count, sizeof(unsigned int), cudaMemcpyDeviceToHost, stream);
 
         // Kernel 3 (1-in-64 strided MLMC diff): 100% active lanes!
-        const uint64_t n_corr = n_ch / MLMC_STRIDE;
+        const uint64_t n_corr = n_ch / CORRECTION_STEP;
         if (n_corr > 0) {
           const int spp_c = (n_corr >= 1024ULL) ? 4 : 1;
-          const dim3 grd3(static_cast<unsigned>((n_corr + BLOCK_THREADS * spp_c - 1) / (BLOCK_THREADS * spp_c)), n_slots);
-          qmc_bispec_mlmc_diff_kernel<<<grd3, blk, 0, stream>>>(
+          const dim3 grd3(static_cast<unsigned>((n_corr + THREADS_PER_BLOCK * spp_c - 1) / (THREADS_PER_BLOCK * spp_c)), n_slots);
+          correct_bispectrum<<<grd3, blk, 0, stream>>>(
               sv64, sv32, bc.d_tris, bc.d_tris32, bc.d_grids64, bc.d_grids32, bc.d_active,
               xl, L, lat0, c_start, n_corr, spp_c, bc.d_sums);
         }
@@ -2040,8 +2040,8 @@ static inline int run_bispec_1loop_chunk(
         cudaStreamSynchronize(stream);
         const unsigned int n_hard = *bc.h_hard_count;
         if (n_hard > 0u) {
-          const dim3 grd2((n_hard + BLOCK_THREADS - 1u) / BLOCK_THREADS);
-          qmc_bispec_hard_fp64_kernel<<<grd2, blk, 0, stream>>>(
+          const dim3 grd2((n_hard + THREADS_PER_BLOCK - 1u) / THREADS_PER_BLOCK);
+          sum_bispectrum_hard<<<grd2, blk, 0, stream>>>(
               sv64, bc.d_tris, bc.d_grids64, bc.d_active, xl, L, lat0, bc.d_hard_buf, n_hard, bc.d_sums);
         }
 
@@ -2050,8 +2050,8 @@ static inline int run_bispec_1loop_chunk(
       }
     } else {
       const int spp = (n_new >= 65536ULL) ? 16 : 4;
-      const dim3 grd(static_cast<unsigned>((n_new + BLOCK_THREADS * spp - 1) / (BLOCK_THREADS * spp)), n_slots);
-      qmc_bispec_fp64_kernel<<<grd, blk, 0, stream>>>(
+      const dim3 grd(static_cast<unsigned>((n_new + THREADS_PER_BLOCK * spp - 1) / (THREADS_PER_BLOCK * spp)), n_slots);
+      sum_bispectrum<<<grd, blk, 0, stream>>>(
           sv64, bc.d_tris, bc.d_grids64, bc.d_active, xl, L, lat0, done, n_new, spp, bc.d_sums, nullptr, false);
     }
 
@@ -2060,8 +2060,8 @@ static inline int run_bispec_1loop_chunk(
 
     for (int a = 0; a < n_act; a++) {
       const int id = active[a];
-      for (int r = 0; r < NREP; r++) {
-        total_sums[id * NREP + r] += bc.h_sums[a * NREP + r];
+      for (int r = 0; r < CUDEFT_NREP; r++) {
+        total_sums[id * CUDEFT_NREP + r] += bc.h_sums[a * CUDEFT_NREP + r];
       }
     }
     done = goal;
@@ -2072,15 +2072,15 @@ static inline int run_bispec_1loop_chunk(
     for (int a = 0; a < n_act; a++) {
       const int id = active[a];
       double mean = 0.0;
-      for (int r = 0; r < NREP; r++) mean += total_sums[id * NREP + r];
-      mean /= static_cast<double>(NREP);
+      for (int r = 0; r < CUDEFT_NREP; r++) mean += total_sums[id * CUDEFT_NREP + r];
+      mean /= static_cast<double>(CUDEFT_NREP);
       double var = 0.0;
-      for (int r = 0; r < NREP; r++) {
-        const double d = total_sums[id * NREP + r] - mean;
+      for (int r = 0; r < CUDEFT_NREP; r++) {
+        const double d = total_sums[id * CUDEFT_NREP + r] - mean;
         var += d * d;
       }
       const double val = mean / static_cast<double>(done);
-      const double err = sqrt(var / static_cast<double>(NREP * (NREP - 1))) / static_cast<double>(done);
+      const double err = sqrt(var / static_cast<double>(CUDEFT_NREP * (CUDEFT_NREP - 1))) / static_cast<double>(done);
       results_out[id] = val;
       const double allow = std::max(epsrel * std::abs(val), epsabs_v[id]);
       if (!(err <= allow)) {
