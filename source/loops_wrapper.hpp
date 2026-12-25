@@ -1,16 +1,128 @@
 // ---------------------------------------------------------------------------
-// loops_wrapper.hpp: the calls of batch.h with Armadillo arrays. CARMA turns
-// NumPy arrays into them without a copy (carma.h comes before armadillo).
+// loops_wrapper.hpp: the C++ functions behind cudeft.p_mm and cudeft.b_mmm
+//
+// The gap it closes. The functions cudeft_pmm_batch and cudeft_bispec_batch
+// of batch.h take structs of pointers and lengths. Python has NumPy arrays.
+// This header declares the two C++ functions that connect the two.
+// interface.cpp gives them the Python names p_mm_batch and b_mmm_batch.
+//
+// ARMADILLO AND CARMA
+// Armadillo is a C++ library of vectors (arma::Col) and matrices. Here it
+// only holds numbers: no linear algebra is done with it. memptr() gives the
+// address of the first number, which is what the C code needs.
+//
+// CARMA is a C++ library that converts between NumPy arrays and Armadillo
+// objects, for the calls of pybind11 (interface.cpp):
+//   - an argument: CARMA first makes the Python object an array of 64-bit
+//     numbers, which copies a list or an array of another type. It then
+//     lends the memory of this array to the Armadillo vector, without a
+//     copy, if the array owns its memory, can be written and is aligned.
+//     Any other array is copied once more;
+//   - a result: CARMA gives the memory of the Armadillo vector to a new NumPy
+//     array of the shape [n, 1], a column, without a copy. Armadillo keeps a
+//     vector of at most 16 numbers inside the object itself, and such a
+//     small vector is copied.
+//
+// python/cudeft/__init__.py passes fresh 64-bit copies that own their memory
+// (_as_1d_f64), so CARMA lends every argument.
+//
+// One allocator for both. The memory of a result passes from Armadillo to
+// NumPy, so both libraries must allocate and free it with the same
+// functions. carma.h tells Armadillo to use the functions of NumPy. It must
+// therefore come before the first #include <armadillo> of a file. CARMA
+// stops the compilation with an error if the order is wrong.
+//
+// Results at the exit of Python. While Python exits, the NumPy functions
+// that free this memory are no longer there. A result of more than 16
+// numbers that is still alive at that moment crashes the exit. p_mm and
+// b_mmm therefore copy each result into a plain NumPy array at once, and the
+// array of CARMA is freed before they return.
 // ---------------------------------------------------------------------------
 #ifndef CUDEFT_LOOPS_WRAPPER_HPP
 #define CUDEFT_LOOPS_WRAPPER_HPP
 
+// carma.h must come before armadillo (see "One allocator for both" above).
 #include <carma.h>
 #include <armadillo>
 #include <string>
 
 namespace cudeft_interface
 {
+// ---------------------------------------------------------------------------
+// p_mm_cpp and b_mmm_cpp: the rules for both
+//
+// No calculation. Each function puts the lengths of the Armadillo vectors
+// and the addresses of their numbers into a request struct of structs.h,
+// calls the C function of batch.h, and returns the vector of the results.
+// The C code checks the numbers (cudeft_check_pmm_request and
+// cudeft_check_bispec_request of structs.c). Python checks the lengths and
+// the names of the terms (python/cudeft/__init__.py).
+//
+// Borrowed inputs. The vectors borrow the memory of the NumPy arrays of
+// p_mm and b_mmm, which are fresh copies of the arrays of the user. The C
+// code only reads them.
+//
+// The linear spectrum. log_klin and log_plin hold ln k and ln P(k) at nrows
+// rows, with k in h/Mpc and P in (Mpc/h)^3:
+//   - the rows must be evenly spaced in ln k. The C code checks only that
+//     there are 2 rows or more and that the last ln k is larger than the
+//     first: a table with uneven steps gives wrong numbers without a
+//     message;
+//   - between two rows the code interpolates a straight line of ln P against
+//     ln k. Beyond the first and the last row it continues the first and the
+//     last line (source/README.md, section The linear spectrum as a table).
+//
+// Results. One number for each wavenumber or triangle, in the order of the
+// input, with every factor of the integral included. The vector is set to 0
+// before the call. The C code returns no error estimate, and no sign that an
+// integral missed its allowed error.
+//
+// Errors. Each function throws std::invalid_argument if the calculation
+// fails, and pybind11 turns it into a Python ValueError. The C code has then
+// written the reason to stderr, in one line (check_status of
+// loops_wrapper.cpp).
+//
+// Thread safety: each function releases the Python interpreter lock during
+// the calculation (loops_wrapper.cpp), so other Python threads can run
+// meanwhile. The engine keeps no global state.
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// One term of the matter power spectrum at every wavenumber:
+// cudeft_pmm_batch of batch.h, with Armadillo vectors in place of pointers
+// and lengths.
+//
+// The terms (structs.h; source/README.md, sections The power spectrum at one
+// loop and The power spectrum at two loops):
+//   - CUDEFT_PMM_1LOOP (1): P22 + P13;
+//   - CUDEFT_PMM_2LOOP (2): P15 + P24 + P33a + P33b, which the code names
+//     P51, P42, P33a and P33b;
+//   - CUDEFT_PMM_QUAD (3): P22 with one F_2 replaced by 1, the shape of a
+//     counterterm.
+//
+// Side effects: debug messages with spdlog, shown only after
+// set_log_level_debug (interface.cpp), and on an error the line of the C
+// code on stderr.
+// Thread safety: see the block above.
+//
+// Parameters:
+//   logk_eval    - ln k of the results, k in h/Mpc, in any order [nk]
+//   log_plin     - ln P of the linear spectrum, P in (Mpc/h)^3 [nrows]
+//   log_klin     - ln k of its rows, evenly spaced, k in h/Mpc [nrows]
+//   lambda       - cutoff: the largest loop momentum [h/Mpc], above 1e-4
+//   term         - CUDEFT_PMM_1LOOP, CUDEFT_PMM_2LOOP or CUDEFT_PMM_QUAD
+//   epsrel       - allowed relative error of every integral
+//   epsabs       - allowed absolute error, in the units that epsabs_scale
+//                  gives
+//   epsabs_scale - true: epsabs in units of P(k) at each k; false: in
+//                  (Mpc/h)^3
+//   n_calls      - scale of the largest number of samples
+//                  (cudeft_make_rounds of batch.c)
+//   device       - "auto", "cpu" or "gpu"
+//
+// Returns:
+//   the term at each k of logk_eval [(Mpc/h)^3] [nk]
+// ---------------------------------------------------------------------------
 arma::Col<double> p_mm_cpp(
     const arma::Col<double>& logk_eval,  // ln k of the results [nk]
     const arma::Col<double>& log_plin,   // ln P(k) [nrows]
@@ -24,6 +136,49 @@ arma::Col<double> p_mm_cpp(
     const std::string& device            // "auto", "cpu" or "gpu"
   );
 
+// ---------------------------------------------------------------------------
+// One term of the matter bispectrum of every triangle: cudeft_bispec_batch
+// of batch.h, with Armadillo vectors in place of pointers and lengths.
+//
+// The triangle. k1 lies along the z axis, k2 makes the angle k2_theta with
+// k1, and k3 = -k1 - k2 closes the triangle. k2_theta is the angle between
+// the two vectors, not the inner angle of the triangle: an equilateral
+// triangle has k2_theta = 2 pi/3.
+//
+// The terms (structs.h; source/README.md, section The bispectrum):
+//   - CUDEFT_BISPEC_1LOOP (1): the one-loop bispectrum, an integral over one
+//     loop momentum q. The options apply to this term only;
+//   - CUDEFT_BISPEC_0LOOP (0), the tree level, and the counterterm shapes
+//     CUDEFT_BISPEC_SOUNDSPEED (2) and CUDEFT_BISPEC_QUAD1 to QUAD3 (3 to 5):
+//     formulas without an integral (cudeft_eval_bispec_tree of structs.c).
+//     They ignore epsrel, epsabs, n_calls and device, and the C code does
+//     not check these four.
+//
+// Side effects: debug messages with spdlog, shown only after
+// set_log_level_debug (interface.cpp), and on an error the line of the C
+// code on stderr.
+// Thread safety: see the block above.
+//
+// Parameters:
+//   logk1_eval    - ln k1 of each triangle, k1 in h/Mpc [ntri]
+//   logk2_eval    - ln k2 of each triangle, k2 in h/Mpc [ntri]
+//   k2_theta_eval - angle between the vectors k1 and k2 [rad] [ntri]
+//   log_plin      - ln P of the linear spectrum, P in (Mpc/h)^3 [nrows]
+//   log_klin      - ln k of its rows, evenly spaced, k in h/Mpc [nrows]
+//   lambda        - cutoff: the largest loop momentum [h/Mpc], above 1e-4
+//   term          - one of CUDEFT_BISPEC_0LOOP ... CUDEFT_BISPEC_QUAD3
+//   epsrel        - allowed relative error of every integral
+//   epsabs        - allowed absolute error, in the units that epsabs_scale
+//                   gives
+//   epsabs_scale  - true: epsabs in units of |B_tree| of each triangle;
+//                   false: in (Mpc/h)^6
+//   n_calls       - scale of the largest number of samples
+//                   (cudeft_make_rounds of batch.c)
+//   device        - "auto", "cpu" or "gpu"
+//
+// Returns:
+//   the term of each triangle [(Mpc/h)^6] [ntri]
+// ---------------------------------------------------------------------------
 arma::Col<double> b_mmm_cpp(
     const arma::Col<double>& logk1_eval,     // ln k1 [ntri]
     const arma::Col<double>& logk2_eval,     // ln k2 [ntri]

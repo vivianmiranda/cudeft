@@ -1,9 +1,28 @@
 // ---------------------------------------------------------------------------
 // batch_gpu.h: the loop integrals on a GPU, called by batch.c
 //
-// cuda/cuda_batch.cu defines the functions if the package is built with
-// CUDEFT_GPU=ON, which defines CUDEFT_HAS_BATCH_GPU. Without it, this header
-// gives functions that refuse the request.
+// Two versions. cuda/cuda_batch.cu defines the functions if the package is
+// built with CUDEFT_GPU=ON. CMake then defines the macro
+// CUDEFT_HAS_BATCH_GPU for batch.c as well. Without it, this header gives
+// versions of the functions that refuse every request, so that batch.c
+// compiles and links in both builds.
+//
+// What the GPU shares with the processor. The GPU code calls the shared
+// functions of batch.h: it takes the same buckets, lattice and rounds, and
+// moves the importance grid with the same rules. source/cuda/README.md
+// describes the calculation on the GPU.
+//
+// Bits. The GPU adds the samples with atomicAdd. atomicAdd lets many GPU
+// threads add to one number without losing an addition, but the order of
+// the additions follows the timing of the threads and changes from run to
+// run. The last bits of a GPU result are therefore not reproducible,
+// unlike those of the processor (source/README.md, section How the bits
+// stay reproducible).
+//
+// The callers. cudeft_pmm_batch and cudeft_bispec_batch of batch.c check the
+// request, return early for an empty list, and choose the device. The
+// functions below assume a checked request with at least one wavenumber or
+// triangle.
 // ---------------------------------------------------------------------------
 #ifndef CUDEFT_BATCH_GPU_H
 #define CUDEFT_BATCH_GPU_H
@@ -19,31 +38,110 @@ extern "C" {
 
 #ifdef CUDEFT_HAS_BATCH_GPU
 
+// ---------------------------------------------------------------------------
+// 1 if the CUDA runtime finds at least one GPU, else 0. An error of CUDA
+// counts as no GPU.
+//
+// Side effects: none. Thread safety: any number of threads.
+//
+// Parameters: none
+//
+// Returns:
+//   1 or 0
+// ---------------------------------------------------------------------------
 int cudeft_gpu_available(void);  // 1 if CUDA finds a GPU, else 0
 
+// ---------------------------------------------------------------------------
+// One term of the power spectrum at every wavenumber of a request, on the
+// GPU: the same term, buckets and rules as cudeft_pmm_batch on the
+// processor. The buckets are divided among all GPUs.
+//
+// Side effects: writes results. The GPU memory and streams exist only
+// during the call, and nothing is kept between calls.
+// Thread safety: the function starts its own OpenMP threads, two for each
+// GPU and at most one for each bucket (WORKERS_PER_GPU of
+// cuda/structs_cuda.h).
+//
+// Parameters:
+//   request - what to compute, already checked, with nk >= 1; only read
+//   options - the accuracy and the number of samples; only read
+//   results - output: results[i] is the term at logk_eval[i]
+//             [(Mpc/h)^3] [nk]
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr if CUDA fails or
+//   there is no memory
+// ---------------------------------------------------------------------------
 int cudeft_gpu_pmm_batch(        // CUDEFT_OK or CUDEFT_ERROR
-    const cudeft_pmm_request* request,
-    const cudeft_options* options,
-    double* results              // output [nk]
+    const cudeft_pmm_request* request,  // what to compute, checked
+    const cudeft_options* options,      // accuracy and samples
+    double* results                     // output [nk]
   );
 
+// ---------------------------------------------------------------------------
+// The one-loop term of the bispectrum for every triangle of a request, on
+// the GPU: the same integral and rules as on the processor. The terms
+// without an integral never come here.
+//
+// Side effects: writes results. The GPU memory and stream exist only during
+// the call, and nothing is kept between calls.
+// Thread safety: the call runs on the first GPU (number 0) from the thread
+// that calls it.
+//
+// Parameters:
+//   request - what to compute, already checked, with ntri >= 1 and the
+//             one-loop term; only read
+//   options - the accuracy and the number of samples; only read
+//   results - output: results[i] is the term of triangle i
+//             [(Mpc/h)^6] [ntri]
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr if CUDA fails or
+//   there is no memory
+// ---------------------------------------------------------------------------
 int cudeft_gpu_bispec_1loop_batch(
-    const cudeft_bispec_request* request,
-    const cudeft_options* options,
-    double* results              // output [ntri]
+    const cudeft_bispec_request* request,  // what to compute, checked
+    const cudeft_options* options,         // accuracy and samples
+    double* results                        // output [ntri]
   );
 
 #else
 
+// ---------------------------------------------------------------------------
+// The versions of a build without the GPU code.
+//
+// No GPU. cudeft_gpu_available returns 0, so that the device "auto" of
+// batch.c always takes the processor, and the device "gpu" is refused
+// before the other two functions are called.
+//
+// Refused requests. cudeft_gpu_pmm_batch and cudeft_gpu_bispec_1loop_batch
+// write a message that says how to install the GPU code, and return
+// CUDEFT_ERROR. They do not touch results. (void) x marks an argument that
+// is not used, so that the compiler does not warn about it.
+//
+// static inline. Each file that includes this header gets its own copy of
+// the functions, so no two files define the same name.
+//
+// Side effects: a message on stderr from the two refusing functions.
+// Thread safety: any number of threads.
+//
+// Parameters:
+//   request - not used
+//   options - not used
+//   results - not used
+//
+// Returns:
+//   0 from cudeft_gpu_available, CUDEFT_ERROR from the other two
+// ---------------------------------------------------------------------------
 static inline int cudeft_gpu_available(void)
 {
   return 0;
 }
 
 static inline int cudeft_gpu_pmm_batch(
-    const cudeft_pmm_request* request,
-    const cudeft_options* options,
-    double* results
+    const cudeft_pmm_request* request,  // not used
+    const cudeft_options* options,      // not used
+    double* results                     // not used
   )
 {
   (void) request;
@@ -55,9 +153,9 @@ static inline int cudeft_gpu_pmm_batch(
 }
 
 static inline int cudeft_gpu_bispec_1loop_batch(
-    const cudeft_bispec_request* request,
-    const cudeft_options* options,
-    double* results
+    const cudeft_bispec_request* request,  // not used
+    const cudeft_options* options,         // not used
+    double* results                        // not used
   )
 {
   (void) request;

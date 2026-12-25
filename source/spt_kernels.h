@@ -1,7 +1,21 @@
 // ---------------------------------------------------------------------------
 // spt_kernels.h: the kernels F_n and G_n of the loop integrals, for C and CUDA
 //
-// The file is included once for each type of number. Before that, define
+// What the file computes. The loop terms of the power spectrum and of the
+// bispectrum are integrals over the loop momenta of kernels F_n times linear
+// spectra (source/README.md, sections The power spectrum at one loop, The
+// power spectrum at two loops and The bispectrum). For one sample of the
+// loop momenta, the functions of this file return the kernels of each term
+// with the number in front of it:
+//   1. groups of momenta: F_n and G_n up to n = 4, by the recursion;
+//   2. the power spectrum: P22 (or quad) and P13 at one loop; P51, P42, P33a
+//      and P33b at two loops, with F_5;
+//   3. the one-loop bispectrum: B222, B321a, B321b and B411.
+// The callers multiply by the linear spectra and by the volume of the
+// sample. The code names the terms P15 and P24 as P51 and P42.
+//
+// One text for every type. The file has no include guard: it is included
+// once for each type of number. Before that, define
 //
 //   REAL                    double, float, or a vector of them
 //   SPT(x)                  the name of x for this type
@@ -10,64 +24,160 @@
 //   LOG(x)                  the logarithm
 //   KERNEL                  the storage class of a function
 //
-// A group is the sum of some momenta: its squared length and its symmetrized
-// kernels F and G. A group of n momenta is a sum over its splits {a}{b} in two
-// groups (source/README.md):
+// The includers:
+//   - batch.c, after kernel_types.h: REAL = v4d (names x_v4d) for every
+//     integral on the processor, and v8f (x_v8f) for the 32-bit samples of
+//     two loops;
+//   - structs.c: REAL = double (x_double), for F_2 of the sides of a
+//     triangle (cudeft_make_triangle);
+//   - cuda/batch_stages.h, which cuda/cuda_batch.cu includes twice: double
+//     and float (x_double and x_float), for the GPU.
+//
+// THE RECURSION
+// The kernels are symmetrized: averages over all orders of their momenta,
+// the legs. A group is a set of legs, and its momentum is their sum. A split
+// divides a group of n legs into two groups a and b of m and n - m legs. The
+// recursion of Goroff et al. 1986 and Jain and Bertschinger 1994, in the
+// symmetrized form (source/README.md, section The kernels F_n and G_n), is
 //
 //   F_n = 1/((2n+3)(n-1)) sum_splits w [(2n+1) A + 2 B]
 //   G_n = 1/((2n+3)(n-1)) sum_splits w [3 A + 2n B]
 //   A   = (G_a F_b (1 + a.b/a^2) + F_a G_b (1 + a.b/b^2))/2
 //   B   = G_a G_b (a.b) |a+b|^2/(2 a^2 b^2)
 //
-// with w = 2 m! (n-m)!/n! for groups of m and n - m momenta. add_split sums A
-// and B without the factors that all splits share, and finish_order_n puts
-// them in.
+// with w = 2 m! (n-m)!/n! for groups of m and n - m momenta, and each split
+// counted once. Here a and b also stand for the momenta of the two groups.
 //
-// Many groups share their squared length: k - r1 is the sum of r2 and
-// k - r1 - r2, and also the leg of P42. A length is therefore computed once,
-// by SPT(length), and handed to every group that has it (the argument sum).
+// How the code sums. add_split and add_single add alpha = 2A and
+// beta = 2B/|a+b|^2 of a split, with its w in units of the w of the splits
+// (1, n-1). finish_order3 and finish_order4 then multiply beta by |a+b|^2,
+// which is the squared length of the whole group for every split, and put in
+// the factors that all splits share:
+//   - w(1, n-1) = 2 (n-1)!/n! = 2/n;
+//   - the 1/2 of A and B;
+//   - 1/((2n+3)(n-1)).
+// Their product is 1/(n (2n+3) (n-1)). The numbers of the code:
 //
-// There is no if: the lanes of a vector take different branches, so every
-// branch is computed and IF_LARGER chooses. A length below SPT_MIN_NORM2 has
-// the inverse 0, and its groups have F = G = 0, so their splits add nothing.
+//   n   shared factor   F_n from alpha, beta   G_n from alpha, beta
+//   2   1/14            5/14, 2/14             3/14, 4/14     (pair)
+//   3   1/54            7/54, 2/54             3/54, 6/54
+//   4   1/132           9/132, 2/132           3/132, 8/132
+//   5   1/260           11/260, 2/260          not needed
+//
+// The splits with other sizes have the weights w(2,2)/w(1,3) = (1/3)/(1/2)
+// = 2/3 (quadruple) and w(2,3)/w(1,4) = (1/5)/(2/5) = 1/2
+// (kernels_two_loops).
+//
+// GROUPS AND LEGS
+// - A group (SPT(group)) stores its squared length, the inverse of that, and
+//   its kernels F and G.
+// - A leg (SPT(leg)) is a momentum a with a closed pair p, -p: the groups a,
+//   a + p, a - p and {a, p, -p}. The kernels of the closed terms, such as
+//   F_3(k, q, -q) and F_5(k, q1, -q1, q2, -q2), are built from legs.
+// - A split with a group of momentum 0, such as {p, -p}, adds nothing, so
+//   the code leaves it out.
+//
+// Shared lengths. Many groups have the same momentum: k - r1 is the sum of
+// r2 and k - r1 - r2, and also the open momentum of an entry of P42. So a
+// squared length and its inverse are computed once, by SPT(length), and
+// handed to every group with that momentum (the argument sum). The
+// divisions happen only there (source/README.md, section The kernels as
+// groups of momenta).
+//
+// Zero lengths. A squared length at or below SPT_MIN_NORM2 counts as zero.
+// Its inverse is 0, and set_kernels gives its group F = G = 0, so the splits
+// with this group add 0. This avoids a division by zero where momenta
+// cancel. The single momentum a of add_single is the exception: add_single
+// takes F = G = 1 for it. Its callers pass a single momentum that is never
+// zero (k, a loop momentum), or an open momentum whose term they set to 0
+// where it is short.
+//
+// No branches on a REAL. The lanes of a vector can take different branches.
+// So the code computes every alternative and chooses with IF_LARGER, and the
+// same text is right for vectors and for single numbers. The only if
+// (is_quad in kernels_one_loop) is the same for all lanes.
+//
+// Units. The kernels depend only on ratios of dot products, so any unit of
+// the momenta works. The power spectrum passes the momenta in units of k, so
+// that k has the length 1. The bispectrum passes them in h/Mpc on the
+// processor and in the 64-bit GPU stages, and in units of k1 in the 32-bit
+// GPU stages. SPT_MIN_NORM2 is in the squared unit of the caller.
 // ---------------------------------------------------------------------------
 
+// Why 1e-12. A squared sum such as 1 + r1^2 - 2 k.r1 has a rounding error
+// near 1e-16 in 64 bits. 1e-12 lies far above it, so a sum that cancels in
+// exact arithmetic counts as zero after rounding. In 32 bits the rounding is
+// near 6e-8, and the 32-bit paths leave the samples with short sums to 64
+// bits (needs_64_bits in batch.c, and the hard samples of the GPU). The
+// first inclusion defines the value.
 #ifndef SPT_MIN_NORM2
 #define SPT_MIN_NORM2 1.0e-12  // smaller squared lengths count as zero
 #endif
 
+// A group of momenta. SPT(length) makes it from a squared length, with
+// F = G = 1: right for a single momentum. For a sum of momenta, set_kernels
+// (through pair, triple, finish_order3, finish_order4) puts in its kernels.
 typedef struct
 {
   REAL norm2;    // squared length of the sum of the momenta
-  REAL inverse;  // 1/norm2
-  REAL f;        // F_n
-  REAL g;        // G_n
+  REAL inverse;  // 1/norm2, or 0 if norm2 counts as zero
+  REAL f;        // F_n, 0 if norm2 counts as zero
+  REAL g;        // G_n, 0 if norm2 counts as zero
 } SPT(group);
 
+// The sums over the splits of one group, before the factors that all splits
+// share. w is the weight of a split in units of the weight of the splits
+// (1, n-1). alpha is the sum of w 2A, and beta the sum of w 2B/|a+b|^2.
 typedef struct
 {
   REAL alpha;    // sum of w (G_a F_b (1 + a.b/a^2) + F_a G_b (1 + a.b/b^2))
   REAL beta;     // sum of w G_a G_b (a.b)/(a^2 b^2)
 } SPT(split_sum);
 
+// A momentum a with a closed pair p, -p. make_leg builds it. The legs that
+// enter one kernel have the same p.
 typedef struct
 {
   SPT(group) self;    // a momentum a
   REAL dot;           // a.p
-  SPT(group) plus;    // a + p
-  SPT(group) minus;   // a - p
-  SPT(group) closed;  // a, p, -p
+  SPT(group) plus;    // a + p: F_2(a, p), G_2(a, p)
+  SPT(group) minus;   // a - p: F_2(a, -p), G_2(a, -p)
+  SPT(group) closed;  // a, p, -p: momentum a, F_3(a, p, -p), G_3
 } SPT(leg);
 
 // --- 1. GROUPS OF MOMENTA ---
+// The building blocks of every kernel: a group from a squared length
+// (length) and its kernels (set_kernels); the sums over the splits
+// (add_split, add_single, no_splits, finish_order3, finish_order4); and the
+// groups of two, three and four legs (pair, triple, closed_triple, make_leg,
+// opposite, quadruple, F2_F4).
 
+// ---------------------------------------------------------------------------
 // The squared length of a sum, and the group of a single momentum: F_1 = G_1
 // = 1
+//
+// The result serves as the group of a single momentum, or as the length of
+// a sum of momenta, to which set_kernels later gives its kernels.
+//
+// Zero lengths. If norm2 <= SPT_MIN_NORM2, keep = 0: the inverse is 0 and
+// F = G = 0. The divisor is then 1 in place of norm2, so that no lane divides
+// by zero. A squared length from dot products can come out slightly negative
+// by rounding where the momenta cancel; it counts as zero as well.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   norm2 - the squared length
+//
+// Returns:
+//   the group with norm2, 1/norm2 and F = G = 1; if norm2 counts as zero,
+//   the inverse, F and G are 0
+// ---------------------------------------------------------------------------
 KERNEL SPT(group) SPT(length)(const REAL norm2)
 {
   const REAL least = RC(SPT_MIN_NORM2);
   const REAL one   = RC(1.0);
-  const REAL keep  = IF_LARGER(norm2, least, one, RC(0.0));
+  const REAL keep  = IF_LARGER(norm2, least, one, RC(0.0));  // 1, or 0 if zero
   SPT(group) a;
   a.norm2   = norm2;
   a.inverse = keep/IF_LARGER(norm2, least, norm2, one);
@@ -76,6 +186,20 @@ KERNEL SPT(group) SPT(length)(const REAL norm2)
   return a;
 }
 
+// ---------------------------------------------------------------------------
+// The group of a sum with its kernels f and g, or with F = G = 0 if its
+// length counts as zero (sum.inverse = 0)
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   sum - the length of the group, from SPT(length)
+//   f   - F_n of the group
+//   g   - G_n of the group
+//
+// Returns:
+//   sum with the kernels f and g, or with 0 and 0
+// ---------------------------------------------------------------------------
 KERNEL SPT(group) SPT(set_kernels)(
     const SPT(group) sum,  // the length of the group
     const REAL f,
@@ -88,6 +212,34 @@ KERNEL SPT(group) SPT(set_kernels)(
   return a;
 }
 
+// ---------------------------------------------------------------------------
+// add_split and add_single: add one split {a}{b} of a group to its sums
+//
+// What they add. alpha += w (G_a F_b (1 + a.b/a^2) + F_a G_b (1 + a.b/b^2))
+// and beta += w G_a G_b (a.b)/(a^2 b^2), with a.b/a^2 = dot a.inverse. The
+// factor |a+b|^2 of B is the same for every split of the group, and
+// finish_order3 or finish_order4 puts it in.
+//
+// add_split. The general split of two groups, with the weight w of the split
+// in units of the weight of the splits (1, n-1).
+//
+// add_single. The split of a single momentum a and the group b of the other
+// n - 1 legs, with F_a = G_a = 1 and w = 1. It does not read a.f and a.g, so
+// a must be a momentum that does not count as zero (the callers ensure it).
+//
+// Zero groups. A group whose length counts as zero has F = G = 0 and the
+// inverse 0, so a split with it adds 0, except for the single momentum of
+// add_single (above).
+//
+// Side effects: add to *splits. Thread safety: one thread for each splits.
+//
+// Parameters:
+//   splits - input and output: the sums over the splits of one group
+//   w      - add_split only: the weight of the split, in units of w(1, n-1)
+//   a      - the first group; for add_single a single momentum
+//   b      - the second group
+//   dot    - a.b of the momenta of the two groups
+// ---------------------------------------------------------------------------
 KERNEL void SPT(add_split)(
     SPT(split_sum)* splits,
     const REAL w,
@@ -115,6 +267,16 @@ KERNEL void SPT(add_single)(
   splits->beta  += b.g*(dot*(a.inverse*b.inverse));
 }
 
+// ---------------------------------------------------------------------------
+// Empty sums, alpha = beta = 0, to start the splits of a group
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters: none
+//
+// Returns:
+//   a split_sum with alpha = beta = 0
+// ---------------------------------------------------------------------------
 KERNEL SPT(split_sum) SPT(no_splits)(void)
 {
   SPT(split_sum) splits;
@@ -123,8 +285,31 @@ KERNEL SPT(split_sum) SPT(no_splits)(void)
   return splits;
 }
 
+// ---------------------------------------------------------------------------
+// finish_order3 and finish_order4: F_n and G_n of a group of n = 3 or 4 legs
+// from the sums over its splits
+//
 // The factors that the splits of order n share: 1/((2n+3)(n-1)), the 1/2 of A
-// and B, and w of the splits (1, n-1), which is 2/n
+// and B, and w of the splits (1, n-1), which is 2/n. add_split measures the
+// weights of all splits in units of this w.
+//
+// Their product is 1/(n (2n+3) (n-1)):
+//   - n = 3: (1/18)(1/2)(2/3) = 1/54, so F_3 = (7 alpha + 2 beta)/54 and
+//     G_3 = (3 alpha + 6 beta)/54, with 2n + 1 = 7 and 2n = 6;
+//   - n = 4: (1/33)(1/2)(1/2) = 1/132, so F_4 = (9 alpha + 2 beta)/132 and
+//     G_4 = (3 alpha + 8 beta)/132, with 2n + 1 = 9 and 2n = 8.
+// Here beta is splits.beta times |a+b|^2 = sum.norm2, the squared length of
+// the whole group.
+//
+// Side effects: none. Thread safety: any number of threads may call them.
+//
+// Parameters:
+//   sum    - the length of the whole group, from SPT(length)
+//   splits - the sums over all its splits
+//
+// Returns:
+//   the group with F_n and G_n, or with 0 and 0 if its length counts as zero
+// ---------------------------------------------------------------------------
 KERNEL SPT(group) SPT(finish_order3)(
     const SPT(group) sum,
     const SPT(split_sum) splits
@@ -147,6 +332,29 @@ KERNEL SPT(group) SPT(finish_order4)(
     RC(3.0/132.0)*splits.alpha + RC(8.0/132.0)*beta);
 }
 
+// ---------------------------------------------------------------------------
+// F_2(a, b) and G_2(a, b) of two single momenta, written out:
+//
+//   F_2 = 5/7 + (a.b/2)(1/a^2 + 1/b^2) + (2/7)(a.b)^2/(a^2 b^2)
+//   G_2 = 3/7 + (a.b/2)(1/a^2 + 1/b^2) + (4/7)(a.b)^2/(a^2 b^2)
+//
+// This is the recursion for n = 2, with the single split {a}{b} (the row
+// n = 2 of the table in the file header). shift is the middle term, and
+// cosine2 = (a.b)^2/(a^2 b^2). a and b can be any momenta that enter as
+// single legs, such as the open momentum k + r of P22. Both kernels are 0 if
+// a or b counts as zero (both = 0), or if a + b does (set_kernels).
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   sum - the length of a + b
+//   a   - the first momentum, as the group of a single momentum
+//   b   - the second momentum
+//   dot - a.b
+//
+// Returns:
+//   the group a + b with F_2(a, b) and G_2(a, b)
+// ---------------------------------------------------------------------------
 KERNEL SPT(group) SPT(pair)(
     const SPT(group) sum,  // length of a + b
     const SPT(group) a,    // single momenta
@@ -162,6 +370,31 @@ KERNEL SPT(group) SPT(pair)(
     both*(RC(3.0/7.0) + shift + RC(4.0/7.0)*cosine2));
 }
 
+// ---------------------------------------------------------------------------
+// F_3(a, b, c) and G_3 of three single momenta
+//
+// The splits of three legs are the three splits (1,2): {a}{b, c}, {b}{a, c}
+// and {c}{a, b}, all with the same weight. The dot product of a with b + c
+// is a.b + a.c, and so on. The groups of two come with their kernels, so
+// that callers who need them elsewhere compute them once.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   sum    - the length of a + b + c
+//   a      - the first momentum, as a single group
+//   b      - the second momentum
+//   c      - the third momentum
+//   ab     - a.b
+//   ac     - a.c
+//   bc     - b.c
+//   sum_ab - the group a + b with F_2(a, b), G_2 (pair)
+//   sum_ac - the group a + c with F_2(a, c), G_2
+//   sum_bc - the group b + c with F_2(b, c), G_2
+//
+// Returns:
+//   the group a + b + c with F_3(a, b, c) and G_3
+// ---------------------------------------------------------------------------
 KERNEL SPT(group) SPT(triple)(
     const SPT(group) sum,  // length of a + b + c
     const SPT(group) a,    // single momenta
@@ -182,7 +415,30 @@ KERNEL SPT(group) SPT(triple)(
   return SPT(finish_order3)(sum, splits);
 }
 
-// a, p, -p. The split {p, -p} gives zero.
+// ---------------------------------------------------------------------------
+// F_3(a, p, -p) and G_3 of a momentum a with a closed pair p, -p
+//
+// The splits of a, p, -p. The split {a}{p, -p} gives zero, because its
+// group {p, -p} has the momentum 0. The other two are {p}{a, -p}, with
+// p.(a - p) = a.p - p^2, and {-p}{a, p}, with -p.(a + p) = -a.p - p^2.
+// The group of -p has the length of p, so p serves for both. The momentum
+// of the whole group is a.
+//
+// Example: P13 needs 6 F_3(k, q, -q). kernels_one_loop calls make_leg, and
+// make_leg calls this function with a = k and p = q.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   a     - the momentum a, as a single group
+//   p     - the closed momentum p
+//   dot   - a.p
+//   plus  - the group a + p with F_2(a, p), G_2 (pair)
+//   minus - the group a - p with F_2(a, -p), G_2
+//
+// Returns:
+//   the group a with F_3(a, p, -p) and G_3
+// ---------------------------------------------------------------------------
 KERNEL SPT(group) SPT(closed_triple)(
     const SPT(group) a,      // single momenta
     const SPT(group) p,
@@ -197,6 +453,24 @@ KERNEL SPT(group) SPT(closed_triple)(
   return SPT(finish_order3)(a, splits);
 }
 
+// ---------------------------------------------------------------------------
+// The leg of the momentum self with the closed pair p, -p: F_2(self, p),
+// F_2(self, -p) and F_3(self, p, -p), with their G
+//
+// The group of -p has the length of p, and self.(-p) = -dot.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   self  - the momentum, as a single group
+//   p     - the closed momentum
+//   dot   - self.p
+//   plus  - the length of self + p
+//   minus - the length of self - p
+//
+// Returns:
+//   the leg
+// ---------------------------------------------------------------------------
 KERNEL SPT(leg) SPT(make_leg)(
     const SPT(group) self,
     const SPT(group) p,
@@ -214,6 +488,23 @@ KERNEL SPT(leg) SPT(make_leg)(
   return a;
 }
 
+// ---------------------------------------------------------------------------
+// The leg of -a from the leg of a, with the same pair p, -p, without
+// computing any kernel
+//
+// The kernels do not change if all their legs change sign. So -a + p =
+// -(a - p) has the group of a - p, -a - p has that of a + p, and
+// F_3(-a, p, -p) = F_3(a, p, -p). Only the dot product changes sign. self
+// keeps the group of a, which has the length of -a.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   a - the leg of a
+//
+// Returns:
+//   the leg of -a
+// ---------------------------------------------------------------------------
 KERNEL SPT(leg) SPT(opposite)(const SPT(leg) a)  // the leg of -a
 {
   SPT(leg) b = a;
@@ -223,7 +514,36 @@ KERNEL SPT(leg) SPT(opposite)(const SPT(leg) a)  // the leg of -a
   return b;
 }
 
-// a, b, p, -p
+// ---------------------------------------------------------------------------
+// F_4(a, b, p, -p) and G_4 of two legs a and b with the same closed pair
+// p, -p
+//
+// The splits of {a, b, p, -p}, with their dot products and groups:
+//
+//   (1,3) {a}{b, p, -p}    a.b                (a.self, b.closed)
+//         {b}{a, p, -p}    a.b                (b.self, a.closed)
+//         {p}{a, b, -p}    a.p + b.p - p^2    (p, minus)
+//         {-p}{a, b, p}    -a.p - b.p - p^2   (p, plus)
+//   (2,2) {a, p}{b, -p}    (a + p).(b - p)    (a.plus, b.minus)
+//         {a, -p}{b, p}    (a - p).(b + p)    (a.minus, b.plus)
+//
+// The split {a, b}{p, -p} has a group of momentum 0 and is left out. The
+// splits (2,2) have the weight w(2,2)/w(1,3) = (1/3)/(1/2) = 2/3.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   sum   - the length of a + b
+//   a     - the leg of a, with the closed pair p, -p
+//   b     - the leg of b, with the same pair
+//   ab    - a.b
+//   p     - the closed momentum
+//   plus  - the group a + b + p with F_3(a, b, p), G_3 (triple)
+//   minus - the group a + b - p with F_3(a, b, -p), G_3
+//
+// Returns:
+//   the group a + b with F_4(a, b, p, -p) and G_4
+// ---------------------------------------------------------------------------
 KERNEL SPT(group) SPT(quadruple)(
     const SPT(group) sum,    // length of a + b
     const SPT(leg) a,
@@ -245,7 +565,32 @@ KERNEL SPT(group) SPT(quadruple)(
   return SPT(finish_order4)(sum, splits);
 }
 
-// F_2(a, b) F_4(a, b, p, -p)
+// ---------------------------------------------------------------------------
+// F_2(a, b) F_4(a, b, p, -p) of two legs a and b with the same closed pair
+// p, -p, and F_4 alone
+//
+// This is the product of an open pair a, b, such as F_2(q1, k - q1)
+// F_4(q1, k - q1, q2, -q2) of P42. The function builds the groups that F_4
+// needs: F_2(a, b), and the groups of three a + b + p and a + b - p from the
+// pairs of the two legs. bispectrum_closed needs only F_4 and drops the
+// product.
+//
+// Side effects: writes *F4. Thread safety: any number of threads may call
+// it.
+//
+// Parameters:
+//   sum   - the length of a + b
+//   a     - the leg of a, with the closed pair p, -p
+//   b     - the leg of b, with the same pair
+//   ab    - a.b
+//   p     - the closed momentum
+//   plus  - the length of a + b + p
+//   minus - the length of a + b - p
+//   F4    - output: F_4(a, b, p, -p)
+//
+// Returns:
+//   F_2(a, b) F_4(a, b, p, -p)
+// ---------------------------------------------------------------------------
 KERNEL REAL SPT(F2_F4)(
     const SPT(group) sum,    // length of a + b
     const SPT(leg) a,
@@ -268,7 +613,17 @@ KERNEL REAL SPT(F2_F4)(
 
 // --- 2. KERNELS OF THE POWER SPECTRUM ---
 // All momenta are in units of k. P(...) below is the linear spectrum.
+//
+// So the vector k has the length 1, and r = q/k. A sample returns the
+// factor of each product of spectra. The volume of the sample comes from
+// fill_one_loop and place_two_loops of batch.c, and the spectra from
+// add_block of batch_samples.h (or from the GPU stages).
 
+// The kernels of one sample at one loop, with the factors of the terms. Up
+// to its volume, the sample adds
+//   closed P(k) P(r) + minus P(r) P(|k - r|) + plus P(r) P(|k + r|).
+// For the term quad, minus and plus hold the factors of quad, and closed is
+// 0.
 typedef struct
 {
   REAL closed;    // P13: factor of P(k) P(r)
@@ -278,18 +633,65 @@ typedef struct
   REAL ln_plus;   // ln |k + r|
 } SPT(one_loop);
 
+// The kernels of one sample at two loops, with the factors of the terms. Up
+// to its volume, the sample adds
+//   P(r1) P(r2) [closed P(k) + sum_e P42[e] P(s_e) + sum_e P33[e] P(u_e)].
+// The four entries of each term come from the signs of r1 and r2
+// (kernels_two_loops). An entry outside its region has the factor 0 and the
+// logarithm 0.
 typedef struct
 {
   REAL closed;    // P51 and P33a: factor of P(k) P(r1) P(r2)
   REAL P42[4];    // factors of P(r1) P(r2) P(s), one for each momentum s:
                   // 0 outside the region of the entry
-  REAL ln_P42[4]; // ln s
+  REAL ln_P42[4]; // ln s, 0 outside the region of the entry
   REAL P33[4];    // factors of P(r1) P(r2) P(u), one for each momentum u
-  REAL ln_P33[4]; // ln u
+  REAL ln_P33[4]; // ln u, 0 outside the region of the entry
 } SPT(two_loops);
 
-// The branch k - r covers r.k from 0 to min(r, 1/2), where |k - r| > r: mu
-// maps [0, 1] on it. quad replaces F_2^2 by F_2 and has no closed term.
+// ---------------------------------------------------------------------------
+// The one-loop kernels of the power spectrum at one sample, with their
+// factors: P22 (or quad) and P13
+//
+// The terms (source/README.md, section The power spectrum at one loop):
+//   P22  = 2 int_q F_2(q, k - q)^2 P(q) P(|k - q|)
+//   P13  = 6 P(k) int_q F_3(k, q, -q) P(q)
+//   quad = 2 int_q F_2(q, k - q) P(q) P(|k - q|), with no closed term
+//
+// The region. The integrand of P22 does not change under q -> k - q. So the
+// code integrates it only where the open momentum is the longer one,
+// |k - q| > q, and doubles it (source/README.md, section Open momenta and
+// their regions). In units of k, |k - q|^2 - q^2 = 1 - 2 k.q, so the region
+// is k.q < 1/2. Two branches cover it, each with mu in [0, 1]:
+//   - plus: q = -r with k.r = r mu >= 0, and the open momentum k + r. All of
+//     this branch is inside the region.
+//   - minus: q = r with k.r = r mu mu_max, from 0 to min(r, 1/2), where
+//     mu_max = min(1, 1/(2r)). The open momentum is k - r, and mu_max
+//     multiplies the kernel: it is the Jacobian of the map.
+// The closed term takes r at the cosine mu itself: F_3(k, q, -q) is even in
+// the cosine, so mu in [0, 1] covers it.
+//
+// The factors. kernel.plus and kernel.minus carry the 2 of P22 (or quad),
+// and kernel.closed the 6 of P13. The volume of fill_one_loop of batch.c has
+// the measure 1/(4 pi^2), the factor 2 that both the region (open terms) and
+// the evenness in the cosine (closed term) need, and 1/2 for the mirror
+// point 1 - mu, which samples the same integral a second time.
+//
+// Example: r = 1 and mu = 1. Branch plus: |k + r|^2 = 4. Branch minus:
+// mu_max = 1/2, so k.r = 1/2 and |k - r|^2 = 1 = r^2, the edge of the
+// region.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   is_quad - 1 for the term quad, 0 for P22 and P13
+//   r       - q/k, the length of the loop momentum
+//   r2      - r^2
+//   mu      - the variable of the angle, 0 to 1 (see the branches)
+//
+// Returns:
+//   the factors, and the logarithms of the open momenta
+// ---------------------------------------------------------------------------
 KERNEL SPT(one_loop) SPT(kernels_one_loop)(
     const int is_quad,
     const REAL r,
@@ -303,12 +705,15 @@ KERNEL SPT(one_loop) SPT(kernels_one_loop)(
   const SPT(group) q  = SPT(length)(r2);
   SPT(one_loop) kernel;
 
-  const REAL dot        = r*mu;
+  // The branch plus: F_2(k + r, -r), with (k + r).(-r) = -k.r - r^2
+  const REAL dot        = r*mu;  // k.r
   const SPT(group) plus = SPT(length)(one + two*dot + r2);
   const REAL F2_plus    = SPT(pair)(k, plus, q, -dot - r2).f;
   kernel.ln_plus = RC(0.5)*LOG(plus.norm2);
   kernel.plus    = two*F2_plus;
 
+  // The branch minus: F_2(k - r, r) at k.r = r mu mu_max, with
+  // (k - r).r = k.r - r^2
   const REAL mu_max      = IF_LARGER(r, RC(0.5), RC(0.5)/r, one);
   const REAL dot_minus   = r*(mu*mu_max);
   const SPT(group) minus = SPT(length)((one - two*dot_minus) + r2);
@@ -316,9 +721,11 @@ KERNEL SPT(one_loop) SPT(kernels_one_loop)(
   kernel.ln_minus = RC(0.5)*LOG(minus.norm2);
   kernel.minus    = mu_max*(two*F2_minus);
 
+  // P22 squares F_2, and P13 adds 6 F_3(k, r, -r) at the cosine mu. quad
+  // keeps one F_2 and has no closed term.
   kernel.closed = RC(0.0);
   if (0 == is_quad) {
-    const SPT(group) k_minus = SPT(length)(one - two*dot + r2);
+    const SPT(group) k_minus = SPT(length)(one - two*dot + r2);  // |k - r|^2
     kernel.plus   = kernel.plus*F2_plus;
     kernel.minus  = kernel.minus*F2_minus;
     kernel.closed = RC(6.0)*SPT(make_leg)(k, q, dot, plus, k_minus).closed.f;
@@ -326,8 +733,39 @@ KERNEL SPT(one_loop) SPT(kernels_one_loop)(
   return kernel;
 }
 
-// One entry of P42: the open momentum s = k - a, where |s| > |a|, and the
-// closed pair p, -p. The sum a + s is k.
+// ---------------------------------------------------------------------------
+// One entry of P42: 24 F_2(a, s) F_4(a, s, p, -p) for the open loop momentum
+// a, the open momentum s = k - a and the closed pair p, -p, where |s| > |a|.
+// The sum a + s is k.
+//
+// The region. The integrand of P24 does not change under a -> k - a, which
+// exchanges a and s. So the entry counts only where s is the longer one
+// (kernels_two_loops has the factors). Elsewhere the kernel is 0, and ln s
+// is 0: the code takes the logarithm of 1 in place of the squared length,
+// which can be 0 or negative by rounding there. The callers skip the
+// entries with the kernel 0.
+//
+// The groups. The function makes the leg of s with the pair p, -p, with
+// s.p = k.p - a.p. F2_F4 builds F_2(a, s) with the sum a + s = k, and F_4
+// from the legs of a and s.
+//
+// Side effects: writes *kernel and *ln_s. Thread safety: any number of
+// threads may call it.
+//
+// Parameters:
+//   k       - the group of k, of length 1
+//   a       - the leg of the open loop momentum a, with the closed pair
+//   p       - the closed loop momentum
+//   k_dot_a - k.a
+//   k_dot_p - k.p
+//   s       - the length of s = k - a
+//   s_plus  - the length of s + p = k - a + p
+//   s_minus - the length of s - p = k - a - p
+//   k_plus  - the length of k + p = a + s + p
+//   k_minus - the length of k - p = a + s - p
+//   kernel  - output: 24 F_2 F_4 where |s| > |a|, else 0
+//   ln_s    - output: ln |s| where |s| > |a|, else 0
+// ---------------------------------------------------------------------------
 KERNEL void SPT(entry_P42)(
     const SPT(group) k,
     const SPT(leg) a,          // a with p
@@ -343,7 +781,9 @@ KERNEL void SPT(entry_P42)(
     REAL* ln_s                 // output
   )
 {
-  const REAL a2      = a.self.norm2;
+  // The leg of s with the pair p, -p, and F_2(a, s) F_4(a, s, p, -p) with
+  // a.s = k.a - a^2
+  const REAL a2      = a.self.norm2;  // |a|^2
   const SPT(leg) b   = SPT(make_leg)(s, p, k_dot_p - a.dot, s_plus, s_minus);
   REAL F4;
   const REAL product = SPT(F2_F4)(k, a, b, k_dot_a - a2, p, k_plus, k_minus,
@@ -352,8 +792,38 @@ KERNEL void SPT(entry_P42)(
   *ln_s   = RC(0.5)*LOG(IF_LARGER(s.norm2, a2, s.norm2, RC(1.0)));
 }
 
-// One entry of P33b: the open momentum u = k - a - b, where |u| > |b|, and b
-// is the longer loop momentum
+// ---------------------------------------------------------------------------
+// One entry of P33b: 9 F_3(a, b, u)^2 for the loop momenta a and b and the
+// open momentum u = k - a - b, where |u| > |b|, and b is the longer loop
+// momentum
+//
+// The region. The integrand of P33b does not change under any exchange of
+// its three momenta a, b and u. With |a| <= |b|, the condition |u| > |b|
+// keeps the points where u is the longest of the three: one of the six
+// orders of the three lengths (kernels_two_loops has the factors). Elsewhere
+// the kernel is 0, and ln u is 0, as in entry_P42.
+//
+// The signs. a and b are the groups of the lengths only. The signs of the
+// entry enter through the dot products and through the groups a + b, k - a
+// and k - b.
+//
+// Side effects: writes *kernel and *ln_u. Thread safety: any number of
+// threads may call it.
+//
+// Parameters:
+//   k       - the group of k, of length 1
+//   a       - the shorter loop momentum, as a single group
+//   b       - the longer loop momentum
+//   k_dot_a - k.a, with the sign of the entry
+//   k_dot_b - k.b, with the sign of the entry
+//   ab      - a.b, with the signs of the entry
+//   sum_ab  - the group a + b with F_2(a, b), G_2 (pair)
+//   u       - the length of u = k - a - b
+//   k_a     - the length of k - a = b + u
+//   k_b     - the length of k - b = a + u
+//   kernel  - output: 9 F_3^2 where |u| > |b|, else 0
+//   ln_u    - output: ln |u| where |u| > |b|, else 0
+// ---------------------------------------------------------------------------
 KERNEL void SPT(entry_P33)(
     const SPT(group) k,
     const SPT(group) a,
@@ -369,14 +839,67 @@ KERNEL void SPT(entry_P33)(
     REAL* ln_u                 // output
   )
 {
-  const REAL au = k_dot_a - a.norm2 - ab;
-  const REAL bu = k_dot_b - ab - b.norm2;
+  // F_3(a, b, u) from the pairs a + b, a + u = k - b and b + u = k - a
+  const REAL au = k_dot_a - a.norm2 - ab;  // a.u
+  const REAL bu = k_dot_b - ab - b.norm2;  // b.u
   const REAL F3 = SPT(triple)(k, a, b, u, ab, au, bu, sum_ab,
     SPT(pair)(k_b, a, u, au), SPT(pair)(k_a, b, u, bu)).f;
   *kernel = IF_LARGER(u.norm2, b.norm2, RC(9.0)*F3*F3, RC(0.0));
   *ln_u   = RC(0.5)*LOG(IF_LARGER(u.norm2, b.norm2, u.norm2, RC(1.0)));
 }
 
+// ---------------------------------------------------------------------------
+// The two-loop kernels of the power spectrum at one sample, with their
+// factors: P51 and P33a (closed), and the four entries of P42 and of P33b
+// (open)
+//
+// The terms (source/README.md, section The power spectrum at two loops),
+// with the code names P51 for P15 and P42 for P24:
+//   P15  = 30 P(k) int int F_5(k, q1, -q1, q2, -q2) P(q1) P(q2)
+//   P33a = 9 P(k) [int F_3(k, q, -q) P(q)]^2
+//   P24  = 24 int int F_2(q1, k - q1) F_4(q1, k - q1, q2, -q2)
+//          P(q1) P(|k - q1|) P(q2)
+//   P33b = 6 int int F_3(q1, q2, k - q1 - q2)^2 P(q1) P(q2) P(|k - q1 - q2|)
+// Below a and b are the loop momenta in units of k, with |a| = r1 <= r2 =
+// |b|.
+//
+// The volume. The volume of a sample (place_two_loops of batch.c) has the
+// factor 0.5/(4 pi^4):
+//   - 1/(4 pi^4) is the measure of the five variables with mu1 in [0, 1],
+//     mu2 in [-1, 1] and phi in [0, pi]. The sum over the entries of a
+//     sample does not change with the sign of phi, or with the signs of mu1
+//     and mu2 together, so these ranges cover all directions.
+//   - ln r of both momenta runs over the whole range, and the code sorts
+//     the two, so every pair of lengths comes twice. The 0.5 takes this
+//     back: the integral is over all directions with |a| < |b|.
+//
+// The factors of the kernels, for this integral:
+//   - closed = 60 F_5 + 18 F_3 F_3. The integrand does not change under
+//     a <-> b, so |a| < |b| is half of all pairs: 30 and 9.
+//   - P42: 24 F_2 F_4 in each of 4 entries. The open loop momentum is a,
+//     -a, b or -b, and the other loop momentum gives the closed pair. The
+//     two roles of the sorted pair cover every pair (open, closed) once; the
+//     two signs of the open momentum give twice the integral; the region
+//     |k - open| > |open| of entry_P42 is half of it: 24 x 2/2 = 24.
+//   - P33b: 9 F_3^2 in each of 4 entries, the signs of a and b. The four
+//     signs give four times the integral, and the region of entry_P33 with
+//     |a| < |b| is one of the six orders of the three lengths: 9 x 4/6 = 6.
+//
+// The four stages below: 1. the 13 lengths, 2. the legs and the groups of
+// three, 3. F_5 and the closed terms, 4. the entries of the open terms.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   r1 - |a|, the shorter loop momentum
+//   r2 - |b|, the longer one
+//   A  - k.a
+//   B  - k.b
+//   C  - a.b
+//
+// Returns:
+//   the factors, and the logarithms of the open momenta
+// ---------------------------------------------------------------------------
 KERNEL SPT(two_loops) SPT(kernels_two_loops)(
     const REAL r1,  // the shorter loop momentum
     const REAL r2,  // the longer one
@@ -389,13 +912,18 @@ KERNEL SPT(two_loops) SPT(kernels_two_loops)(
   SPT(two_loops) out;
 
   // --- 1. THE LENGTHS ---
+  // Every group below has one of 13 momenta: k, a, b, and the 10 sums
+  // k +- a, k +- b, a +- b and k +- a +- b. Their squared lengths follow from
+  // A, B and C, such as |k - a|^2 = 1 + r1^2 - 2A and
+  // |k + a - b|^2 = 1 + r1^2 + r2^2 + 2(A - B - C). The names of the last
+  // four give the signs of a and b in this order: plus_minus is k + a - b.
   const SPT(group) k = SPT(length)(RC(1.0));
   const SPT(group) a = SPT(length)(r1*r1);
   const SPT(group) b = SPT(length)(r2*r2);
-  const REAL k_a     = k.norm2 + a.norm2;
-  const REAL k_b     = k.norm2 + b.norm2;
-  const REAL a_b     = a.norm2 + b.norm2;
-  const REAL all     = k_a + b.norm2;
+  const REAL k_a     = k.norm2 + a.norm2;  // 1 + r1^2
+  const REAL k_b     = k.norm2 + b.norm2;  // 1 + r2^2
+  const REAL a_b     = a.norm2 + b.norm2;  // r1^2 + r2^2
+  const REAL all     = k_a + b.norm2;      // 1 + r1^2 + r2^2
   const SPT(group) k_plus_a    = SPT(length)(k_a + two*A);
   const SPT(group) k_minus_a   = SPT(length)(k_a - two*A);
   const SPT(group) k_plus_b    = SPT(length)(k_b + two*B);
@@ -408,6 +936,17 @@ KERNEL SPT(two_loops) SPT(kernels_two_loops)(
   const SPT(group) minus_minus = SPT(length)(all + two*(-A - B + C));
 
   // --- 2. GROUPS OF TWO AND THREE ---
+  // The legs, each with F_2 of both signs and the closed F_3:
+  //   k_1      k with the pair a, -a: F_2(k, +-a) and F_3(k, a, -a)
+  //   k_2      k with the pair b, -b
+  //   a_2      a with the pair b, -b
+  //   b_1      b with the pair a, -a. Its groups b + a and b - a are those of
+  //            a_2, because F_2(b, a) = F_2(a, b) and F_2(b, -a) =
+  //            F_2(a, -b), so only F_3(b, a, -a) is computed for it.
+  //   minus_a  -a with the pair b, -b (opposite of a_2)
+  //   minus_b  -b with the pair a, -a (opposite of b_1)
+  // The groups of three: pp = F_3(k, a, b), pm = F_3(k, a, -b),
+  // mp = F_3(k, -a, b) and mm = F_3(k, -a, -b).
   const SPT(leg) k_1 = SPT(make_leg)(k, a, A, k_plus_a, k_minus_a);
   const SPT(leg) k_2 = SPT(make_leg)(k, b, B, k_plus_b, k_minus_b);
   const SPT(leg) a_2 = SPT(make_leg)(a, b, C, a_plus_b, a_minus_b);
@@ -428,7 +967,31 @@ KERNEL SPT(two_loops) SPT(kernels_two_loops)(
 
   // --- 3. P51 AND P33a ---
   // F_5(k, a, -a, b, -b): the groups of four are k + a, k - a, k + b and
-  // k - b, each with the other closed pair.
+  // k - b, each with the other closed pair: p1 = F_4(k, a, b, -b),
+  // m1 = F_4(k, -a, b, -b), p2 = F_4(k, b, a, -a) and m2 = F_4(k, -b, a, -a).
+  // Each is made from the legs of k and of +-a (or +-b).
+  //
+  // The splits of F_5. Three of its 15 splits have a group of momentum 0,
+  // {k}{a, -a, b, -b}, {a, -a}{k, b, -b} and {b, -b}{k, a, -a}, and add
+  // nothing. The other twelve, with the groups that the code passes:
+  //
+  //   split                groups                 dot product
+  //   {a}{k, -a, b, -b}    a, m1                  A - a^2
+  //   {-a}{k, a, b, -b}    a, p1                  -A - a^2
+  //   {b}{k, a, -a, -b}    b, m2                  B - b^2
+  //   {-b}{k, a, -a, b}    b, p2                  -B - b^2
+  //   {k, a}{-a, b, -b}    k_1.plus, a_2.closed   -A - a^2
+  //   {k, -a}{a, b, -b}    k_1.minus, a_2.closed  A - a^2
+  //   {k, b}{-b, a, -a}    k_2.plus, b_1.closed   -B - b^2
+  //   {k, -b}{b, a, -a}    k_2.minus, b_1.closed  B - b^2
+  //   {a, b}{k, -a, -b}    a_2.plus, mm           A + B - |a + b|^2
+  //   {-a, -b}{k, a, b}    a_2.plus, pp           -A - B - |a + b|^2
+  //   {a, -b}{k, -a, b}    a_2.minus, mp          A - B - |a - b|^2
+  //   {-a, b}{k, a, -b}    a_2.minus, pm          -A + B - |a - b|^2
+  //
+  // The first four are splits (1,4) with w = 1, the others splits (2,3)
+  // with w = 1/2. The groups of -a and -b have the kernels of a and b,
+  // because the kernels do not change if all their legs change sign.
   const SPT(group) p1 = SPT(quadruple)(k_plus_a, k_2, a_2, A, b, pp, pm);
   const SPT(group) m1 = SPT(quadruple)(k_minus_a, k_2, minus_a, -A, b, mp, mm);
   const SPT(group) p2 = SPT(quadruple)(k_plus_b, k_1, b_1, B, a, pp, mp);
@@ -447,13 +1010,25 @@ KERNEL SPT(two_loops) SPT(kernels_two_loops)(
   SPT(add_split)(&splits, w, a_2.plus,  pp, -A - B - a_plus_b.norm2);
   SPT(add_split)(&splits, w, a_2.minus, mp,  A - B - a_minus_b.norm2);
   SPT(add_split)(&splits, w, a_2.minus, pm, -A + B - a_minus_b.norm2);
-  // The factors of order 5, as in finish_order4
+  // The factors of order 5, as in finish_order4: n = 5 gives
+  // 1/(5 x 13 x 4) = 1/260 and 2n + 1 = 11. The group k never counts
+  // as zero, so set_kernels is not needed, and G_5 is not either. The
+  // closed factor is 60 F_5 + 18 F_3(k, a, -a) F_3(k, b, -b), twice the 30
+  // and 9 of the terms (see the volume above).
   const REAL F5 = RC(11.0/260.0)*splits.alpha
                   + RC(2.0/260.0)*(k.norm2*splits.beta);
   out.closed = RC(60.0)*F5 + RC(18.0)*k_1.closed.f*k_2.closed.f;
 
   // --- 4. P42 AND P33b ---
   // The signs of a and b give the four entries of each term.
+  //
+  // P42. Entry e has the open loop momentum o, s = k - o, and the closed
+  // pair of the other loop momentum:
+  //   e = 0: o = a, s = k - a, pair b     e = 1: o = -a, s = k + a, pair b
+  //   e = 2: o = b, s = k - b, pair a     e = 3: o = -b, s = k + b, pair a
+  //
+  // P33b. Entry e has the signs (+a, +b), (-a, +b), (+a, -b) and (-a, -b),
+  // with u = k - a - b, k + a - b, k - a + b and k + a + b.
   SPT(entry_P42)(k, a_2, b, A, B, k_minus_a, minus_plus, minus_minus,
     k_plus_b, k_minus_b, &out.P42[0], &out.ln_P42[0]);
   SPT(entry_P42)(k, minus_a, b, -A, B, k_plus_a, plus_plus, plus_minus,
@@ -475,7 +1050,20 @@ KERNEL SPT(two_loops) SPT(kernels_two_loops)(
 }
 
 // --- 3. INTEGRAND OF THE ONE-LOOP BISPECTRUM ---
+// The bispectrum has one loop momentum q, and the momenta are not in units
+// of k (Units in the file header). The sides have k1 + k2 + k3 = 0, with k1
+// along z and k2 in the xz plane (cudeft_make_triangle in structs.c).
+//
+// q and -q. add_bispectrum of batch.c evaluates the closed terms once at q,
+// and the open terms at q and at -q (opposite_point). Its volume covers the
+// directions of q with mu in [0, 1] and phi in [0, pi], a quarter of the
+// sphere. The pair q, -q and the mirror image in the plane of the triangle,
+// which changes no dot product, complete the sphere. The closed terms do not
+// change under q -> -q, so the code evaluates them once with twice their
+// factors (bispectrum_closed).
 
+// The sides of one triangle and the spectra at them, the same for every
+// sample of the triangle (from a cudeft_triangle of structs.h)
 typedef struct
 {
   REAL k1_2;   // squared sides k_i^2
@@ -490,11 +1078,14 @@ typedef struct
   REAL P1P2;   // P(k_i) P(k_j)
   REAL P1P3;
   REAL P2P3;
+  // B321b: c_i = 12 x the sum over j != i of F_2(k_i, k_j) P(k_i) P(k_j)
   REAL c1;     // factors of F_3(k_i, q, -q), see cudeft_make_triangle
   REAL c2;
   REAL c3;
 } SPT(sides);
 
+// The loop momentum q of one sample, with the sums of q and the sides.
+// The arrays hold the sides 1, 2, 3 at the indices 0, 1, 2.
 typedef struct
 {
   REAL q2;          // squared loop momentum q
@@ -505,28 +1096,57 @@ typedef struct
   REAL P_plus[3];   // P(|k_i + q|)
 } SPT(loop_point);
 
-// P321b and P411: the pair q, -q closes on one or two sides. The sum of two
-// sides is minus the third one.
+// ---------------------------------------------------------------------------
+// The closed terms of the one-loop bispectrum at one loop momentum q, B321b
+// and B411, with their factors
+//
+// The pair q, -q closes on one side (B321b) or on two sides (B411). The sum
+// of two sides is minus the third one.
+//
+// The terms (source/README.md, section The bispectrum):
+//   B321b = 6 F_2(k1, k2) P1 P2 int F_3(k1, q, -q) P(q) + 5 perms
+//   B411  = 12 P1 P2 int F_4(k1, k2, q, -q) P(q) + 2 perms
+// The perms of B321b with the same side in F_3 share it: c_i F_3(k_i, q, -q)
+// (SPT(sides)).
+//
+// The factors 12 and 24. These terms do not change under q -> -q, and the
+// code evaluates them only at q, not at -q (section 3 above). So they carry
+// twice the factors of the terms: 12 in c_i (twice 6) and 24 here (twice 12).
+//
+// The groups. The legs of the sides have the pair q, -q. F_4(k2, k3, q, -q)
+// has the momentum k2 + k3 = -k1, of length k1, and its groups of three
+// k2 + k3 + q = q - k1 and k2 + k3 - q = -(k1 + q) have the lengths
+// |k1 - q| and |k1 + q|. The same holds for the other two sides.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   t - the sides of the triangle
+//   x - the loop point q
+//
+// Returns:
+//   the sum of the closed terms at q, without P(q)
+// ---------------------------------------------------------------------------
 KERNEL REAL SPT(bispectrum_closed)(
     const SPT(sides)* t,
     const SPT(loop_point)* x
   )
 {
   const SPT(group) q  = SPT(length)(x->q2);
-  const SPT(group) s1 = SPT(length)(t->k1_2);
+  const SPT(group) s1 = SPT(length)(t->k1_2);  // the sides as single momenta
   const SPT(group) s2 = SPT(length)(t->k2_2);
   const SPT(group) s3 = SPT(length)(t->k3_2);
-  const SPT(group) minus1 = SPT(length)(x->minus2[0]);
+  const SPT(group) minus1 = SPT(length)(x->minus2[0]);  // |k1 - q|^2
   const SPT(group) minus2 = SPT(length)(x->minus2[1]);
   const SPT(group) minus3 = SPT(length)(x->minus2[2]);
-  const SPT(group) plus1  = SPT(length)(x->plus2[0]);
+  const SPT(group) plus1  = SPT(length)(x->plus2[0]);   // |k1 + q|^2
   const SPT(group) plus2  = SPT(length)(x->plus2[1]);
   const SPT(group) plus3  = SPT(length)(x->plus2[2]);
   const SPT(leg) k1 = SPT(make_leg)(s1, q, x->dot[0], plus1, minus1);
   const SPT(leg) k2 = SPT(make_leg)(s2, q, x->dot[1], plus2, minus2);
   const SPT(leg) k3 = SPT(make_leg)(s3, q, x->dot[2], plus3, minus3);
 
-  REAL F4_23;
+  REAL F4_23;  // F_4(k2, k3, q, -q)
   REAL F4_13;
   REAL F4_12;
   (void) SPT(F2_F4)(s1, k2, k3, t->k2dk3, q, minus1, plus1, &F4_23);
@@ -537,8 +1157,52 @@ KERNEL REAL SPT(bispectrum_closed)(
   return total;
 }
 
-// P321a: F_2(q, k_i - q) F_3(-k_j, q, k_i - q) P(q) P(|k_i - q|) P(k_j) and
-// the same with k_l, where k_i - q is longer than q
+// ---------------------------------------------------------------------------
+// The two terms of B321a with the open side k_i, at one loop momentum q:
+//
+//   12 F_2(q, k_i - q) P(|k_i - q|) [F_3(k_j, q, k_i - q) P_j
+//                                     + F_3(k_l, q, k_i - q) P_l]
+//
+// where |k_i - q| > q, and 0 elsewhere. The caller multiplies by P(q).
+//
+// The term. B321a = 6 P_j int F_3(k_j, q, k_i - q) F_2(q, k_i - q) P(q)
+// P(|k_i - q|) + 5 perms: i is the side of F_2, j the side of the linear
+// spectrum, l the third side. source/README.md (section The bispectrum)
+// writes the equal kernel F_3(-k_j, -q, q - k_i). bispectrum_open calls this
+// function with i = 2, 3 and 1, and each call has both choices of j, so the
+// calls cover the 6 perms.
+//
+// The factor 12. The integrand does not change under q -> k_i - q. So the
+// code keeps the region where the open momentum k_i - q is the longer one,
+// and doubles the factor 6.
+//
+// The groups. F_3(k_j, q, k_i - q) has the momentum k_j + k_i = -k_l, of
+// length k_l. Its groups of two are k_j + q, k_j + k_i - q = -(k_l + q) and
+// q + (k_i - q) = k_i, the last one F_2(q, k_i - q) itself (both).
+// F_3(k_l, q, k_i - q) is the same with j and l exchanged.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   q       - the loop momentum, as a single group
+//   ki      - the open side k_i
+//   kj      - the side k_j
+//   kl      - the side k_l
+//   qi      - q.k_i
+//   qj      - q.k_j
+//   ql      - q.k_l
+//   ij      - k_i.k_j
+//   il      - k_i.k_l
+//   i_minus - the length of k_i - q
+//   j_plus  - the length of k_j + q
+//   l_plus  - the length of k_l + q
+//   P_i     - P(|k_i - q|)
+//   P_j     - P(k_j)
+//   P_l     - P(k_l)
+//
+// Returns:
+//   the two terms at q, without P(q)
+// ---------------------------------------------------------------------------
 KERNEL REAL SPT(open_side)(
     const SPT(group) q,
     const SPT(group) ki,
@@ -558,7 +1222,7 @@ KERNEL REAL SPT(open_side)(
   )
 {
   const REAL qs = qi - q.norm2;                       // q.(k_i - q)
-  const SPT(group) both = SPT(pair)(ki, q, i_minus, qs);
+  const SPT(group) both = SPT(pair)(ki, q, i_minus, qs);  // F_2(q, k_i - q)
   const REAL F3_j = SPT(triple)(kl, kj, q, i_minus, qj, ij - qj, qs,
     SPT(pair)(j_plus, kj, q, qj), SPT(pair)(l_plus, kj, i_minus, ij - qj),
     both).f;
@@ -569,20 +1233,58 @@ KERNEL REAL SPT(open_side)(
                    RC(12.0)*both.f*P_i*(F3_j*P_j + F3_l*P_l), RC(0.0));
 }
 
-// P321a and P222 for one sign of q
+// ---------------------------------------------------------------------------
+// The open terms of the one-loop bispectrum at one loop momentum q, B321a
+// and B222, with their factors, for one sign of q. add_bispectrum of batch.c
+// calls this function at q and at -q.
+//
+// B321a. Three calls of open_side, with the open sides k2, k3 and k1.
+//
+// B222. The code writes it with the momenta q, k3 - q and k2 + q:
+//
+//   B222 = 8 int F_2(k3 - q, q) F_2(k2 + q, -q) F_2(k3 - q, k2 + q)
+//          P(q) P(|k3 - q|) P(|k2 + q|).
+//
+// This is the form of source/README.md (section The bispectrum) with k1 and
+// k3 exchanged and q -> -q. B222 is one term, without perms: the pair q, -q
+// of the caller is in its volume (section 3 above), so 8 is the whole factor.
+//
+// Three images. The order of the three lengths q, |k3 - q| and |k2 + q|
+// decides which image of the integrand a point q adds to:
+//   - q the shortest, or q the longest: the form above (image a, region_a);
+//   - |k3 - q| < q < |k2 + q|: the loop momentum moves to q' = k3 - q, the
+//     shortest, and the momenta become q', k3 - q' and k1 + q' (image b).
+//     At a sample q this image counts where q < |k3 - q| < |k1 + q|
+//     (region_b).
+//   - |k2 + q| < q < |k3 - q|: q' = -(k2 + q), with the momenta q', k2 + q'
+//     and k1 - q' (image c), which counts where q < |k2 + q| < |k1 - q|
+//     (region_c).
+// Each of the six orders of the three lengths goes to one image, so the
+// three images together give the whole integral. In the images b and c,
+// and in image a with q the shortest, the shortest momentum is q.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   t - the sides of the triangle
+//   x - the loop point q (or -q)
+//
+// Returns:
+//   the sum of the open terms at this point, without P(q)
+// ---------------------------------------------------------------------------
 KERNEL REAL SPT(bispectrum_open)(
     const SPT(sides)* t,
     const SPT(loop_point)* x
   )
 {
   const REAL q2 = x->q2;
-  const REAL d1 = x->dot[0];
-  const REAL d2 = x->dot[1];
-  const REAL d3 = x->dot[2];
-  const REAL m1 = x->minus2[0];
-  const REAL m3 = x->minus2[2];
-  const REAL p1 = x->plus2[0];
-  const REAL p2 = x->plus2[1];
+  const REAL d1 = x->dot[0];     // k1.q
+  const REAL d2 = x->dot[1];     // k2.q
+  const REAL d3 = x->dot[2];     // k3.q
+  const REAL m1 = x->minus2[0];  // |k1 - q|^2
+  const REAL m3 = x->minus2[2];  // |k3 - q|^2
+  const REAL p1 = x->plus2[0];   // |k1 + q|^2
+  const REAL p2 = x->plus2[1];   // |k2 + q|^2
   const SPT(group) q  = SPT(length)(q2);
   const SPT(group) k1 = SPT(length)(t->k1_2);
   const SPT(group) k2 = SPT(length)(t->k2_2);
@@ -602,21 +1304,28 @@ KERNEL REAL SPT(bispectrum_open)(
   total += SPT(open_side)(q, k1, k3, k2, d1, d3, d2, t->k1dk3, t->k1dk2,
                           minus1, plus3, plus2, x->P_minus[0], t->P3, t->P2);
 
-  // P222: three regions, each 1 where its two momenta are the longer ones.
-  // The first one also counts the points where q is the longest.
+  // B222: the masks of the three images (see the header):
+  //   region_a = 1 where q is the shortest of q, |k3 - q|, |k2 + q|, or the
+  //              longest (q_both);
+  //   region_b = 1 where q < |k3 - q| < |k1 + q|;
+  //   region_c = 1 where q < |k2 + q| < |k1 - q|.
   const REAL one    = RC(1.0);
   const REAL zero   = RC(0.0);
-  const REAL m3_q   = IF_LARGER(m3, q2, one, zero);
-  const REAL p2_q   = IF_LARGER(p2, q2, one, zero);
+  const REAL m3_q   = IF_LARGER(m3, q2, one, zero);  // 1 where |k3 - q| > q
+  const REAL p2_q   = IF_LARGER(p2, q2, one, zero);  // 1 where |k2 + q| > q
   const REAL q_both = IF_LARGER(q2, m3, IF_LARGER(q2, p2, one, zero), zero);
   const REAL region_a = m3_q*p2_q + q_both;
   const REAL region_b = m3_q*IF_LARGER(p1, m3, one, zero);
   const REAL region_c = p2_q*IF_LARGER(m1, p2, one, zero);
 
+  // The kernels of the images: a = F2_m3 F2_p2 F2_a, b = F2_m3 F2_b F2_p1,
+  // c = F2_c F2_p2 F2_m1, with F2_a = F_2(k3 - q, k2 + q) (momentum -k1),
+  // F2_b = F_2(k1 + q, k3 - q) (momentum -k2) and F2_c = F_2(k1 - q, k2 + q)
+  // (momentum -k3)
   const REAL F2_m3 = SPT(pair)(k3, minus3, q, d3 - q2).f;  // F_2(k3 - q, q)
   const REAL F2_p2 = SPT(pair)(k2, plus2, q, -d2 - q2).f;  // F_2(k2 + q, -q)
-  const REAL F2_p1 = SPT(pair)(k1, plus1, q, -d1 - q2).f;
-  const REAL F2_m1 = SPT(pair)(k1, minus1, q, d1 - q2).f;
+  const REAL F2_p1 = SPT(pair)(k1, plus1, q, -d1 - q2).f;  // F_2(k1 + q, -q)
+  const REAL F2_m1 = SPT(pair)(k1, minus1, q, d1 - q2).f;  // F_2(k1 - q, q)
   const REAL F2_a  = SPT(pair)(k1, minus3, plus2, t->k2dk3 + d3 - d2 - q2).f;
   const REAL F2_b  = SPT(pair)(k2, plus1, minus3, t->k1dk3 - d1 + d3 - q2).f;
   const REAL F2_c  = SPT(pair)(k3, minus1, plus2, t->k1dk2 + d1 - d2 - q2).f;
@@ -626,6 +1335,20 @@ KERNEL REAL SPT(bispectrum_open)(
   return total;
 }
 
+// ---------------------------------------------------------------------------
+// The loop point of -q from the loop point of q
+//
+// The dot products change sign, and k_i - q and k_i + q exchange their
+// roles, with their spectra. The function reads no spectrum.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   x - the loop point of q
+//
+// Returns:
+//   the loop point of -q
+// ---------------------------------------------------------------------------
 KERNEL SPT(loop_point) SPT(opposite_point)(const SPT(loop_point)* x)  // -q
 {
   SPT(loop_point) y;

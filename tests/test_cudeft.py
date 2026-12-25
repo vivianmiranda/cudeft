@@ -1,7 +1,44 @@
-"""Checks of cudeft. Run them with python -m pytest from the root folder.
+"""Checks of the installed package cudeft.
 
-A check passes if its function returns, and fails at the first assert that is
-false. The checks of the GPU are skipped if there is none.
+Install the package with the test tools, and run the checks from the root of
+the repository:
+
+    python -m pip install ".[test]"
+    python -m pytest
+
+pytest finds every function whose name starts with test_ and runs it. A check
+passes if its function returns, and fails at the first assert that is false.
+tests/README.md explains every check, its tolerance and its data.
+
+How to read this file
+---------------------
+The checks are grouped by the property that they protect:
+
+  Known values     one loop against the formulas of a textbook, the tree-level
+                   bispectrum against F_2, and every term against the values
+                   of tests/data/reference.txt.
+  Digit by digit   results that must agree in every bit: different numbers of
+                   threads, repeated calls, and the order and the types of
+                   the inputs.
+  Arguments        a wrong argument gives a ValueError that names it.
+  GPU              the GPU against the reference values. These checks run
+                   only if cudeft.has_gpu() is True, and pytest skips them
+                   otherwise.
+
+The calculation averages over samples of the loop momenta, so a loop integral
+has a statistical error, which the requested relative error epsrel bounds.
+Two kinds of comparison follow from this:
+
+  - A loop integral and an independent value agree only within the errors.
+    These checks allow a few requested errors (assert_reference), or a
+    fraction of the size of the integral (test_one_loop_against_the_textbook).
+  - Two calculations with the same samples must give the same bits. The
+    samples of cudeft come from fixed seeds, so every run on the processor
+    computes the same numbers, and a check that passes once passes always
+    on the same installation.
+
+The linear spectrum of all checks is smooth_spectrum(): a formula, not a
+file, evaluated on 512 rows evenly spaced in ln k.
 """
 import os
 import subprocess
@@ -14,11 +51,30 @@ import cudeft
 
 CUTOFF = 10.0  # largest loop momentum [h/Mpc]
 K_MIN = 1.0e-4  # smallest loop momentum of the engine [h/Mpc]
+# The reference values: one row for each integral (tests/README.md, section
+# The reference values reference.txt).
 REFERENCE = os.path.join(os.path.dirname(__file__), "data", "reference.txt")
+# A mark for the checks of the GPU: pytest skips them, with the reason
+# "no GPU", if the package has no GPU code or CUDA finds no GPU.
 needs_gpu = pytest.mark.skipif(not cudeft.has_gpu(), reason="no GPU")
 
 
 def smooth_spectrum(nrows=512):
+    """A linear spectrum without baryon oscillations, as ln k and ln P.
+
+    P(k) = A k^0.96 T(k)^2 with the transfer function T of Bardeen, Bond,
+    Kaiser and Szalay (1986), its variable q = k/(Gamma h/Mpc) with the shape
+    parameter Gamma = 0.2, and A = 2e6. The spectrum is smooth, so the
+    quadrature of one_loop converges fast. The rows run from 1e-5 to
+    100 h/Mpc, beyond every momentum of the checks, evenly spaced in ln k.
+
+    Arguments:
+      nrows = number of rows (default 512).
+
+    Returns:
+      tuple (ln k, ln P) of two arrays [nrows], k in h/Mpc and P in
+      (Mpc/h)^3.
+    """
     # Linear spectrum without baryon oscillations: k^0.96 times the squared
     # transfer function of Bardeen, Bond, Kaiser and Szalay (1986).
     k = np.geomspace(1.0e-5, 1.0e2, nrows)
@@ -28,18 +84,74 @@ def smooth_spectrum(nrows=512):
     return np.log(k), np.log(2.0e6*k**0.96*transfer**2)
 
 
+# The table of every check, read by p_mm and b_mmm.
 LOG_K, LOG_P = smooth_spectrum()
 
 
 def linear(k):
+    """The linear spectrum at k with the rule of cudeft.
+
+    np.interp draws straight lines of ln P against ln k between the rows,
+    the interpolation of the package, so this function and the package see
+    the same P(k) inside the table.
+
+    Arguments:
+      k = wavenumbers [h/Mpc], a number or an array.
+
+    Returns:
+      P(k) [(Mpc/h)^3], of the shape of k.
+    """
     return np.exp(np.interp(np.log(k), LOG_K, LOG_P))
 
 
 def F2(a2, b2, ab):
+    """The kernel F_2(a, b) of perturbation theory.
+
+    F_2(a, b) = 5/7 + (a.b/2) (1/a^2 + 1/b^2) + (2/7) (a.b)^2/(a^2 b^2).
+
+    Arguments:
+      a2, b2 = the squared lengths a^2 and b^2 of the two momenta.
+      ab     = their dot product a.b.
+
+    Returns:
+      F_2, of the shape of the arguments.
+    """
     return 5.0/7.0 + 0.5*ab*(1.0/a2 + 1.0/b2) + 2.0/7.0*ab**2/(a2*b2)
 
 
 def one_loop(k, power_of_F2):
+    """The one-loop integrals at one k, by Gauss-Legendre quadrature.
+
+    The formulas of a textbook, independent of the method of the package:
+      - power_of_F2 = 2: P22 + P13, the term "1" of p_mm;
+      - power_of_F2 = 1: the term "quad", 2 int_q F_2(q, k - q) P P.
+
+    The variables are r = q/k and mu, the cosine of the angle between q and
+    k. The angle around k gives 2 pi, so d^3q/(2 pi)^3 becomes
+    k^3 r^2 dr dmu/(4 pi^2). The integrand of P22 does not change under
+    q <-> k - q, so the region |k - q| > q counts twice. There
+    1 - 2 r mu > 0, and mu runs from -1 to mu_max = min(1, 1/(2r)). The
+    factor 2.0*2.0 below is the 2 of P22 times this doubling.
+
+    P13 uses the closed form of its angular integral (arXiv:astro-ph/0112551,
+    the review of Bernardeau et al.), where 2 artanh(min(r, 1/r)) is
+    ln|(1 + r)/(1 - r)|.
+
+    Quadrature. leggauss(n) returns n nodes in [-1, 1] and their weights. The
+    integral over ln r runs from ln(K_MIN/k) to ln(CUTOFF/k), the momenta of
+    the package, in five pieces split at r = 0.1, 0.5, 1 and 2, with 300 nodes
+    each. The splits put the kinks of the integrand at the ends of the
+    pieces: mu_max bends at r = 1/2, and the kernel of P13 has a logarithm at
+    r = 1. dr = r d(ln r) gives the factor r in wr. mu has 200 nodes.
+
+    Arguments:
+      k           = the wavenumber [h/Mpc], between 0.05 and 0.2 for the
+                    splits above.
+      power_of_F2 = 2 for P22 + P13, 1 for quad.
+
+    Returns:
+      the integral [(Mpc/h)^3].
+    """
     # The one-loop integrals with the formulas of a textbook, at one k. The
     # part of P22 with |k - q| > q counts twice. power_of_F2 = 2 gives
     # P22 + P13, and 1 the term quad.
@@ -48,8 +160,11 @@ def one_loop(k, power_of_F2):
     edges = np.log([K_MIN/k, 0.1, 0.5, 1.0, 2.0, CUTOFF/k])
     total = 0.0
     for low, high in zip(edges[:-1], edges[1:]):
+        # The nodes of one piece in r, and their weights in dr.
         r = np.exp(0.5*(high - low)*nodes + 0.5*(high + low))
         wr = 0.5*(high - low)*weights*r
+        # mu from -1 to mu_max, one row for each r: [300, 200]. s2 is
+        # |k - q|^2/k^2, and q.(k - q)/k^2 = r mu - r^2.
         mu_max = np.minimum(1.0, 0.5/r)
         mu = 0.5*(mu_max + 1.0)[:, None]*(x + 1.0) - 1.0
         s2 = 1.0 + r[:, None]**2 - 2.0*r[:, None]*mu
@@ -65,9 +180,23 @@ def one_loop(k, power_of_F2):
     return total
 
 
+# ---------------------------------------------------------------------------
+# Known values
+# ---------------------------------------------------------------------------
+
+# Two parametrize lines: pytest runs every combination, 3 wavenumbers times
+# 2 terms, 6 cases.
 @pytest.mark.parametrize("k", [0.05, 0.1, 0.2])
 @pytest.mark.parametrize("term, power_of_F2", [("1", 2), ("quad", 1)])
 def test_one_loop_against_the_textbook(term, power_of_F2, k):
+    """p_mm at one loop agrees with the quadrature of one_loop.
+
+    p_mm asks for the relative error 1e-4. The tolerance is 2e-3 of quad,
+    which has the size of P22, for both terms. P22 + P13 is a small
+    difference of large terms (at k = 0.1 h/Mpc it is about 4% of quad), so
+    a tolerance relative to it would be far tighter than the errors allow.
+    A wrong factor or kernel moves the result by much more.
+    """
     value = cudeft.p_mm(np.log([k]), LOG_P, LOG_K, CUTOFF, term, epsrel=1.0e-4, device="cpu")
     expected = one_loop(k, power_of_F2)
     scale = one_loop(k, 1)  # P22 + P13 is a small difference of large terms
@@ -75,6 +204,17 @@ def test_one_loop_against_the_textbook(term, power_of_F2, k):
 
 
 def test_bispectrum_at_tree_level():
+    """The terms "0" and "soundspeed" of b_mmm agree with F_2.
+
+    The triangle of k1 = 0.08 and k2 = 0.15 h/Mpc at the angle 1.8 rad has
+    k3 = |k1 + k2| = 0.153 h/Mpc. pairs is F_2(k1, k2) P1 P2 + 2 perms, with
+    the dot products k1.k3 = -k1^2 - k1.k2 and k2.k3 = -k2^2 - k1.k2. The
+    tree level is 2 pairs, and soundspeed is (k1^2 + k2^2 + k3^2) pairs.
+
+    Both sides use the same P(k), so only rounding differs. The relative
+    tolerance 1e-4 is far above the rounding: the check tests the formula,
+    the factor 2 and the triangle, not the last digits.
+    """
     k1 = 0.08
     k2 = 0.15
     angle = 1.8
@@ -93,16 +233,47 @@ def test_bispectrum_at_tree_level():
 
 
 def reference_cases():
+    """Read tests/data/reference.txt, grouped by function and term.
+
+    A line that starts with # is a comment. Every other line has 7 columns:
+    the function, the term, three columns of the wavenumbers and the angle,
+    the value and the relative error that was requested for it.
+
+    Returns:
+      dictionary: (function, term) -> list of rows (a, b, c, value, epsrel).
+      a, b and c stay text, "-" for an unused column; value and epsrel are
+      floats.
+    """
     cases = {}
     for line in open(REFERENCE):
         if line.startswith("#"):
             continue
         name, term, a, b, c, value, epsrel = line.split()
+        # setdefault creates the list of a new case and appends to it.
         cases.setdefault((name, term), []).append((a, b, c, float(value), float(epsrel)))
     return cases
 
 
 def assert_reference(name, term, rows, epsrel, device):
+    """Compute the rows of one case in one call and compare them.
+
+    The tolerance of an integral (reference epsrel above 0) is
+    5 (epsrel + epsrel_ref) |expected|. When both calculations reach their
+    allowed errors, the sum of the two bounds the standard error of the
+    difference, so 5 of these sums leave a wide margin. A term without an
+    integral (epsrel_ref 0) must agree within 1e-9 of its value, rounding
+    only.
+
+    Arguments:
+      name   = "p_mm" or "b_mmm".
+      term   = the term, such as "1" or "quad1".
+      rows   = the rows of the case, from reference_cases.
+      epsrel = the relative error that the check requests.
+      device = "cpu" or "gpu".
+
+    Raises:
+      AssertionError with the computed and the expected values.
+    """
     if "p_mm" == name:
         k = np.log([float(row[0]) for row in rows])
         value = cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, term, epsrel=epsrel, device=device)
@@ -117,20 +288,50 @@ def assert_reference(name, term, rows, epsrel, device):
     assert np.all(np.abs(value - expected) <= allowed), (value, expected)
 
 
+# One case for each (function, term) of reference.txt: 9 cases. ids="-".join
+# names a case by its key, such as p_mm-quad.
 @pytest.mark.parametrize("case", list(reference_cases()), ids="-".join)
 def test_reference_values(case):
+    """The processor reproduces every row of reference.txt.
+
+    The check requests the relative error 2e-3. The reference values were
+    computed with requested errors 10 to 200 times smaller (their column
+    epsrel).
+    """
     assert_reference(*case, reference_cases()[case], 2.0e-3, "cpu")
 
+
+# ---------------------------------------------------------------------------
+# GPU
+# ---------------------------------------------------------------------------
 
 @needs_gpu
 @pytest.mark.parametrize("case", [("p_mm", "1"), ("p_mm", "quad"), ("p_mm", "2"), ("b_mmm", "1")],
                          ids="-".join)
 def test_reference_values_on_the_gpu(case):
+    """The GPU reproduces the rows of the four integrals of reference.txt.
+
+    The same tolerance as test_reference_values. The other terms of b_mmm
+    have no integral and always run on the processor.
+    """
     assert_reference(*case, reference_cases()[case], 2.0e-3, "gpu")
 
 
+# ---------------------------------------------------------------------------
+# Digit by digit
+# ---------------------------------------------------------------------------
+
 # One program for several processes: it saves two integrals, A, a request with
 # other sizes, and A again, and exits while it still holds the results.
+#
+# A is a two-loop p_mm at 31 wavenumbers from 0.02 to 0.4 h/Mpc, three
+# buckets of 14, 14 and 3 wavenumbers, and a one-loop b_mmm of two
+# triangles. The request in between
+# has a table of 64 rows, 3 wavenumbers and the cutoff 5 h/Mpc: memory or a
+# value kept from it would change the second A. The program imports this
+# file as a module (PYTHONPATH in run_program) for the table and the
+# cutoff. A crash at the exit of Python gives a return code other than 0,
+# which run_program reports.
 PROGRAM = """
 import sys
 import numpy as np
@@ -151,6 +352,22 @@ np.savez(sys.argv[1], first_0=first[0], first_1=first[1], again_0=again[0], agai
 
 
 def run_program(path, threads):
+    """Run PROGRAM in a new Python process with a number of threads.
+
+    OpenMP reads OMP_NUM_THREADS once, when a process starts, so each number
+    of threads needs a new process. PYTHONPATH lets the program import this
+    file. subprocess.run waits for the process and collects its stderr.
+
+    Arguments:
+      path    = the file of the results, an .npz file in a temporary folder.
+      threads = the number of OpenMP threads.
+
+    Returns:
+      the arrays of the file: first_0, first_1, again_0 and again_1.
+
+    Raises:
+      AssertionError with the stderr of the process if it fails.
+    """
     environment = dict(os.environ, OMP_NUM_THREADS=str(threads),
                        PYTHONPATH=os.path.dirname(__file__))
     process = subprocess.run([sys.executable, "-c", PROGRAM, path], env=environment,
@@ -160,6 +377,15 @@ def run_program(path, threads):
 
 
 def test_threads_and_repeated_calls(tmp_path):
+    """1, 3 and 8 threads and repeated calls give the same bits.
+
+    The processor divides the samples of each replicate into a fixed number
+    of parts and adds the parts in a fixed order (source/README.md, section
+    How the bits stay reproducible). In every run, A after the other request
+    must equal the first A, and every run must equal the run on one thread.
+    np.array_equal compares every element exactly. tmp_path is a temporary
+    folder that pytest fills in.
+    """
     runs = [run_program(str(tmp_path/f"{threads}.npz"), threads) for threads in (1, 3, 8)]
     for run in runs:
         for name in ("0", "1"):
@@ -168,6 +394,14 @@ def test_threads_and_repeated_calls(tmp_path):
 
 
 def test_order_and_types_of_the_inputs():
+    """The order of the wavenumbers and the types of the inputs change no bit.
+
+    p_mm sorts the wavenumbers into buckets itself, so the same wavenumbers
+    in another order meet the same samples. Lists and arrays become the same
+    float64 copies (_as_1d_f64). The result must own its memory: it is a
+    copy, not an array of the compiled module. An empty logk_eval gives an
+    empty result.
+    """
     k = [0.3, 0.02, 0.1, 0.05]
     value = cudeft.p_mm(np.log(k), LOG_P, LOG_K, CUTOFF, "quad", device="cpu")
     order = np.argsort(k)
@@ -178,6 +412,13 @@ def test_order_and_types_of_the_inputs():
     assert 0 == cudeft.p_mm([], LOG_P, LOG_K, CUTOFF, "quad", device="cpu").size
 
 
+# ---------------------------------------------------------------------------
+# Arguments
+# ---------------------------------------------------------------------------
+
+# The first three cases are refused in python/cudeft/__init__.py, the others
+# in the C code (source/structs.c and source/batch.c), which writes the text
+# to stderr.
 @pytest.mark.parametrize("changes, message", [
     ({"term": "3"}, "unknown p_mm term"),
     ({"log_plin": LOG_P[:50]}, "equal length"),
@@ -188,6 +429,14 @@ def test_order_and_types_of_the_inputs():
     ({"n_calls": 0}, "n_calls"),
 ])
 def test_wrong_arguments(changes, message, capfd):
+    """A wrong argument gives a ValueError, and its text names the argument.
+
+    Each case changes one argument of a valid call. pytest.raises fails if no
+    ValueError comes. The text must be in the message of the error (Python)
+    or on stderr (C). capfd is an argument that pytest fills in: it collects
+    what the process writes to stdout and stderr, also from C code, which
+    writes there directly and not through Python.
+    """
     arguments = dict(logk_eval=[-2.0], log_plin=LOG_P, log_klin=LOG_K, lambda_=CUTOFF,
                      term="1", device="cpu")
     arguments.update(changes)

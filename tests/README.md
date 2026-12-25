@@ -1,0 +1,629 @@
+# The tests of the package
+
+The folder `tests/` holds the tests of the installed package `cudeft`. The
+file [test_cudeft.py](test_cudeft.py) contains the tests. The folder
+`tests/data/` holds the reference values that some of them read.
+
+The main README runs the tests once after the installation, in the section
+[Checking the installation](../README.md#check). This page explains how to run
+them, what each test proves, why it can fail, and what its data contain.
+
+**pytest.** pytest is the Python program that runs the tests. It finds every
+function whose name starts with `test_` and calls it. A test passes if its
+function returns. It fails at the first `assert` whose condition is false:
+the Python statement `assert` stops the function with an `AssertionError`.
+
+# Table of contents
+1. [Overview](#overview)
+2. [Running the tests](#running)
+3. [How the tests compare numbers](#compare)
+    1. [Agreement within the requested errors](#within_errors)
+    2. [Agreement in every digit](#every_digit)
+4. [The tests, group by group](#tests)
+    1. [Known values](#known_values)
+    2. [Digit by digit](#digit_by_digit)
+    3. [Arguments](#arguments)
+    4. [The GPU](#gpu)
+5. [The data of the tests](#data)
+    1. [The linear spectrum smooth_spectrum](#spectrum)
+    2. [The reference values reference.txt](#reference)
+
+### Common questions raised by developers
+
+6. [Appendices about failures](#appendix_failures)
+    1. [FAQ: Can a test fail by chance?](#chance)
+    2. [FAQ: What does a failure after a change of the code mean?](#after_change)
+    3. [FAQ: Why does pytest skip four tests?](#skipped)
+7. [Appendices about running](#appendix_running)
+    1. [FAQ: How can users choose the number of threads of the tests?](#threads)
+    2. [FAQ: Why does pytest report "No module named 'cudeft'"?](#no_module)
+
+# Overview <a name="overview"></a>
+
+`cudeft` computes each loop integral as an average over samples of the loop
+momenta, so each loop integral has a statistical error. The functions `p_mm`
+and `b_mmm` return the values only, without the errors. The tests therefore
+compare numbers in two ways:
+
+- A loop integral and an independent value agree only within the errors that
+  the call requests (`epsrel`). These tests allow a few requested errors.
+- Two calculations with the same samples must give the same numbers, digit
+  by digit.
+
+The samples come from fixed seeds inside the package, so each run on the same
+installation computes the same numbers on the processor. A test that passes
+once therefore passes in every run on that installation.
+
+Table 1 lists the tests in the order of the file. Some tests have several
+**cases**: the line `@pytest.mark.parametrize` above such a test gives a list
+of arguments, and pytest runs the test once for each entry. pytest counts each
+case as one test, so the file has 29 tests.
+
+**Table 1.** The tests of `test_cudeft.py`.
+
+| Test | Group | Cases | Comparison |
+| --- | --- | --- | --- |
+| `test_one_loop_against_the_textbook` | [Known values](#known_values) | 6 | within $`2 \times 10^{-3}`$ of the term quad |
+| `test_bispectrum_at_tree_level` | [Known values](#known_values) | 1 | relative $`10^{-4}`$ |
+| `test_reference_values` | [Known values](#known_values) | 9 | within the requested errors; rounding without an integral |
+| `test_reference_values_on_the_gpu` | [The GPU](#gpu) | 4 | within the requested errors |
+| `test_threads_and_repeated_calls` | [Digit by digit](#digit_by_digit) | 1 | every digit |
+| `test_order_and_types_of_the_inputs` | [Digit by digit](#digit_by_digit) | 1 | every digit |
+| `test_wrong_arguments` | [Arguments](#arguments) | 7 | the text of the message or of stderr |
+
+The test file also contains the functions that the tests share:
+`smooth_spectrum` and `linear` for the linear spectrum, `F2` and `one_loop`
+for the formulas of the textbook, `reference_cases` and `assert_reference` for
+the reference values, and `run_program` for the runs in other processes.
+
+# Running the tests <a name="running"></a>
+
+We assume the active environment of the [Installation](../README.md#install)
+of the main README, with the package installed, and a terminal at the root of
+this repository, the folder with the file `pyproject.toml`.
+
+> [!NOTE]
+> The tests import the installed package, not the files of `source/` and
+> `python/`. After a change of the code, install the package again before you
+> run the tests.
+
+**Step :one:** Install pytest, with the bounds of `pyproject.toml`. Choose one
+of the two commands.
+
+- pytest alone:
+
+  ```bash
+  python -m pip install "pytest>=8,<10"
+  ```
+
+- the package and pytest, with the extra `test` of `pyproject.toml`. pip then
+  builds and installs the package again.
+
+  ```bash
+  python -m pip install ".[test]"
+  ```
+
+**Step :two:** Run all tests. `python -m pytest` runs the pytest of the active
+Python, which also imports the package of the active environment. The argument
+`tests` names the folder of the tests. Without it, pytest takes the folder
+from the line `testpaths` of `pyproject.toml`.
+
+```bash
+python -m pytest tests
+```
+
+While the tests run, pytest prints one character for each test: a dot for a
+test that passes, `s` for a skipped test and `F` for a test that fails. The
+last line counts the results, such as `25 passed, 4 skipped`. No test may
+fail. pytest also ends with an exit status, 0 if no test fails and 1 if a test
+fails, which the command `echo $?` prints.
+
+**Step :three:** List the names of all tests and of their cases, without
+running them. Each line names one test in the form that Step :four: accepts.
+
+```bash
+python -m pytest tests --collect-only -q
+```
+
+The name of a case adds its arguments in brackets. For example,
+`test_reference_values[p_mm-quad]` is the case of the term `"quad"` of `p_mm`.
+
+**Step :four:** Run some tests only. Choose one of the three commands.
+
+- one test: the file and the test, separated by `::`.
+
+  ```bash
+  python -m pytest tests/test_cudeft.py::test_bispectrum_at_tree_level
+  ```
+
+- one case of a test. The quotes keep the shell from reading the brackets.
+
+  ```bash
+  python -m pytest "tests/test_cudeft.py::test_reference_values[p_mm-quad]"
+  ```
+
+- every test whose name contains a word. `-k reference` runs
+  `test_reference_values` and `test_reference_values_on_the_gpu`.
+
+  ```bash
+  python -m pytest tests -k reference
+  ```
+
+**Step :five:** Show why pytest skips tests. The option `-rs` adds one line for
+each reason to the summary at the end, such as `SKIPPED [4] ... no GPU`.
+
+```bash
+python -m pytest tests -rs
+```
+
+If a test fails, see [FAQ: Can a test fail by chance?](#chance) and
+[FAQ: What does a failure after a change of the code mean?](#after_change).
+
+# How the tests compare numbers <a name="compare"></a>
+
+A loop integral $`I`$ is finished when the error $`\sigma`$ of its mean is
+below its allowed error,
+
+```math
+\sigma \le \max\left( \epsilon_\mathrm{rel}\, \lvert I \rvert ,\;
+\epsilon_\mathrm{abs}\, P_\mathrm{lin}(k) \right) ,
+\tag{1}
+```
+
+for `p_mm` with `epsabs_scale=True`. The arguments `epsrel` and `epsabs` set
+$`\epsilon_\mathrm{rel}`$ and $`\epsilon_\mathrm{abs}`$. The default
+`epsabs=1e-12` is far below every relative limit of the tests, so `epsrel`
+decides. The error comes from 16 sets of samples, the **replicates**: each
+gives one estimate of the integral, and the scatter of the 16 estimates gives
+the error ([source/README.md](../source/README.md#errors), section Replicates
+and errors).
+
+The calculation adds samples in rounds until every integral of the call is
+finished, or until the number of samples reaches a limit, which the argument
+`n_calls` sets. An integral that reaches the limit returns its value without a
+warning, and its error can then exceed the allowed one. The tests use the
+default `n_calls`.
+
+## Agreement within the requested errors <a name="within_errors"></a>
+
+The function `assert_reference` of the test file compares a value $`x`$ of the
+package with a reference value $`x_\mathrm{ref}`$. For an integral, each
+element must satisfy
+
+```math
+\lvert x - x_\mathrm{ref} \rvert \le
+5 \left( \epsilon + \epsilon_\mathrm{ref} \right) \lvert x_\mathrm{ref} \rvert .
+\tag{2}
+```
+
+- $`\epsilon = 2 \times 10^{-3}`$ is the `epsrel` of the test.
+- $`\epsilon_\mathrm{ref}`$ is the `epsrel` of the reference value, the last
+  column of `reference.txt`.
+
+**Why this limit.** When both calculations reach their allowed errors, the
+standard error of the difference is at most
+$`(\epsilon + \epsilon_\mathrm{ref}) \lvert x_\mathrm{ref} \rvert`$, so the
+limit is at least 5 standard errors. A wrong kernel or a wrong factor moves a
+result by much more.
+
+**Without an integral.** A term of `b_mmm` other than `"1"` is a formula, and
+the reference has $`\epsilon_\mathrm{ref} = 0`$. The two values may then
+differ by rounding only: the limit is $`10^{-9} \lvert x_\mathrm{ref} \rvert`$.
+
+**Example.** The first row of `reference.txt` gives
+$`x_\mathrm{ref} = -301.968`$ (Mpc/h)³ for the term `"1"` of `p_mm` at
+$`k = 0.05`$ h/Mpc, with $`\epsilon_\mathrm{ref} = 10^{-5}`$. Then
+
+- the limit is $`5 \times (2 \times 10^{-3} + 10^{-5}) \times 301.968 = 3.035`$
+  (Mpc/h)³;
+- every value $`x`$ from $`-305.003`$ to $`-298.933`$ (Mpc/h)³ passes.
+
+**The textbook test.** `test_one_loop_against_the_textbook` uses another
+limit: $`2 \times 10^{-3}`$ times the term quad at the same $`k`$. The term
+`"1"`, $`P_{22} + P_{13}`$, is a small difference of large terms. At
+$`k = 0.1`$ h/Mpc the reference values give $`-36.93`$ (Mpc/h)³ for it and
+$`917.5`$ (Mpc/h)³ for quad, so the limit is $`1.83`$ (Mpc/h)³, 5% of the
+term. A limit relative to the term itself would be far tighter than its
+errors allow.
+
+## Agreement in every digit <a name="every_digit"></a>
+
+On the processor, the code fixes the order of every sum, so the same samples
+give the same digits on any number of threads and in every call
+([source/README.md](../source/README.md#bits), section How the bits stay
+reproducible). `np.array_equal(a, b)` is true only if the two arrays have the
+same shape and every element of `a` equals the same element of `b`. Two equal
+64-bit numbers have the same bits, apart from `0.0` and `-0.0`, which count as
+equal.
+
+The tree-level test of the bispectrum allows the relative difference
+$`10^{-4}`$: both sides compute the same formula with the same linear
+spectrum, but in another order, so only rounding differs. The limit is far
+above the rounding, so the test checks the formula and not the last digits.
+
+# The tests, group by group <a name="tests"></a>
+
+The test file groups its tests by the property that they protect. Each test
+below has three parts: what it proves, how it works, and what a failure means.
+
+## Known values <a name="known_values"></a>
+
+One loop against the textbook, the tree-level bispectrum against $`F_2`$, and
+every term against the reference values.
+
+**`test_one_loop_against_the_textbook`** (6 cases: the terms `"1"` and
+`"quad"` at $`k = 0.05`$, $`0.1`$ and $`0.2`$ h/Mpc)
+
+- What it proves: the one-loop integrals of `p_mm` are those of the textbook,
+  with every factor.
+- How: the function `one_loop` computes $`P_{22} + P_{13}`$, or quad, by
+  Gauss-Legendre quadrature, a method of fixed nodes and weights that shares
+  nothing with the samples of the package. $`P_{22}`$ runs over the region
+  $`|\mathbf{k} - \mathbf{q}| > q`$ twice, and $`P_{13}`$ uses the closed
+  form of its angular integral. `p_mm` asks for `epsrel=1e-4`. The limit is
+  that of [The textbook test](#within_errors).
+- A failure means: a wrong kernel $`F_2`$ or $`F_3`$, a wrong factor, a wrong
+  region of the open momentum, or a wrong range of the loop momenta.
+
+**`test_bispectrum_at_tree_level`**
+
+- What it proves: the terms `"0"` and `"soundspeed"` of `b_mmm` follow the
+  formulas
+  $`B_\mathrm{tree} = 2 [F_2(\mathbf{k}_1, \mathbf{k}_2) P_1 P_2 + 2\ \mathrm{perms}]`$
+  and $`(k_1^2 + k_2^2 + k_3^2) [F_2(\mathbf{k}_1, \mathbf{k}_2) P_1 P_2 + 2\ \mathrm{perms}]`$,
+  with $`P_i = P_\mathrm{lin}(k_i)`$.
+- How: the triangle $`k_1 = 0.08`$, $`k_2 = 0.15`$ h/Mpc at the angle 1.8 rad
+  between the vectors has $`k_3 = 0.153`$ h/Mpc. The test computes $`F_2`$ of
+  the three pairs of sides and compares with the relative limit $`10^{-4}`$.
+- A failure means: a wrong $`F_2`$, a wrong factor, or a wrong triangle, for
+  example an inner angle in place of the angle between $`\mathbf{k}_1`$ and
+  $`\mathbf{k}_2`$.
+
+**`test_reference_values`** (9 cases, one for each function and term of
+`reference.txt`)
+
+- What it proves: the processor reproduces every row of `reference.txt`:
+  the two-loop spectrum, the one-loop bispectrum, and the terms without an
+  integral, which the textbook tests do not cover.
+- How: one call of `p_mm` or `b_mmm` computes all rows of a case, with
+  `epsrel=2e-3` and `device="cpu"`, and `assert_reference` compares them with
+  limit (2).
+- A failure means: a wrong kernel, factor or term, or a change of the code
+  that moves the samples and fails by chance
+  ([FAQ: Can a test fail by chance?](#chance)).
+
+## Digit by digit <a name="digit_by_digit"></a>
+
+Results that must agree in every bit.
+
+**`test_threads_and_repeated_calls`**
+
+- What it proves: the number of threads and the calls before a call change no
+  digit, and Python exits cleanly while it still holds results.
+- Why it holds: the processor divides the samples of each replicate into a
+  fixed number of parts and adds them in a fixed order, and the package keeps
+  no state from one call to the next.
+- How: OpenMP, the part of the compiler that divides the loops among the
+  threads, reads `OMP_NUM_THREADS` once, when a process starts. The test
+  therefore runs the program `PROGRAM` of the file in three new Python
+  processes, with 1, 3 and 8 threads (`run_program`). The program computes a
+  case A (a two-loop `p_mm` at 31 wavenumbers and a one-loop `b_mmm` of two
+  triangles), then a request with another table, 3 wavenumbers and another
+  cutoff, then A again, and saves both A. In every run the second A must equal
+  the first, and every run must equal the run on one thread.
+- A failure means: a sum whose order depends on the threads, a variable that
+  keeps a value from one call to the next, memory that the code reads before
+  it writes it, or a crash at the exit of Python (a return code other than 0).
+
+**`test_order_and_types_of_the_inputs`**
+
+- What it proves: the order of the wavenumbers and the types of the inputs
+  change no digit.
+- How: `p_mm` of the term quad at $`k`$ = 0.3, 0.02, 0.1 and 0.05 h/Mpc, and
+  again with the wavenumbers sorted and the inputs as Python lists. `p_mm`
+  groups the sorted wavenumbers into buckets itself
+  ([source/README.md](../source/README.md#buckets), section Buckets of
+  wavenumbers), so both calls meet the same samples. The result must own its
+  memory (`flags.owndata`), and an empty list of wavenumbers must give an empty
+  result.
+- A failure means: the result depends on the order of the input, a copy of an
+  input has another type, or the result is the memory of the compiled module
+  and not a copy.
+
+## Arguments <a name="arguments"></a>
+
+**`test_wrong_arguments`** (7 cases)
+
+- What it proves: a wrong argument gives a `ValueError`, and the text names
+  the argument (Table 2).
+- How: each case changes one argument of a valid call of `p_mm`. The first
+  three are refused in `python/cudeft/__init__.py`, with the text in the
+  message of the error. The others are refused in the C code, which writes the
+  text to **stderr**, the standard error stream of the process; the
+  `ValueError` then points to that line. `capfd` is an argument that pytest
+  fills in: it collects what the process writes to stderr, also from C code.
+- A failure means: a wrong argument computes anyway, raises another error, or
+  its text no longer names the argument.
+
+**Table 2.** The cases of `test_wrong_arguments`.
+
+| Change of the valid call | Text | Where | Why the argument is wrong |
+| --- | --- | --- | --- |
+| `term="3"` | `unknown p_mm term` | Python | the terms are `"1"`, `"2"` and `"quad"` |
+| `log_plin=LOG_P[:50]` | `equal length` | Python | 50 values of $`\ln P`$ for 512 rows |
+| `logk_eval=[[0.1]]` | `1D` | Python | a list with two axes |
+| `device="tpu"` | `is not 'auto', 'cpu' or 'gpu'` | C, stderr | an unknown device |
+| `lambda_=1e-6` | `lambda` | C, stderr | the cutoff must be above $`10^{-4}`$ h/Mpc |
+| `epsrel=0, epsabs=0` | `both 0` | C, stderr | no error would be allowed |
+| `n_calls=0` | `n_calls` | C, stderr | `n_calls` is 1 or larger |
+
+## The GPU <a name="gpu"></a>
+
+**`test_reference_values_on_the_gpu`** (4 cases: the terms `"1"`, `"quad"` and
+`"2"` of `p_mm`, and `"1"` of `b_mmm`)
+
+- What it proves: the GPU reproduces the rows of the four integrals of
+  `reference.txt`.
+- How: as `test_reference_values`, with `device="gpu"`. The other terms of
+  `b_mmm` have no integral and always run on the processor. The test runs only
+  if `cudeft.has_gpu()` is `True`: the package has CUDA code and CUDA finds a
+  GPU ([FAQ: Why does pytest skip four tests?](#skipped)).
+- The GPU adds its sums in an order that changes from run to run, so its last
+  digits change as well. These changes are far below limit (2).
+- A failure means: the GPU code is wrong, or a change moved its samples and the
+  test fails by chance. [source/cuda/README.md](../source/cuda/README.md)
+  explains the GPU code.
+
+# The data of the tests <a name="data"></a>
+
+Every test reads the linear spectrum of `smooth_spectrum`. The reference tests
+also read `tests/data/reference.txt`.
+
+## The linear spectrum smooth_spectrum <a name="spectrum"></a>
+
+The linear spectrum of the tests is a formula, not a file. `smooth_spectrum`
+evaluates
+
+```math
+P(k) = A\, k^{0.96}\, T(k)^2 ,
+\tag{3}
+```
+
+with $`A = 2 \times 10^6`$ and the transfer function $`T`$ of Bardeen, Bond,
+Kaiser and Szalay (1986) for the shape parameter $`\Gamma = 0.2`$. The
+spectrum has no baryon oscillations, so the quadrature of `one_loop`
+converges fast.
+
+- 512 rows from $`k = 10^{-5}`$ to $`100`$ h/Mpc, beyond every momentum of the
+  tests: the loop momenta run from $`10^{-4}`$ h/Mpc to the cutoff 10 h/Mpc;
+- evenly spaced in $`\ln k`$, with the step
+  $`\Delta \ln k = \ln(10^7)/511 = 0.0315`$;
+- the function returns $`\ln k`$ [h/Mpc] and $`\ln P`$ [(Mpc/h)³], the
+  arguments `log_klin` and `log_plin` of `p_mm` and `b_mmm`.
+
+The file evaluates the formula once, when pytest imports it, into the arrays
+`LOG_K` and `LOG_P`. The function `linear(k)` interpolates them with
+`np.interp`: straight lines of $`\ln P`$ against $`\ln k`$, the rule of the
+package, so the formulas of the tests and the package see the same
+$`P(k)`$.
+
+## The reference values reference.txt <a name="reference"></a>
+
+`tests/data/reference.txt` is a text file with 21 values: the terms of `p_mm`
+and `b_mmm` for the spectrum `smooth_spectrum` and the cutoff 10 h/Mpc,
+computed on the processor. Each integral was computed with a requested
+relative error 10 to 200 times smaller than the $`2 \times 10^{-3}`$ of the
+tests (Table 3). The repository holds no program that writes the file.
+
+Lines that start with `#` explain the file. Every other line is one value,
+with 7 columns separated by spaces:
+
+```text
+p_mm 1 0.05 - - -3.019679915332e+02 1e-05
+b_mmm 1 0.12 0.15 1.8 1.727591846245e+07 0.0001
+```
+
+- the function, `p_mm` or `b_mmm`, and the term;
+- three columns: for `p_mm`, $`k`$ [h/Mpc] and two dashes; for `b_mmm`,
+  $`k_1`$ and $`k_2`$ [h/Mpc] and the angle between the vectors
+  $`\mathbf{k}_1`$ and $`\mathbf{k}_2`$ [rad];
+- the value, in (Mpc/h)³ for `p_mm` and (Mpc/h)⁶ for `b_mmm`;
+- the requested relative error `epsrel` of the value, 0 for a term without
+  an integral.
+
+The second row above is the one-loop bispectrum of the triangle
+$`k_1 = 0.12`$, $`k_2 = 0.15`$ h/Mpc at the angle 1.8 rad, so
+$`k_3 = 0.169`$ h/Mpc. Its limit in the test is
+$`5 \times (2 \times 10^{-3} + 10^{-4}) \times 1.728 \times 10^7 = 1.81 \times 10^5`$
+(Mpc/h)⁶.
+
+**Table 3.** The rows of `reference.txt`.
+
+| Function | Term | Wavenumbers or triangles | `epsrel` |
+| --- | --- | --- | --- |
+| `p_mm` | `"1"`, `"quad"` | $`k`$ = 0.05, 0.1, 0.2 h/Mpc | $`10^{-5}`$ |
+| `p_mm` | `"2"` | $`k`$ = 0.05, 0.1, 0.2 h/Mpc | $`2 \times 10^{-4}`$ |
+| `b_mmm` | `"1"` | (0.08, 0.08, 2.0 rad) and (0.12, 0.15, 1.8 rad) | $`10^{-4}`$ |
+| `b_mmm` | `"0"`, `"soundspeed"`, `"quad1"`, `"quad2"`, `"quad3"` | the same two triangles | 0 |
+
+`reference_cases` reads the file into a dictionary with one entry for each
+function and term, and `assert_reference` computes all rows of an entry in
+one call. The values belong to `smooth_spectrum` and the cutoff 10 h/Mpc: a
+change of either needs new reference values.
+
+# Appendices about failures <a name="appendix_failures"></a>
+
+## :interrobang: FAQ: Can a test fail by chance? <a name="chance"></a>
+
+On one installation, no. The seeds are fixed, so each run on the processor
+computes the same numbers, and a failure repeats in every run. The last digits
+of the GPU change from run to run, but far below every limit.
+
+A failure by chance needs a new draw of samples. A change of the code draws
+new samples if it moves the lattice, the importance grid, the rounds or the
+buckets. The tests within the requested errors then compare new numbers. With
+limit (2) at least 5 standard errors, one number exceeds it with a probability
+below $`1.6 \times 10^{-4}`$, the tail of Student's t distribution with 15
+degrees of freedom for an error from 16 replicates (a Gaussian gives
+$`5.7 \times 10^{-7}`$). The tests compare 11 integrals with limit (2) on the
+processor, so a new draw fails one of them with a probability below
+$`2 \times 10^{-3}`$.
+
+The two causes of a failure differ in one property:
+
+- a fluctuation changes with the samples, so a smaller `epsrel` gives a
+  distance of about one error;
+- a wrong kernel or factor shifts the result by a fixed amount, so the
+  distance stays when the errors shrink.
+
+**Step :one:** Run the failed test alone. The option `-l` prints the local
+variables of the test, among them the values and the expected values.
+
+```bash
+python -m pytest tests/test_cudeft.py::test_reference_values -l
+```
+
+**Step :two:** Compute the failed case again in Python, at the root of the
+repository, with an `epsrel` ten times smaller and a higher limit of samples
+(`n_calls`), so that the smaller error is reached. The lines below take the
+case of the term `"2"` of `p_mm`; replace the term with that of the failed
+case.
+
+```python
+import numpy as np
+import cudeft
+from tests.test_cudeft import CUTOFF, LOG_K, LOG_P, reference_cases
+
+term = "2"
+rows = reference_cases()[("p_mm", term)]
+k = np.log([float(row[0]) for row in rows])
+value = cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, term, epsrel=2.0e-4,
+                    n_calls=10000000, device="cpu")
+expected = np.array([row[3] for row in rows])
+print((value - expected)/np.abs(expected))  # relative distance of each row
+```
+
+`tests.test_cudeft` imports the test file as a module; it also needs pytest.
+
+**Step :three:** Compare. A relative distance that shrinks towards the
+`epsrel` of the reference means a fluctuation. A distance that stays means a
+wrong result: see
+[FAQ: What does a failure after a change of the code mean?](#after_change).
+
+## :interrobang: FAQ: What does a failure after a change of the code mean? <a name="after_change"></a>
+
+**Step :one:** Install the package again. The tests import the installed
+package, so without this step they test the code before the change.
+
+```bash
+python -m pip install .
+```
+
+**Step :two:** Run the failed test alone, with its local variables. Replace
+`test_bispectrum_at_tree_level` with the name of the failed test.
+
+```bash
+python -m pytest tests/test_cudeft.py::test_bispectrum_at_tree_level -l
+```
+
+**Step :three:** Look up the failed test in Table 4, and read its section in
+[The tests, group by group](#tests).
+
+**Table 4.** What a failure points to, test by test.
+
+| Failed test | What the change broke |
+| --- | --- |
+| `test_one_loop_against_the_textbook` | a one-loop kernel, a factor, the region of the open momentum, or the range of the loop momenta |
+| `test_bispectrum_at_tree_level` | $`F_2`$, a factor of `cudeft_eval_bispec_tree`, or the triangle (`cudeft_make_triangle` in `source/structs.c`) |
+| `test_reference_values` | a kernel, a factor or a term; or a new draw of samples that fails by chance |
+| `test_reference_values_on_the_gpu` | the GPU code of `source/cuda/` |
+| `test_threads_and_repeated_calls` | the order of a sum, a value kept from one call to the next, memory read before it is written, or a crash at the exit of Python |
+| `test_order_and_types_of_the_inputs` | the buckets, the copies of the inputs in `python/cudeft/__init__.py`, or the copy of the result |
+| `test_wrong_arguments` | a check of `python/cudeft/__init__.py`, `source/structs.c` or `source/batch.c`, or the text of its message |
+
+## :interrobang: FAQ: Why does pytest skip four tests? <a name="skipped"></a>
+
+The four cases of `test_reference_values_on_the_gpu` run only if
+`cudeft.has_gpu()` returns `True`. It needs two things: the package was
+installed with `CUDEFT_GPU=ON`, and CUDA finds a GPU when pytest starts.
+Otherwise pytest skips the four cases with the reason `no GPU`, and the last
+line counts `25 passed, 4 skipped`.
+
+**Step :one:** List the GPUs that the computer has. The program `nvidia-smi`
+comes with the NVIDIA driver.
+
+```bash
+nvidia-smi -L
+```
+
+**Step :two:** Show the GPUs to the programs of this terminal again, if the
+variable `CUDA_VISIBLE_DEVICES` hides them.
+
+```bash
+unset CUDA_VISIBLE_DEVICES
+```
+
+**Step :three:** Install the package with the GPU code, if it has none, as in
+the [Installation](../README.md#install) of the main README.
+
+```bash
+CUDEFT_GPU=ON python -m pip install .
+```
+
+**Step :four:** Run the GPU tests.
+
+```bash
+python -m pytest tests -k gpu
+```
+
+# Appendices about running <a name="appendix_running"></a>
+
+## :interrobang: FAQ: How can users choose the number of threads of the tests? <a name="threads"></a>
+
+On the processor, each call of `p_mm` and `b_mmm` uses all cores, unless
+`OMP_NUM_THREADS` sets another number of threads. OpenMP reads the variable
+when the process starts, so set it before pytest starts.
+
+**Step :one:** Use four threads in this terminal.
+
+```bash
+export OMP_NUM_THREADS=4
+```
+
+**Step :two:** Run the tests in the same terminal.
+
+```bash
+python -m pytest tests
+```
+
+Every test then computes on four threads, except
+`test_threads_and_repeated_calls`, which starts its own processes with 1, 3
+and 8 threads, whatever the value of `OMP_NUM_THREADS`. The results have the
+same digits for any number of threads, so only the time of the run changes.
+
+## :interrobang: FAQ: Why does pytest report "No module named 'cudeft'"? <a name="no_module"></a>
+
+A possible cause: the active Python has no installed package `cudeft`. The
+test file imports the package in its first lines, so pytest stops before the
+first test. It reports an error while it collects the tests, with
+`ModuleNotFoundError: No module named 'cudeft'`, and runs no test.
+
+**Step :one:** Activate the environment of the
+[Installation](../README.md#install).
+
+```bash
+conda activate cudeft
+```
+
+**Step :two:** Check that this Python imports the package.
+
+```bash
+python -c "import cudeft"
+```
+
+**Step :three:** Run the tests with `python -m pytest`. A bare `pytest`
+command can belong to another Python, which does not have the package.
+
+```bash
+python -m pytest tests
+```

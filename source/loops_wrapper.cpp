@@ -1,6 +1,23 @@
 // ---------------------------------------------------------------------------
-// loops_wrapper.cpp: puts the pointers of the arrays into the structs of
-// structs.h and calls batch.c. There is no calculation here.
+// loops_wrapper.cpp: from Armadillo vectors to the request structs of
+// structs.h
+//
+// p_mm_cpp and b_mmm_cpp do four things each:
+//
+//   1. describe the request in a cudeft_pmm_request or a
+//      cudeft_bispec_request, and the accuracy in a cudeft_options
+//      (structs.h, make_options), with pointers to the memory of the
+//      Armadillo vectors;
+//   2. allocate the vector of the results, which the C code fills;
+//   3. call cudeft_pmm_batch or cudeft_bispec_batch (batch.c) without the
+//      Python interpreter lock;
+//   4. turn a failure into a C++ exception (check_status), or return the
+//      results.
+//
+// No copies. No number is copied on the way in or out: the structs point to
+// the memory of the NumPy arrays, and the vector of the results becomes a
+// NumPy array (loops_wrapper.hpp). The one exception is a result of at most
+// 16 numbers, which is copied.
 // ---------------------------------------------------------------------------
 #include "loops_wrapper.hpp"
 #include "batch.h"
@@ -11,16 +28,39 @@
 #include <stdexcept>
 #include <string_view>
 
+// A short name for the Armadillo type of this file: a column vector of
+// 64-bit numbers. debug writes a message of the level debug with the default
+// logger of spdlog.
 using vector = arma::Col<double>;
 using spdlog::debug;
 
 namespace cudeft_interface
 {
+// ---------------------------------------------------------------------------
+// The accuracy settings of one call, in a cudeft_options (structs.h). The
+// values pass unchanged. cudeft_check_pmm_request and
+// cudeft_check_bispec_request (structs.c) refuse negative tolerances, two
+// tolerances of 0 and n_calls below 1.
+//
+// The struct stores epsabs_scale as an int, so the C++ bool becomes 1 or 0.
+// static gives the function internal linkage: no other file sees its name.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   epsrel       - allowed relative error
+//   epsabs       - allowed absolute error
+//   epsabs_scale - true: epsabs in units of P(k) or |B_tree|
+//   n_calls      - scale of the largest number of samples
+//
+// Returns:
+//   the options, ready for cudeft_pmm_batch or cudeft_bispec_batch
+// ---------------------------------------------------------------------------
 static cudeft_options make_options(
-    const double epsrel,
-    const double epsabs,
-    const bool epsabs_scale,
-    const int n_calls
+    const double epsrel,      // allowed relative error
+    const double epsabs,      // allowed absolute error
+    const bool epsabs_scale,  // true: epsabs in units of P(k) or |B_tree|
+    const int n_calls         // scale of the largest number of samples
   )
 {
   cudeft_options options;
@@ -31,6 +71,24 @@ static cudeft_options make_options(
   return options;
 }
 
+// ---------------------------------------------------------------------------
+// Turns the status of the C code into a C++ exception. pybind11 catches the
+// exception at the end of the call and raises a Python ValueError with its
+// text.
+//
+// The reason is on stderr, in the line that log_error (log.c) wrote: the
+// date and the time, the word "error" in lower case, the file and the line
+// where the error occurred (structs.c, batch.c, batch_gpu.h or
+// cuda/cuda_batch.cu), and the reason, such as
+// "cudeft: n_calls = 0 must be 1 or larger". The text of the exception
+// calls this line "ERROR".
+//
+// Side effects: none if status is CUDEFT_OK.
+// Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   status - CUDEFT_OK or CUDEFT_ERROR, as the C code returned it
+// ---------------------------------------------------------------------------
 static void check_status(const int status)
 {
   if (CUDEFT_OK != status) {
@@ -39,22 +97,65 @@ static void check_status(const int status)
   }
 }
 
+// ---------------------------------------------------------------------------
+// One term of the matter power spectrum at every wavenumber.
+// loops_wrapper.hpp explains the arguments, the result and the errors. This
+// header says where each argument goes.
+//
+// Checks. The caller has checked the lengths: log_plin is as long as
+// log_klin (p_mm in python/cudeft/__init__.py). cudeft_check_pmm_request
+// (structs.c) checks the numbers.
+//
+// Side effects: debug messages with spdlog, shown only after
+// set_log_level_debug (interface.cpp), and on an error the line of the C
+// code on stderr.
+// Thread safety: releases the Python interpreter lock during the
+// calculation, so other Python threads run meanwhile.
+//
+// Parameters:
+//   logk_eval    - lent to request.logk_eval; its length is request.nk
+//   log_plin     - lent to request.log_plin
+//   log_klin     - lent to request.log_klin; its length is request.nrows
+//   lambda       - request.lambda [h/Mpc]
+//   term         - request.term
+//   epsrel       - options.epsrel
+//   epsabs       - options.epsabs
+//   epsabs_scale - options.epsabs_scale, as 1 or 0
+//   n_calls      - options.n_calls
+//   device       - passed to cudeft_pmm_batch as a C string
+//
+// Returns:
+//   the term at each k of logk_eval [(Mpc/h)^3] [nk]
+// ---------------------------------------------------------------------------
 vector p_mm_cpp(
-    const vector& logk_eval,
-    const vector& log_plin,
-    const vector& log_klin,
-    const double lambda,
-    const int term,
-    const double epsrel,
-    const double epsabs,
-    const bool epsabs_scale,
-    const int n_calls,
-    const std::string& device
+    const vector& logk_eval,   // ln k of the results [nk]
+    const vector& log_plin,    // ln P(k) [nrows]
+    const vector& log_klin,    // ln k, evenly spaced [nrows]
+    const double lambda,       // cutoff [h/Mpc]
+    const int term,            // CUDEFT_PMM_*
+    const double epsrel,       // allowed relative error
+    const double epsabs,       // allowed absolute error
+    const bool epsabs_scale,   // true: epsabs in units of P(k)
+    const int n_calls,         // scale of the number of samples
+    const std::string& device  // "auto", "cpu" or "gpu"
   )
 {
+  // The name of this function in the debug messages. A string_view refers to
+  // the text of the literal and copies nothing.
   static constexpr std::string_view fname = "p_mm_cpp";
   debug("{}: begins", fname);
 
+  // --- 1. THE REQUEST ---
+  // Borrowed memory. cudeft_pmm_request holds lengths and pointers. The
+  // pointers refer to the memory of the Armadillo vectors, which is the
+  // memory of the NumPy arrays. pybind11 keeps these objects alive until the
+  // call returns, and the request is a local variable of the call, so every
+  // pointer stays valid while it is used. The members are pointers to const:
+  // the C code only reads the arrays.
+  //
+  // Lengths. n_elem is the number of elements of a vector. The structs count
+  // with int, and the lengths of a request are far below the largest int,
+  // 2^31 - 1. The casts do not check this.
   cudeft_pmm_request request;
   request.term      = term;
   request.lambda    = lambda;
@@ -66,36 +167,94 @@ vector p_mm_cpp(
   const cudeft_options options = make_options(epsrel, epsabs, epsabs_scale,
                                               n_calls);
 
+  // --- 2. THE RESULTS ---
+  // One number for each wavenumber, in the order of logk_eval. fill::zeros
+  // sets every element to 0, so the vector holds defined numbers also after
+  // a failure, which throws below. An empty logk_eval gives an empty vector,
+  // and the C code returns at once.
   vector results(logk_eval.n_elem, arma::fill::zeros);
+
+  // --- 3. THE CALCULATION ---
+  // The Python interpreter lock, also called the GIL (global interpreter
+  // lock), lets only one thread run Python code at a time. A thread that
+  // holds it for the whole calculation would stop every other Python thread
+  // of the process for as long.
+  //
+  // gil_scoped_release gives the lock up when it is created, and takes it
+  // back when it is destroyed at the closing brace. Between the braces the
+  // code must not touch any Python object. cudeft_pmm_batch only reads and
+  // writes plain C memory, so this holds. status is declared before the
+  // braces, so that it outlives them.
   int status;
   {
     const pybind11::gil_scoped_release other_threads_can_run;
     status = cudeft_pmm_batch(&request, &options, device.c_str(),
                               results.memptr());
   }
+
+  // --- 4. THE ANSWER ---
+  // The lock is held again here. check_status throws on a failure. return
+  // moves the vector out of the function without a copy, and CARMA gives
+  // its memory to a NumPy array (loops_wrapper.hpp).
   check_status(status);
   debug("{}: ends", fname);
   return results;
 }
 
+// ---------------------------------------------------------------------------
+// One term of the matter bispectrum of every triangle. loops_wrapper.hpp
+// explains the arguments, the result and the errors. This header says where
+// each argument goes. The four steps are those of p_mm_cpp.
+//
+// Checks. The caller has checked the lengths: logk2_eval and k2_theta_eval
+// are as long as logk1_eval, and log_plin as long as log_klin (b_mmm in
+// python/cudeft/__init__.py). cudeft_check_bispec_request (structs.c) checks
+// the numbers.
+//
+// Side effects: debug messages with spdlog, shown only after
+// set_log_level_debug (interface.cpp), and on an error the line of the C
+// code on stderr.
+// Thread safety: releases the Python interpreter lock during the
+// calculation, so other Python threads run meanwhile.
+//
+// Parameters:
+//   logk1_eval    - lent to request.logk1_eval; its length is request.ntri
+//   logk2_eval    - lent to request.logk2_eval
+//   k2_theta_eval - lent to request.k2_theta_eval [rad]
+//   log_plin      - lent to request.log_plin
+//   log_klin      - lent to request.log_klin; its length is request.nrows
+//   lambda        - request.lambda [h/Mpc]
+//   term          - request.term
+//   epsrel        - options.epsrel
+//   epsabs        - options.epsabs
+//   epsabs_scale  - options.epsabs_scale, as 1 or 0
+//   n_calls       - options.n_calls
+//   device        - passed to cudeft_bispec_batch as a C string
+//
+// Returns:
+//   the term of each triangle [(Mpc/h)^6] [ntri]
+// ---------------------------------------------------------------------------
 vector b_mmm_cpp(
-    const vector& logk1_eval,
-    const vector& logk2_eval,
-    const vector& k2_theta_eval,
-    const vector& log_plin,
-    const vector& log_klin,
-    const double lambda,
-    const int term,
-    const double epsrel,
-    const double epsabs,
-    const bool epsabs_scale,
-    const int n_calls,
-    const std::string& device
+    const vector& logk1_eval,     // ln k1 [ntri]
+    const vector& logk2_eval,     // ln k2 [ntri]
+    const vector& k2_theta_eval,  // angle between k1 and k2 [rad] [ntri]
+    const vector& log_plin,       // ln P(k) [nrows]
+    const vector& log_klin,       // ln k, evenly spaced [nrows]
+    const double lambda,          // cutoff [h/Mpc]
+    const int term,               // CUDEFT_BISPEC_*
+    const double epsrel,          // allowed relative error
+    const double epsabs,          // allowed absolute error
+    const bool epsabs_scale,      // true: epsabs in units of |B_tree|
+    const int n_calls,            // scale of the number of samples
+    const std::string& device     // "auto", "cpu" or "gpu"
   )
 {
   static constexpr std::string_view fname = "b_mmm_cpp";
   debug("{}: begins", fname);
 
+  // --- 1. THE REQUEST ---
+  // As in p_mm_cpp: lengths and pointers to the borrowed memory of the
+  // vectors.
   cudeft_bispec_request request;
   request.term          = term;
   request.lambda        = lambda;
@@ -109,13 +268,20 @@ vector b_mmm_cpp(
   const cudeft_options options = make_options(epsrel, epsabs, epsabs_scale,
                                               n_calls);
 
+  // --- 2. THE RESULTS ---
+  // One number for each triangle, set to 0 before the call.
   vector results(logk1_eval.n_elem, arma::fill::zeros);
+
+  // --- 3. THE CALCULATION ---
+  // Without the Python interpreter lock, as in p_mm_cpp.
   int status;
   {
     const pybind11::gil_scoped_release other_threads_can_run;
     status = cudeft_bispec_batch(&request, &options, device.c_str(),
                               results.memptr());
   }
+
+  // --- 4. THE ANSWER ---
   check_status(status);
   debug("{}: ends", fname);
   return results;

@@ -1,11 +1,31 @@
-# The description of the package for pip (mirrors bias_2L/pyproject.toml):
+# The description of the package for pip. pip reads it in
 #
-#   python -m pip install .                  CPU-only (C99 + OpenMP)
-#   CUDEFT_GPU=ON python -m pip install .    CPU + NVIDIA CUDA GPU
+#   python -m pip install .                  for the processor (C99, OpenMP)
+#   CUDEFT_GPU=ON python -m pip install .    adds the CUDA code for NVIDIA GPUs
+#
+# and builds the package with the build backend below. README.md explains the
+# installation step by step.
+
+# What pip needs to build the package. pip installs these packages into a
+# temporary environment for the build only, and removes it afterwards:
+#   scikit-build-core  the build backend: it runs CMake (CMakeLists.txt) and
+#                      packs the compiled module and the Python file into a
+#                      wheel, the file that pip installs;
+#   pybind11           the C++ headers and CMake files that build the Python
+#                      module (source/interface.cpp);
+#   numpy              the headers of the NumPy C interface, which CARMA uses.
+#                      The module is compiled against NumPy 1, the same major
+#                      version as the dependency of the package below. A
+#                      module compiled against NumPy 1 does not import with
+#                      NumPy 2.
+# Each version has an upper bound, so that a new major release cannot change
+# the build without notice.
 [build-system]
 requires = ["scikit-build-core>=0.10,<1.3", "pybind11>=2.12,<3", "numpy>=1.26,<2"]
 build-backend = "scikit_build_core.build"
 
+# The name of the package for pip and for import is cudeft. requires-python
+# matches the Python versions that python/cmake/FindCudeftDeps.cmake accepts.
 [project]
 name = "cudeft"
 version = "0.2.0"
@@ -20,20 +40,41 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
 ]
+# The package itself needs NumPy only.
 dependencies = ["numpy>=1.26,<2"]
 
+# Extras: packages that some uses need. pip installs them with
+#   python -m pip install ".[examples]"   CAMB and matplotlib, for the
+#                                         programs of python/examples
+#   python -m pip install ".[test]"       pytest, for the checks of tests/
 [project.optional-dependencies]
 examples = ["camb>=1.5,<2", "matplotlib>=3.7,<3.11"]
 test = ["pytest>=8,<10"]
 
+# Settings of scikit-build-core:
+#   minimum-version   the oldest scikit-build-core whose behavior this file
+#                     expects;
+#   cmake.version,    the versions of CMake and Ninja (the program that runs
+#   ninja.version     the compile commands). If the computer has none that
+#                     fits, scikit-build-core installs one for the build;
+#   cmake.build-type  Release compiles with -O3 and with NDEBUG, which turns
+#                     off the assert checks of C;
+#   wheel.packages    the folder of the Python file. Its last part, cudeft,
+#                     is the name of the package in the wheel, and
+#                     CMakeLists.txt installs the module into it;
+#   sdist.exclude     files that the source archive, a .tar.gz of the
+#                     repository made by python -m build --sdist, leaves out.
 [tool.scikit-build]
 minimum-version = "0.10"
 cmake.version = ">=3.20,<5"
 ninja.version = ">=1.11,<2"
 cmake.build-type = "Release"
 wheel.packages = ["python/cudeft"]
+# The notice of the logging code that is compiled into the module
 wheel.license-files = ["source/log.c/LICENSE"]
 sdist.exclude = [".claude", "build", "dist", "**/__pycache__"]
 
+# python -m pytest, run from the root of the repository, looks for the checks
+# in tests/.
 [tool.pytest.ini_options]
 testpaths = ["tests"]

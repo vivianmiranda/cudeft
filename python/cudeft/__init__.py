@@ -1,17 +1,100 @@
-"""EFT of LSS 1-loop/2-loop matter power spectrum and 1-loop matter bispectrum.
+"""Loop integrals of the matter power spectrum and of the matter bispectrum.
 
-Architecture (mirrors bias_2l):
-    python/cudeft/__init__.py   argument validation and contiguous float64 copies
-      -> _cudeft (interface.cpp)   pybind11 bindings
-      -> loops_wrapper.cpp         Armadillo/CARMA zero-copy wrapper + spdlog
-      -> batch.c                   pure C99 + OpenMP numerical engine (log.c)
-      -> cuda/cuda_batch.cu        optional NVIDIA CUDA backend (CUDEFT_GPU=ON)
+How to read this module
+-----------------------
+This module is the part of cudeft that users call. It checks the
+arguments, copies the arrays, calls the compiled engine and returns its
+results. It computes no integral itself. Read it in this order:
+
+  - p_mm: one term of the matter power spectrum at many wavenumbers.
+    Start here.
+  - b_mmm: one term of the matter bispectrum of many triangles.
+  - has_gpu and set_log_level_debug: what this installation can use, and
+    more messages.
+  - _as_1d_f64, _term_number and _linear_spectrum: the helpers that check
+    and copy the arguments.
+
+The page source/README.md of the repository explains the integrals and the
+method. README.md explains the installation, and python/examples the use.
+
+What the package computes
+-------------------------
+Perturbation theory writes the density contrast of matter, delta, as a
+series in the linear density contrast delta_L. The term of order n is an
+integral over n momenta q_1 ... q_n, with q_1 + ... + q_n = k, of
+
+    F_n(q_1, ..., q_n) delta_L(q_1) ... delta_L(q_n).
+
+The kernels F_n are fractions of polynomials in the momenta. The power
+spectrum P(k) and the bispectrum B(k1, k2, k3) of delta then become series
+in the linear power spectrum P_lin(k):
+
+    P = P_lin + P_1loop + P_2loop + ...,
+    B = B_tree + B_1loop + ...
+
+A loop is an integral over a momentum q that the external wavenumbers do not
+fix. One loop has one such momentum, and two loops have two. The effective
+field theory of large-scale structure (EFTofLSS) adds counterterms to these
+series: shapes in k with free coefficients, which an analysis fits to data.
+
+The terms that cudeft computes:
+
+  p_mm   "1"           the one-loop spectrum, P22 + P13;
+         "2"           the two-loop spectrum, P15 + P24 + P33a + P33b;
+         "quad"        P22 with one F_2 replaced by 1, the shape of a
+                       counterterm.
+  b_mmm  "0"           the tree level, 2 [F_2(k1, k2) P1 P2 + 2 perms],
+                       with P_i = P_lin(k_i);
+         "1"           the one-loop bispectrum, B222 + B321a + B321b + B411;
+         "soundspeed", "quad1", "quad2", "quad3"
+                       the shapes of the counterterms of the one-loop
+                       bispectrum. They need no integral.
+
+The docstrings of p_mm and b_mmm give the formulas. cudeft returns each
+shape without its coefficient.
+
+Units
+-----
+Every input is a logarithm: ln k with k in h/Mpc, and ln P with P in
+(Mpc/h)^3. The results are in (Mpc/h)^3 for p_mm and in (Mpc/h)^6 for
+b_mmm, with every factor of the integrals included. They belong to the
+linear spectrum of the call, so to its redshift.
+
+Samples and errors
+------------------
+The integrals are averages over samples of the loop momenta. The samples are
+the points of a lattice, which fill the space of the momenta more evenly
+than random points. Sixteen copies of the lattice, each moved by its own
+shift, are the replicates. Each replicate gives one estimate of an integral:
+the result is their mean, and their scatter is its error. The number of
+samples grows in rounds until every error is below its allowed error
+(source/README.md, sections Replicates and errors and Rounds).
+
+The shifts come from fixed seeds, so a call on the processor gives the same
+bits every time, on any number of threads. The functions return the values
+only: no error, and no sign that an integral reached the largest number of
+samples before its allowed error.
+
+Example
+-------
+log_klin and log_plin are a table of ln k and ln P_lin, evenly spaced in
+ln k:
+
+    import numpy as np
+    import cudeft
+    P_1loop = cudeft.p_mm(np.log([0.1, 0.2]), log_plin, log_klin, 10.0, "1")
+
+The folder python/examples of the repository has a program that takes the
+linear spectrum from CAMB and writes tables and a figure.
 """
 
+# Type hints such as "-> np.ndarray" stay text and are not evaluated.
 from __future__ import annotations
 
 import numpy as np
 
+# The compiled module of source/interface.cpp, installed next to this file
+# (CMakeLists.txt).
 from . import _cudeft
 
 __all__ = ["p_mm", "b_mmm", "has_gpu", "set_log_level_debug"]
@@ -22,17 +105,63 @@ _PMM_TERMS = {"1": 1, "2": 2, "quad": 3}
 _BISPEC_TERMS = {"0": 0, "1": 1, "soundspeed": 2, "quad1": 3, "quad2": 4, "quad3": 5}
 
 
+# ---------------------------------------------------------------------------
+# The installation
+# ---------------------------------------------------------------------------
+
 def has_gpu() -> bool:
-    """Return True if cudeft was compiled with CUDA and a CUDA GPU is available."""
+    """Tell whether p_mm and b_mmm can compute on a GPU.
+
+    The answer needs two things: the package was installed with
+    CUDEFT_GPU=ON, which compiles the CUDA code into the module, and CUDA
+    counts at least one GPU at the time of the call. The environment variable
+    CUDA_VISIBLE_DEVICES can hide every GPU and changes the answer.
+    device="auto" uses the GPU in the same case.
+
+    Returns:
+      True if both hold, else False.
+    """
     return bool(_cudeft.has_batch_gpu())
 
 
 def set_log_level_debug() -> None:
-    """Enable spdlog debug messages from the C++ wrapper layer."""
+    """Show the debug messages of the C++ layer for the rest of the process.
+
+    The messages mark the start of every call of the compiled module and the
+    end of a successful one. They go to stdout. The messages of the C code,
+    such as the reason of an error, go to stderr in any case.
+
+    Returns:
+      None.
+    """
     _cudeft.set_log_level_debug()
 
 
+# ---------------------------------------------------------------------------
+# The helpers
+# ---------------------------------------------------------------------------
+
 def _as_1d_f64(values, name: str) -> np.ndarray:
+    """Copy an argument into a new 1D array of 64-bit floats.
+
+    The copy owns its memory and stores the numbers in one block, in the
+    order of the array (order="C"). The compiled module can then borrow this
+    memory without a further copy (source/loops_wrapper.hpp), and the array
+    of the user never changes. A list, a view or an array of another number
+    type gives the same copy.
+
+    Arguments:
+      values = the numbers: a 1D array, a list or another sequence.
+      name   = the name of the argument, for the message of an error.
+
+    Returns:
+      the new float64 array [len(values)].
+
+    Raises:
+      ValueError if the array does not have exactly one axis. A single
+      number has none: pass [x]. A nested list such as [[0.1]] has two.
+      ValueError or TypeError from NumPy for values that are not numbers.
+    """
     array = np.array(values, dtype=np.float64, copy=True, order="C")
     if 1 != array.ndim:
         raise ValueError(f"cudeft: {name} must be 1D (got shape {array.shape})")
@@ -40,6 +169,25 @@ def _as_1d_f64(values, name: str) -> np.ndarray:
 
 
 def _term_number(term, terms: dict, name: str) -> int:
+    """Return the number of a term in the C code.
+
+    The term is looked up by its text, str(term), so the integers 0, 1 and 2
+    name the same terms as "0", "1" and "2".
+
+    Arguments:
+      term  = the name of the term, such as "1" or "quad".
+      terms = the dictionary of the names and numbers, _PMM_TERMS or
+              _BISPEC_TERMS.
+      name  = "p_mm" or "b_mmm", for the message of an error.
+
+    Returns:
+      the number of the term, CUDEFT_PMM_* or CUDEFT_BISPEC_* of
+      source/structs.h.
+
+    Raises:
+      ValueError for a name that is not in terms. The message lists the
+      names.
+    """
     if str(term) not in terms:
         raise ValueError(f"cudeft: unknown {name} term {term!r}. The terms are: "
                          + ", ".join(terms))
@@ -47,6 +195,22 @@ def _term_number(term, terms: dict, name: str) -> int:
 
 
 def _linear_spectrum(log_plin, log_klin):
+    """Copy the table of the linear spectrum and check its lengths.
+
+    The C code checks the rest: 2 rows or more, and a last ln k larger than
+    the first. It does not check that the rows are evenly spaced.
+
+    Arguments:
+      log_plin = ln P_lin at the rows, P_lin in (Mpc/h)^3 [nrows].
+      log_klin = ln k of the rows, k in h/Mpc, evenly spaced [nrows].
+
+    Returns:
+      tuple (log_plin, log_klin) of new float64 arrays [nrows].
+
+    Raises:
+      ValueError if an array does not have one axis, or if the two lengths
+      differ.
+    """
     logp = _as_1d_f64(log_plin, "log_plin")
     logk = _as_1d_f64(log_klin, "log_klin")
     if len(logk) != len(logp):
@@ -55,20 +219,127 @@ def _linear_spectrum(log_plin, log_klin):
     return logp, logk
 
 
+# ---------------------------------------------------------------------------
+# The calculations
+# ---------------------------------------------------------------------------
+
 def p_mm(
-    logk_eval,
-    log_plin,
-    log_klin,
-    lambda_: float = 10.0,
-    term: str = "2",
-    epsrel: float = 1e-3,
-    epsabs: float = 1e-12,
-    epsabs_scale: bool = True,
-    n_calls: int = 100000,
-    device: str = "auto",
+    logk_eval,                   # ln k of the results, k in h/Mpc [nk]
+    log_plin,                    # ln P_lin, P_lin in (Mpc/h)^3 [nrows]
+    log_klin,                    # ln k of the rows, evenly spaced [nrows]
+    lambda_: float = 10.0,       # cutoff: largest loop momentum [h/Mpc]
+    term: str = "2",             # "1", "2" or "quad"
+    epsrel: float = 1e-3,        # allowed relative error
+    epsabs: float = 1e-12,       # allowed absolute error
+    epsabs_scale: bool = True,   # True: epsabs in units of P_lin(k)
+    n_calls: int = 100000,       # sets the largest number of samples
+    device: str = "auto",        # "auto", "cpu" or "gpu"
 ) -> np.ndarray:
-    """Compute matter-matter power spectrum loop terms ("1", "quad", or "2")."""
+    """Compute one term of the matter power spectrum at many wavenumbers.
+
+    The terms are loop integrals of perturbation theory with the linear
+    spectrum P of the table (log_klin, log_plin). With the measure
+    int_q = int d^3q/(2 pi)^3:
+
+      "1"     P22 + P13, the one-loop spectrum:
+                P22 = 2 int_q F_2(q, k - q)^2 P(q) P(|k - q|),
+                P13 = 6 P(k) int_q F_3(k, q, -q) P(q).
+      "2"     P15 + P24 + P33a + P33b, the two-loop spectrum, integrals over
+              two loop momenta q1 and q2 (source/README.md, section The
+              power spectrum at two loops).
+      "quad"  2 int_q F_2(q, k - q) P(q) P(|k - q|), P22 with one F_2
+              replaced by 1. It has no part like P13. In the effective field
+              theory it is the shape of a counterterm, which a free
+              coefficient multiplies. p_mm returns the shape alone.
+
+    The loop momenta q, q1 and q2 run from 1e-4 h/Mpc to the cutoff
+    lambda_. A momentum such as k - q, the argument of a linear spectrum,
+    can be longer (source/README.md, section Open momenta and their
+    regions).
+
+    The linear spectrum. Between two rows the code interpolates a straight
+    line of ln P against ln k. Beyond the first and the last row it continues
+    the first and the last line, so a table that ends early extends P_lin as
+    a power law. The table should therefore cover every momentum of the
+    integrals: from 1e-4 h/Mpc up to k + lambda_ at one loop, and up to
+    k + 2 lambda_ at two loops.
+
+    The samples. All wavenumbers of a call share the samples of the loop
+    momenta: up to 64 wavenumbers whose k differ by at most a factor 4 form
+    a bucket, and one evaluation of the kernels serves every k of the bucket
+    (source/README.md, section Buckets of wavenumbers). One call with many
+    wavenumbers is therefore much faster than many calls.
+
+    The accuracy. The number of samples grows in rounds until the error of
+    every integral is below its allowed error
+
+        max(epsrel |value|, epsabs P_lin(k))   if epsabs_scale is True,
+        max(epsrel |value|, epsabs)            if epsabs_scale is False,
+
+    or until the number of samples reaches its limit. The error is the
+    standard deviation of the mean of the 16 replicates (source/README.md,
+    section Replicates and errors). The limit, summed over the replicates,
+    is the larger of n_calls*64 and 16,777,216 for "1" and "quad", and the
+    larger of n_calls*32 and 1,048,576 for "2" (cudeft_make_rounds of
+    source/batch.c). An integral that reaches the limit returns its value
+    without a warning.
+
+    Arguments:
+      logk_eval    = ln k of the results, k in h/Mpc: a 1D array or a list,
+                     in any order. An empty one gives an empty result.
+      log_plin     = ln P_lin(k) at the rows of the table, P_lin in
+                     (Mpc/h)^3, 1D [nrows].
+      log_klin     = ln k of the rows, k in h/Mpc, 1D [nrows]. The rows must
+                     be evenly spaced in ln k and increase. The C code does
+                     not check the spacing: uneven rows give wrong numbers.
+      lambda_      = cutoff Lambda: the largest loop momentum [h/Mpc], above
+                     1e-4 h/Mpc. The loop integrals depend on it, and the
+                     counterterms absorb this dependence. The underscore
+                     avoids the Python word lambda.
+      term         = "1", "2" or "quad", see above. The integers 1 and 2 are
+                     accepted as well.
+      epsrel       = allowed relative error of every integral, 0 or larger.
+      epsabs       = allowed absolute error, 0 or larger. epsrel and epsabs
+                     must not both be 0.
+      epsabs_scale = True: epsabs is in units of P_lin(k) at each k. False:
+                     epsabs is in (Mpc/h)^3.
+      n_calls      = sets the largest number of samples, see above. At least
+                     1, and at most the largest C int, 2^31 - 1.
+      device       = "auto": the GPU if has_gpu() is True, else the
+                     processor. "cpu": the processor. "gpu": the GPU, an
+                     error if there is none.
+
+                     The processor uses all its cores through OpenMP, a
+                     library that divides loops among them. Set the
+                     environment variable OMP_NUM_THREADS before Python
+                     starts to use fewer. Its results have the same bits for
+                     any number of threads.
+
+                     The GPU adds its sums in an order that changes from run
+                     to run, so the last bits of its results change as well.
+                     source/cuda/README.md explains its arithmetic.
+
+    Returns:
+      a new 1D float64 array [nk]: the term at each wavenumber of logk_eval,
+      in the same order, in (Mpc/h)^3. It contains every factor of the
+      integrals, also the volume k^3 (one loop) or k^6 (two loops) that
+      comes from the momenta in units of k.
+
+    Raises:
+      ValueError from this module for an unknown term, an argument without
+      exactly one axis (a single number has none), and log_klin and log_plin
+      of different lengths.
+      ValueError from the compiled module, with the reason on stderr: a
+      lambda_ of 1e-4 h/Mpc or less, a table of fewer than 2 rows or with a
+      last ln k not larger than the first, a negative epsrel or epsabs, both
+      0, an n_calls below 1, an unknown device, device="gpu" without a GPU,
+      no memory, and an error of CUDA.
+      TypeError from the compiled module for an n_calls above 2^31 - 1.
+    """
     logp, logk = _linear_spectrum(log_plin, log_klin)
+    # Every argument is named, because the module accepts names only
+    # (py::kw_only in source/interface.cpp). float, bool, int and str give
+    # each argument the type of its C++ parameter.
     out = _cudeft.p_mm_batch(
         logk_eval=_as_1d_f64(logk_eval, "logk_eval"),
         log_plin=logp,
@@ -81,30 +352,117 @@ def p_mm(
         n_calls=int(n_calls),
         device=str(device),
     )
-    # A copy, because the memory of out belongs to Armadillo: CARMA 0.7.0
-    # crashes if an array that it owns is freed when Python exits.
+    # out has the shape [nk, 1], a column, and its memory belongs to the
+    # compiled module. np.ravel gives it one axis, and np.array copies it
+    # into memory of NumPy: CARMA 0.7.0 crashes the exit of Python if an
+    # array that it owns is freed then (source/loops_wrapper.hpp).
     return np.array(np.ravel(out), dtype=np.float64)
 
 
 def b_mmm(
-    logk1_eval,
-    logk2_eval,
-    k2_theta_eval,
-    log_plin,
-    log_klin,
-    lambda_: float = 10.0,
-    term: str = "1",
-    epsrel: float = 1e-3,
-    epsabs: float = 1e-12,
-    epsabs_scale: bool = True,
-    n_calls: int = 100000,
-    device: str = "auto",
+    logk1_eval,                  # ln k1 of the triangles, k1 in h/Mpc [ntri]
+    logk2_eval,                  # ln k2 of the triangles, k2 in h/Mpc [ntri]
+    k2_theta_eval,               # angle between k1 and k2 [rad] [ntri]
+    log_plin,                    # ln P_lin, P_lin in (Mpc/h)^3 [nrows]
+    log_klin,                    # ln k of the rows, evenly spaced [nrows]
+    lambda_: float = 10.0,       # cutoff: largest loop momentum [h/Mpc]
+    term: str = "1",             # "0", "1", "soundspeed", "quad1" ... "quad3"
+    epsrel: float = 1e-3,        # allowed relative error
+    epsabs: float = 1e-12,       # allowed absolute error
+    epsabs_scale: bool = True,   # True: epsabs in units of |B_tree|
+    n_calls: int = 100000,       # sets the largest number of samples
+    device: str = "auto",        # "auto", "cpu" or "gpu"
 ) -> np.ndarray:
-    """Compute matter bispectrum terms ("0", "1", "soundspeed", "quad1", "quad2", "quad3")."""
+    """Compute one term of the matter bispectrum of many triangles.
+
+    The triangle. k1 lies along the z axis, k2 makes the angle k2_theta with
+    k1, and k3 = -k1 - k2 closes the triangle, so that
+
+        k3^2 = k1^2 + k2^2 + 2 k1 k2 cos(k2_theta).
+
+    k2_theta is the angle between the two vectors, not the inner angle of
+    the triangle: an equilateral triangle has k2_theta = 2 pi/3. With
+    P_i = P_lin(k_i) and F_2(k_i, k_j) the kernel of second order, the terms
+    are:
+
+      "0"           the tree level, 2 [F_2(k1, k2) P1 P2 + 2 perms], where
+                    "2 perms" are the pairs (k1, k3) and (k2, k3).
+      "1"           the one-loop bispectrum B222 + B321a + B321b + B411, an
+                    integral over one loop momentum q (source/README.md,
+                    section The bispectrum).
+      "soundspeed"  (k1^2 + k2^2 + k3^2) [F_2(k1, k2) P1 P2 + 2 perms].
+      "quad1"       2 [k3^2 P1 P2 + k2^2 P1 P3 + k1^2 P2 P3].
+      "quad2", "quad3"
+                    2 [s(k1, k2) P1 P2 + 2 perms], with the shapes s of
+                    quad2_shape and quad3_shape in source/structs.c.
+
+    "soundspeed" and "quad1" to "quad3" are the shapes of the counterterms
+    of the one-loop bispectrum, which free coefficients multiply. They and
+    the tree level are formulas without an integral, which the processor
+    computes at once. These terms ignore epsrel, epsabs, epsabs_scale,
+    n_calls and device, and the compiled module does not check these
+    arguments for them.
+
+    The integral of "1". The loop momentum q runs from 1e-4 h/Mpc to the
+    cutoff lambda_, in h/Mpc (not in units of k). The samples are 3 numbers:
+    ln q, the cosine of the angle between q and k1, and the angle of q
+    around k1. Each triangle has its own integral and its own rounds of
+    samples. The number of samples grows until the error is below
+
+        max(epsrel |value|, epsabs |B_tree|)   if epsabs_scale is True,
+        max(epsrel |value|, epsabs)            if epsabs_scale is False,
+
+    where B_tree is the term "0" of the triangle. The limit of samples,
+    summed over the 16 replicates, is the larger of n_calls*64 and
+    33,554,432. A triangle that reaches it returns its value without a
+    warning.
+
+    Arguments:
+      logk1_eval    = ln k1, k1 in h/Mpc: a 1D array or a list [ntri]. An
+                      empty one gives an empty result.
+      logk2_eval    = ln k2, k2 in h/Mpc, 1D [ntri].
+      k2_theta_eval = angle between the vectors k1 and k2 [rad], 1D [ntri].
+      log_plin      = ln P_lin(k) at the rows of the table, P_lin in
+                      (Mpc/h)^3, 1D [nrows].
+      log_klin      = ln k of the rows, k in h/Mpc, 1D [nrows]. The rows
+                      must be evenly spaced in ln k and increase. The C code
+                      does not check the spacing: uneven rows give wrong
+                      numbers. The rule of the interpolation is that of
+                      p_mm.
+      lambda_       = cutoff Lambda: the largest loop momentum [h/Mpc],
+                      above 1e-4 h/Mpc. All terms check it.
+      term          = "0", "1", "soundspeed", "quad1", "quad2" or "quad3".
+                      The integers 0 and 1 are accepted as well.
+      epsrel        = allowed relative error of "1", 0 or larger.
+      epsabs        = allowed absolute error of "1", 0 or larger. epsrel
+                      and epsabs must not both be 0.
+      epsabs_scale  = True: epsabs is in units of |B_tree| of each
+                      triangle. False: epsabs is in (Mpc/h)^6.
+      n_calls       = sets the largest number of samples of "1", see above.
+                      At least 1, and at most 2^31 - 1.
+      device        = "auto", "cpu" or "gpu", as in p_mm, for the term "1".
+
+    Returns:
+      a new 1D float64 array [ntri]: the term of each triangle, in the order
+      of the input, in (Mpc/h)^6, with every factor included.
+
+    Raises:
+      ValueError from this module for an unknown term, an argument without
+      exactly one axis, log_klin and log_plin of different lengths, and
+      triangle arrays of different lengths.
+      ValueError from the compiled module, with the reason on stderr: a
+      lambda_ of 1e-4 h/Mpc or less, and a table of fewer than 2 rows or with
+      a last ln k not larger than the first. For the term "1" also a
+      negative epsrel or epsabs, both 0, an n_calls below 1, an unknown
+      device, device="gpu" without a GPU, no memory, and an error of CUDA.
+      TypeError from the compiled module for an n_calls above 2^31 - 1.
+    """
     logp, logk = _linear_spectrum(log_plin, log_klin)
     logk1 = _as_1d_f64(logk1_eval, "logk1_eval")
     logk2 = _as_1d_f64(logk2_eval, "logk2_eval")
     theta = _as_1d_f64(k2_theta_eval, "k2_theta_eval")
+    # The compiled module takes the number of triangles from logk1_eval and
+    # reads the other two arrays as far, so their lengths must agree.
     if len(logk1) != len(logk2) or len(logk1) != len(theta):
         raise ValueError("cudeft: logk1_eval, logk2_eval and k2_theta_eval must "
                          "have equal length "
@@ -123,6 +481,6 @@ def b_mmm(
         n_calls=int(n_calls),
         device=str(device),
     )
-    # A copy, because the memory of out belongs to Armadillo: CARMA 0.7.0
-    # crashes if an array that it owns is freed when Python exits.
+    # A copy with one axis, as in p_mm: CARMA 0.7.0 crashes the exit of
+    # Python if an array that it owns is freed then.
     return np.array(np.ravel(out), dtype=np.float64)

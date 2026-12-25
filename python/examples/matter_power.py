@@ -1,43 +1,96 @@
-"""Main example: LSST Y1 matter power spectrum EFT boost at 15 points per decade.
+"""Tables of the boost P/P_lin of the matter power spectrum at two loops.
 
 What this example computes
 --------------------------
-In the effective field theory of large-scale structure (EFTofLSS), the nonlinear
-matter power spectrum is expanded as
+Perturbation theory writes the matter power spectrum as a series in the
+linear power spectrum:
 
-    P(k, z) = P_lin(k, z) + D(z)^4 P_1loop(k, 0) + D(z)^6 P_2loop(k, 0) + counterterms,
+    P(k, z) = P_lin(k, z) + P_1loop(k, z) + P_2loop(k, z) + counterterms.
 
-and cosmological likelihood pipelines (such as Cocoa / CosmoLike for LSST Y1)
-upsample the nonlinear boost factor B(k, z) = P(k, z) / P_lin(k, z) from a
-coarse log-spaced k grid using splines.
+  k        = wavenumber in h/Mpc, with h = H0/(100 km/s/Mpc).
+  z        = redshift.
+  P_lin    = the linear power spectrum in (Mpc/h)^3, from CAMB
+             (camb_spectrum.py).
+  P_1loop  = the one-loop correction, the term "1" of cudeft.p_mm: the
+             integrals P22 + P13, with two factors P_lin.
+  P_2loop  = the two-loop correction, the term "2": four integrals with
+             three factors P_lin.
 
-This example mirrors bias_2L/python/examples/matter_power.py & all_pairs.py:
-  - Runs CAMB once (camb_spectrum.py) to obtain the z = 0 linear matter power
-    spectrum P_lin(k, 0), the linear growth factor D(z) = sqrt(P(k_ref,z)/P(k_ref,0))
-    at REDSHIFTS = [0.0, 0.5, 1.0, 2.0], and HMCode2020 nonlinear references.
-  - Calls cudeft.p_mm ONCE at z = 0 on a 15-points-per-decade grid from
-    k = 0.005 to 0.5 h/Mpc (31 wavenumbers) for terms "1", "quad", and "2"
-    at epsrel = 1e-3 and cutoff lambda = 10.0 h/Mpc.
-  - Rescales the loop spectra to every redshift using D(z)^4 (1-loop, quad)
-    and D(z)^6 (2-loop) to build the LSST Y1 boost tables B(k, z).
+The boost is the ratio B(k, z) = P(k, z)/P_lin(k, z). The likelihood code of
+a galaxy survey, such as one for LSST Y1, often tabulates a boost on a coarse
+grid of wavenumbers and interpolates it with splines. This example writes
+such tables: 31 wavenumbers, 15 per decade from 0.005 to 0.5 h/Mpc, at the
+redshifts 0, 0.5, 1 and 2.
+
+One calculation for every redshift
+----------------------------------
+The kernels F_n of cudeft do not depend on time. With them, the density of
+order n at the redshift z is D(z)^n times its value today, where D(z) is the
+linear growth factor, with D(0) = 1. A term with m factors P_lin therefore
+scales as D(z)^(2m):
+
+    P_1loop(k, z) = D(z)^4 P_1loop(k, 0),
+    P_2loop(k, z) = D(z)^6 P_2loop(k, 0).
+
+This holds exactly in a universe of matter alone, and is a good
+approximation with a cosmological constant. The example therefore calls
+p_mm once for each term, with P_lin(k, 0), and rescales the results to each
+redshift. D(z) comes from CAMB: D(z)^2 = P_lin(k_g, z)/P_lin(k_g, 0) at
+k_g = 0.005 h/Mpc. Massive neutrinos make the growth depend a little on k,
+and the example takes the value at k_g.
+
+What is left out: the counterterms
+----------------------------------
+The loop integrals include loop momenta up to the cutoff Lambda = 10 h/Mpc.
+There matter forms halos and perturbation theory fails. The counterterms of
+the effective field theory remove the effect of these momenta, with free
+coefficients that an analysis fits to data (arXiv:1310.0464). The first one
+adds c k^2 P_lin(k, z) with a free constant c.
+
+The boosts of this example contain no counterterm. The term "quad" of p_mm,
+P22 with one F_2 replaced by 1, is a shape of the counterterms, which a
+coefficient multiplies. The example writes it into the tables, D(z)^4 times
+its value at z = 0, but leaves it out of the boosts. The boosts therefore
+need not agree with HMCode2020, and their difference can grow with k.
+
+How to read this example
+------------------------
+The steps are marked in the code:
+  1. SETTINGS. The redshifts, the wavenumbers, the cutoff and the accuracy.
+  2. WAVENUMBERS. 31 wavenumbers evenly spaced in ln k.
+  3. LINEAR SPECTRUM AND GROWTH FACTOR. One run of CAMB.
+  4. LOOP TERMS AT z = 0. A short warm-up call, then one call of p_mm for
+     each of the terms "1", "quad" and "2". The program prints the time of
+     each call.
+  5. RESCALING AND TABLES. D(z)^4 and D(z)^6, the boosts, one table for each
+     redshift.
+  6. FIGURE.
 
 Output
 ------
-  - matter_boost_tables/matter_boost_z<z>.dat  (one table per redshift)
-      Columns: k [h/Mpc], P_lin, P_1loop, P_quad, P_2loop,
-               boost_1loop, boost_2loop, boost_hmcode
-  - matter_power.png
-      Boost P(k, z) / P_lin(k, z) across redshifts compared with HMCode2020.
+matter_boost_tables/matter_boost_z0p0.dat ... matter_boost_z2p0.dat, one
+table for each redshift (z0p5 is z = 0.5). Each row holds 8 numbers:
+
+    k [h/Mpc], P_lin, P_1loop, P_quad, P_2loop [(Mpc/h)^3],
+    boost_1loop  = (P_lin + P_1loop)/P_lin,
+    boost_2loop  = (P_lin + P_1loop + P_2loop)/P_lin,
+    boost_hmcode = P_HMCode2020/P_lin.
+
+matter_power.png shows boost_2loop (solid) and boost_hmcode (dashed) at the
+four redshifts, one color for each redshift. The gray line marks the boost
+1, the linear spectrum. HMCode2020 (arXiv:2009.01858) is a model of the
+nonlinear spectrum that was adjusted to simulations.
 
 How to run
 ----------
-Install cudeft with the "examples" extra (CAMB and matplotlib), then run from
-this folder:
+Install cudeft with the extra "examples" (CAMB and matplotlib), then run
+from this folder:
 
     cd python/examples
     python matter_power.py
 
-Pass --device cpu or --device gpu to override automatic device selection.
+--device cpu or --device gpu chooses the device; the default "auto" takes
+the GPU if cudeft.has_gpu() is True. --no-plot skips the figure.
 """
 
 import argparse
@@ -51,18 +104,40 @@ from camb_spectrum import matter_spectra
 
 
 # --- 1. SETTINGS ---
-REDSHIFTS = (0.0, 0.5, 1.0, 2.0)  # redshifts for D(z) rescaling and boost tables
+# The loops are computed once, at z = 0, and rescaled to every redshift of
+# REDSHIFTS. The wavenumbers run from K_MIN to K_MAX with POINTS_PER_DECADE
+# per factor 10 of k. The calls of p_mm stop when every error is below
+# EPSREL times the value, or when the samples reach the limit that the
+# NCALLS_* set (the docstring of cudeft.p_mm).
+REDSHIFTS = (0.0, 0.5, 1.0, 2.0)  # redshifts of the tables, via D(z)
 K_MIN = 0.005                     # smallest output wavenumber [h/Mpc]
 K_MAX = 0.5                       # largest output wavenumber [h/Mpc]
 POINTS_PER_DECADE = 15            # 2.0 decades * 15 + 1 = 31 wavenumbers
 LAMBDA_CUTOFF = 10.0              # UV cutoff Lambda [h/Mpc]
 EPSREL = 1.0e-3                   # 0.1% relative accuracy
-NCALLS_1LOOP = 100000
-NCALLS_2LOOP = 1000000
+NCALLS_1LOOP = 100000             # "1" and "quad": below the least limit,
+                                  # 16,777,216 samples, which then applies
+NCALLS_2LOOP = 1000000            # "2": at most 32 million samples
 OUTPUT_FOLDER = "matter_boost_tables"
 
 
 def main():
+    """Compute the loops, write the tables of the boosts and draw the figure.
+
+    The module docstring explains the steps. The two options of the command
+    line are --device (auto, cpu or gpu) and --no-plot.
+
+    Returns:
+      None. The tables go into OUTPUT_FOLDER, the figure into
+      matter_power.png.
+
+    Raises:
+      the exceptions of cudeft.p_mm and of CAMB, and SystemExit from
+      argparse for an unknown option.
+    """
+    # argparse reads the options of the command line. choices refuses any
+    # other device with a message, and store_true makes --no-plot a switch:
+    # args.no_plot is True if the option is given.
     parser = argparse.ArgumentParser(
         description="Compute LSST Y1 matter EFT boost (15 pts/decade, 0.005..0.5 h/Mpc)."
     )
@@ -80,12 +155,24 @@ def main():
     args = parser.parse_args()
 
     # --- 2. WAVENUMBERS (15 POINTS PER DECADE, 0.005 TO 0.5 h/Mpc) ---
+    # K_MAX/K_MIN = 100 spans 2 decades, so nk = 2*15 + 1 = 31: both ends
+    # are included. np.geomspace gives numbers with a constant ratio, here
+    # 10^(1/15) = 1.166, so they are evenly spaced in ln k. p_mm takes ln k.
     n_decades = np.log10(K_MAX / K_MIN)
     nk = int(round(n_decades * POINTS_PER_DECADE)) + 1
     k = np.geomspace(K_MIN, K_MAX, nk)
     logk_eval = np.log(k)
 
     # --- 3. LINEAR SPECTRUM AND GROWTH FACTOR D(z) FROM CAMB ---
+    # One run of CAMB gives the spectra at all redshifts on 1200 wavenumbers
+    # from 1e-4 to 10 h/Mpc, evenly spaced in ln k: the kind of table that
+    # p_mm requires. The table covers the smallest loop momentum, 1e-4
+    # h/Mpc. Above its last row, 10 h/Mpc, p_mm continues ln P_lin as a
+    # straight line in ln k, a power law.
+    #
+    # The loops take P_lin of all matter at z = 0, "linear_z0", because
+    # HMCode2020 also describes all matter, neutrinos included. D holds
+    # D(z) for each redshift of REDSHIFTS.
     t_camb0 = time.perf_counter()
     spectra = matter_spectra(redshifts=REDSHIFTS)
     t_camb = time.perf_counter() - t_camb0
@@ -94,6 +181,8 @@ def main():
     log_plin_z0 = np.log(spectra["linear_z0"])
     D = spectra["D"]
 
+    # The device that "auto" picks, for the printout only. The calls below
+    # pass args.device, and p_mm makes the same choice.
     active_device = (
         ("gpu" if cudeft.has_gpu() else "cpu")
         if args.device == "auto"
@@ -109,7 +198,11 @@ def main():
     )
 
     # --- 4. EFT LOOP TERMS AT z = 0 (EVALUATED ONCE) ---
-    # Warm up the CUDA context / OpenMP thread pool before timing.
+    # The warm-up call. The first call of a process starts the threads of
+    # OpenMP and, on a GPU, creates the CUDA context and loads the GPU code.
+    # This costs time once, which the times printed below should not
+    # contain. One wavenumber at the low accuracy 1e-2 keeps the call short.
+    # Its result is not used: the name _ says so.
     _ = cudeft.p_mm(
         logk_eval[:1],
         log_plin_z0,
@@ -121,6 +214,10 @@ def main():
         device=args.device,
     )
 
+    # One call for each term, all 31 wavenumbers at once: they share the
+    # samples of the loop momenta. epsabs = 1e-12 in units of P_lin(k) is
+    # far below EPSREL times every value, so the relative error decides.
+    # P0_loop[term] is the term at z = 0 at each k [(Mpc/h)^3].
     terms = (
         ("1", NCALLS_1LOOP),
         ("quad", NCALLS_1LOOP),
@@ -149,6 +246,17 @@ def main():
     print(f"  cudeft  : {cudeft_time:7.3f} s  (1-loop + quad + 2-loop)")
 
     # --- 5. RESCALE BY D(z)^4, D(z)^6 AND SAVE BOOST TABLES ---
+    # For each redshift:
+    #   - P_lin_z: CAMB's P_lin(k, z) at the 31 wavenumbers. np.interp
+    #     interpolates ln P between the rows of CAMB's table, the rule of
+    #     cudeft;
+    #   - P_hmc_z: HMCode2020 at the same wavenumbers, interpolated in P;
+    #     the 1200 rows are dense enough for both;
+    #   - the loop terms: one loop and quad scale as D(z)^4, two loops as
+    #     D(z)^6 (the module docstring);
+    #   - the boosts, which contain no counterterm. boost_2loop contains the
+    #     one-loop term as well.
+    # np.savetxt writes the header as a first line that starts with "# ".
     os.makedirs(OUTPUT_FOLDER, exist_ok=True)
     header = (
         "k[h/Mpc]  P_lin[(Mpc/h)^3]  P_1loop  P_quad  P_2loop  "
@@ -169,6 +277,8 @@ def main():
         b_hmc = P_hmc_z / P_lin_z
         boosts[z] = (b_1l, b_2l, b_hmc)
 
+        # The name of the table: z = 0.5 gives "0p5", so the file name has a
+        # single dot, before its extension.
         tag = f"{z:.1f}".replace(".", "p")
         table_path = os.path.join(OUTPUT_FOLDER, f"matter_boost_z{tag}.dat")
         table = np.column_stack(
@@ -179,6 +289,10 @@ def main():
     print(f"The boost tables are in {OUTPUT_FOLDER}/")
 
     # --- 6. FIGURE ---
+    # For each redshift, one color: the two-loop boost as a thick solid
+    # line and HMCode2020 as a thin dashed line. Only the first dashed line
+    # gets a legend entry, which stands for all four. matplotlib is imported
+    # here, so --no-plot runs without it.
     if not args.no_plot:
         import matplotlib.pyplot as plt
 
@@ -214,5 +328,7 @@ def main():
         print("The figure is in matter_power.png")
 
 
+# The block runs only when the file is started as a program, not when another
+# file imports it.
 if __name__ == "__main__":
     main()

@@ -1,6 +1,19 @@
 // ---------------------------------------------------------------------------
 // structs.c: the linear spectrum, the checks of a request, and the bispectrum
 // at tree level
+//
+// These are the parts of the calculation that need no samples. The
+// processor (batch.c) and the GPU (cuda/cuda_batch.cu) both call them.
+// structs.h documents the public functions for their callers, and explains
+// the structs.
+//
+// Three sections:
+//   - the linear spectrum: the table of the request as straight lines in
+//     ln P against ln k (cudeft_spectrum_init, cudeft_spectrum_logp);
+//   - the checks of a request (cudeft_check_pmm_request,
+//     cudeft_check_bispec_request);
+//   - one triangle of the bispectrum, and the terms without an integral
+//     (cudeft_make_triangle, cudeft_eval_bispec_tree).
 // ---------------------------------------------------------------------------
 #include "structs.h"
 #include "log.c/src/log.h"
@@ -9,6 +22,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+// The kernels in plain doubles. The tree level and the factors B321_c of a
+// triangle need F_2 of its sides. spt_kernels.h writes the kernels once, for
+// any type of number, and these macros choose the type double:
+//   - REAL is the type of the numbers, here double;
+//   - SPT(x) is the name of x for this type: SPT(pair) is pair_double;
+//   - RC(x) turns a constant into a REAL, here the number itself;
+//   - IF_LARGER(a, b, x, y) is x if a > b, else y;
+//   - LOG is the natural logarithm;
+//   - KERNEL is the storage class of the kernels. static inline makes them
+//     local to this file, so that batch.c can have its own versions.
 #define REAL double
 #define SPT(x) x##_double
 #define RC(x) (x)
@@ -17,17 +40,51 @@
 #define KERNEL static inline
 #include "spt_kernels.h"
 
-#define MIN_LAMBDA 1.0e-4  // the smallest loop momentum [h/Mpc]
+// The smallest cutoff lambda [h/Mpc]. It is q_min = exp(CUDEFT_LOG_QMIN),
+// the smallest loop momentum. A cutoff at or below it leaves no loop
+// momenta, so check_spectrum refuses it.
+#define MIN_LAMBDA 1.0e-4  // smallest loop momentum, and bound of lambda
+                           // [h/Mpc]
 
 // ============================================================================
 // [SECTION] LINEAR SPECTRUM
 // ============================================================================
 
+// ---------------------------------------------------------------------------
+// Fill a spectrum from the table of a request (structs.h documents the
+// arguments for the callers).
+//
+// Steps.
+//   1. Zero the struct and check the table. memset sets every byte to 0,
+//      so every number is 0.0 and every pointer NULL. A struct that stops
+//      halfway can therefore be released with cudeft_spectrum_free.
+//   2. Allocate the three arrays of the rows.
+//   3. The spacing dk from the first and the last row, and ln P and P of
+//      every row.
+//   4. The slope of every interval, (ln P_{i+1} - ln P_i)/dk. The last row
+//      repeats the slope before it.
+//
+// Example. Three rows at ln k = 0, 1, 2 with ln P = 5, 4, 2 give dk = 1,
+// max_idx = 1 and the slopes -1, -2, -2.
+//
+// Side effects: allocates spec->logp, p_val and slope. After an error, spec
+// owns nothing and all its members are zero.
+// Thread safety: any number of threads, each with its own spec.
+//
+// Parameters:
+//   spec     - output: the spectrum
+//   log_klin - ln k of the rows, evenly spaced and increasing [nrows]
+//   log_plin - ln P of the rows [nrows]
+//   nrows    - number of rows, at least 2
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr
+// ---------------------------------------------------------------------------
 int cudeft_spectrum_init(
-    cudeft_spectrum* spec,
-    const double* log_klin,
-    const double* log_plin,
-    const int nrows
+    cudeft_spectrum* spec,      // output
+    const double* log_klin,     // ln k [nrows]
+    const double* log_plin,     // ln P [nrows]
+    const int nrows             // number of rows
   )
 {
   memset(spec, 0, sizeof(*spec));
@@ -36,6 +93,8 @@ int cudeft_spectrum_init(
               nrows);
     return CUDEFT_ERROR;
   }
+  // The form !(range > 0) refuses a NaN as well, because every comparison
+  // with a NaN is false.
   const double range = log_klin[nrows - 1] - log_klin[0];
   if (!(range > 0.0)) {
     log_error("cudeft: log_klin must increase");
@@ -66,6 +125,17 @@ int cudeft_spectrum_init(
   return CUDEFT_OK;
 }
 
+// ---------------------------------------------------------------------------
+// Release the arrays of a spectrum, and set all its members to zero.
+// free(NULL) does nothing, so a spectrum that cudeft_spectrum_init left
+// zero after an error can be released too.
+//
+// Side effects: frees the arrays of spec, and sets its members to zero.
+// Thread safety: one thread for each spec, after every use of it.
+//
+// Parameters:
+//   spec - the spectrum; all members zero on return
+// ---------------------------------------------------------------------------
 void cudeft_spectrum_free(cudeft_spectrum* spec)
 {
   free(spec->logp);
@@ -74,9 +144,32 @@ void cudeft_spectrum_free(cudeft_spectrum* spec)
   memset(spec, 0, sizeof(*spec));
 }
 
+// ---------------------------------------------------------------------------
+// ln P(k): the straight line of the interval that holds ln k.
+//
+// The interval. x = ln k - logk0 counts the distance from the first row, so
+// floor(x/dk) is the interval, with no search. The clamp to 0 ... max_idx
+// makes a k outside the table use the first or the last interval, so that
+// its line continues there.
+//
+// fma(a, b, c) of math.h computes a*b + c with one rounding instead of two.
+//
+// Example. logk0 = -9 and dk = 1. ln k = -3.4 gives x = 5.6, the interval
+// i = 5, and ln P = logp[5] + 0.6 slope[5]. ln k = -12 gives x = -3, the
+// interval 0, and ln P = logp[0] - 3 slope[0].
+//
+// Side effects: none. Thread safety: any number of threads.
+//
+// Parameters:
+//   spec - the spectrum
+//   logk - ln k
+//
+// Returns:
+//   ln P(k), P in (Mpc/h)^3
+// ---------------------------------------------------------------------------
 double cudeft_spectrum_logp(
-    const cudeft_spectrum* spec,
-    const double logk
+    const cudeft_spectrum* spec,  // the spectrum
+    const double logk             // ln k
   )
 {
   const double x = logk - spec->logk0;
@@ -90,11 +183,30 @@ double cudeft_spectrum_logp(
 // [SECTION] CHECKS OF A REQUEST
 // ============================================================================
 
+// ---------------------------------------------------------------------------
+// The checks of the cutoff and the table that the power spectrum and the
+// bispectrum share.
+//
+// The cutoff must be above MIN_LAMBDA, the smallest loop momentum. The form
+// !(lambda > MIN_LAMBDA) refuses a NaN as well.
+//
+// Side effects: a message with log_error for a refused request.
+// Thread safety: any number of threads.
+//
+// Parameters:
+//   lambda   - the cutoff [h/Mpc]
+//   nrows    - rows of the table
+//   log_klin - ln k of the rows [nrows]
+//   log_plin - ln P of the rows [nrows]
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr
+// ---------------------------------------------------------------------------
 static int check_spectrum(
-    const double lambda,
-    const int nrows,
-    const double* log_klin,
-    const double* log_plin
+    const double lambda,        // cutoff [h/Mpc]
+    const int nrows,            // rows of the table
+    const double* log_klin,     // [nrows]
+    const double* log_plin      // [nrows]
   )
 {
   if (!(lambda > MIN_LAMBDA)) {
@@ -110,6 +222,23 @@ static int check_spectrum(
   return CUDEFT_OK;
 }
 
+// ---------------------------------------------------------------------------
+// The checks of the options of an integral: tolerances not negative and not
+// both 0, and at least one call.
+//
+// Both tolerances 0 would allow no error, so no integral could finish
+// before the largest number of points. A NaN tolerance passes these
+// comparisons, because every comparison with a NaN is false.
+//
+// Side effects: a message with log_error for refused options.
+// Thread safety: any number of threads.
+//
+// Parameters:
+//   options - the accuracy and the number of samples
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr
+// ---------------------------------------------------------------------------
 static int check_options(const cudeft_options* options)
 {
   if (options->epsrel < 0.0 ||
@@ -126,9 +255,25 @@ static int check_options(const cudeft_options* options)
   return CUDEFT_OK;
 }
 
+// ---------------------------------------------------------------------------
+// The checks of a request of the power spectrum (structs.h lists the rules):
+// the term, the list of wavenumbers, the table and the cutoff, the options.
+//
+// An empty list (nk = 0) passes, and may have logk_eval = NULL.
+//
+// Side effects: a message with log_error for a refused request.
+// Thread safety: any number of threads.
+//
+// Parameters:
+//   request - the request
+//   options - the accuracy and the number of samples
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr
+// ---------------------------------------------------------------------------
 int cudeft_check_pmm_request(
-    const cudeft_pmm_request* request,
-    const cudeft_options* options
+    const cudeft_pmm_request* request,  // what to compute
+    const cudeft_options* options       // accuracy and samples
   )
 {
   if (CUDEFT_PMM_1LOOP != request->term &&
@@ -148,9 +293,27 @@ int cudeft_check_pmm_request(
   return check_options(options);
 }
 
+// ---------------------------------------------------------------------------
+// The checks of a request of the bispectrum (structs.h lists the rules): the
+// term, the lists of the triangles, the table and the cutoff, and the
+// options of the one-loop term.
+//
+// The terms without an integral skip the options, because they do not use
+// them. An empty list (ntri = 0) passes, and may have NULL arrays.
+//
+// Side effects: a message with log_error for a refused request.
+// Thread safety: any number of threads.
+//
+// Parameters:
+//   request - the request
+//   options - the accuracy and the number of samples
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr
+// ---------------------------------------------------------------------------
 int cudeft_check_bispec_request(
-    const cudeft_bispec_request* request,
-    const cudeft_options* options
+    const cudeft_bispec_request* request,  // what to compute
+    const cudeft_options* options          // accuracy and samples
   )
 {
   if (request->term < CUDEFT_BISPEC_0LOOP
@@ -179,13 +342,50 @@ int cudeft_check_bispec_request(
 // [SECTION] THE BISPECTRUM AT TREE LEVEL
 // ============================================================================
 
+// ---------------------------------------------------------------------------
+// The fixed numbers of one triangle (cudeft_triangle in structs.h explains
+// the coordinates and the factors B321_c).
+//
+// Steps.
+//   1. The sides as vectors: k1 along z, k2 in the x-z plane at the angle
+//      k2_theta, and k3 = -k1 - k2.
+//   2. The squared sides and the dot products, from the components.
+//   3. The spectra. P1 P2 is exp(ln P1 + ln P2): one exp and one rounding
+//      for the product.
+//   4. F_2 of each pair of sides. pair_double(sum, a, b, a.b) of
+//      spt_kernels.h needs the length of a + b, which is the third side:
+//      |k1 + k2| = k3, |k1 + k3| = k2 and |k2 + k3| = k1.
+//   5. The factors B321_c of the one-loop integrand.
+//
+// Squared lengths in (h/Mpc)^2. The kernels here use the sides themselves,
+// not lengths in units of k. A side below 1e-6 h/Mpc, whose square is below
+// SPT_MIN_NORM2 = 1e-12, therefore counts as zero, and its kernels are 0.
+//
+// A nearly closed triangle. k2 = -k1 cannot be met exactly: the sine of a
+// double is 0 only at the angle 0, and sin(pi) gives 1.2e-16. For k1 = k2
+// at the angle pi, k3 is therefore about 1e-16 k1 and not 0. Such a side
+// counts as zero in the kernels, as above, and P3 continues the line of the
+// first interval of the table.
+//
+// Side effects: none. Thread safety: any number of threads.
+//
+// Parameters:
+//   spec     - the linear spectrum
+//   logk1    - ln k1
+//   logk2    - ln k2
+//   k2_theta - the angle between k1 and k2 [rad]
+//
+// Returns:
+//   the triangle, with every member set
+// ---------------------------------------------------------------------------
 cudeft_triangle cudeft_make_triangle(
-    const cudeft_spectrum* spec,
-    const double logk1,
-    const double logk2,
-    const double k2_theta
+    const cudeft_spectrum* spec,  // linear spectrum
+    const double logk1,           // ln k1
+    const double logk2,           // ln k2
+    const double k2_theta         // angle between k1 and k2 [rad]
   )
 {
+  // --- 1. THE SIDES ---
   cudeft_triangle t;
   t.k1  = exp(logk1);
   t.k2  = exp(logk2);
@@ -194,6 +394,8 @@ cudeft_triangle cudeft_make_triangle(
   t.k3x = -t.k2x;
   t.k3z = -t.k2z - t.k1;
 
+  // --- 2. SQUARES AND DOT PRODUCTS ---
+  // k1 has only a z component, so k1.k_j = k1 k_jz.
   t.k1_2  = t.k1*t.k1;
   t.k2_2  = t.k2*t.k2;
   t.k3_2  = t.k3x*t.k3x + t.k3z*t.k3z;
@@ -202,6 +404,8 @@ cudeft_triangle cudeft_make_triangle(
   t.k1dk3 = t.k1*t.k3z;
   t.k2dk3 = t.k2x*t.k3x + t.k2z*t.k3z;
 
+  // --- 3. THE SPECTRA ---
+  // ln k3 = ln(k3^2)/2, with no square root.
   const double lnP1 = cudeft_spectrum_logp(spec, logk1);
   const double lnP2 = cudeft_spectrum_logp(spec, logk2);
   const double lnP3 = cudeft_spectrum_logp(spec, 0.5*log(t.k3_2));
@@ -212,6 +416,10 @@ cudeft_triangle cudeft_make_triangle(
   t.P1P3 = exp(lnP1 + lnP3);
   t.P2P3 = exp(lnP2 + lnP3);
 
+  // --- 4. F_2 OF EACH PAIR OF SIDES ---
+  // length_double gives the group of one momentum: its squared length, the
+  // inverse, and F = G = 1. The first argument of pair_double is the length
+  // of the sum of the pair.
   const group_double k1 = length_double(t.k1_2);
   const group_double k2 = length_double(t.k2_2);
   const group_double k3 = length_double(t.k3_2);
@@ -219,6 +427,9 @@ cudeft_triangle cudeft_make_triangle(
   t.F2_13 = pair_double(k2, k1, k3, t.k1dk3).f;
   t.F2_23 = pair_double(k1, k2, k3, t.k2dk3).f;
 
+  // --- 5. THE FACTORS OF F_3(k_i, q, -q) ---
+  // w_ij = F_2(k_i, k_j) P_i P_j. Side i collects the two pairs that contain
+  // it: B321_c1 = 12 (w_13 + w_12) = 12 P1 [F_2(k1, k3) P3 + F_2(k1, k2) P2].
   const double w12 = t.F2_12*t.P1P2;
   const double w13 = t.F2_13*t.P1P3;
   const double w23 = t.F2_23*t.P2P3;
@@ -228,39 +439,107 @@ cudeft_triangle cudeft_make_triangle(
   return t;
 }
 
-// 2 (e23 P2 P3 + e13 P1 P3 + e12 P1 P2)
+// ---------------------------------------------------------------------------
+// A sum over the three pairs of sides, each with its shape e_ij:
+//
+//   2 (e23 P2 P3 + e13 P1 P3 + e12 P1 P2).
+//
+// The terms without an integral differ only in the shape of a pair. With
+// e_ij = F_2(k_i, k_j) the sum is the tree level.
+//
+// Side effects: none. Thread safety: any number of threads.
+//
+// Parameters:
+//   t   - the triangle
+//   e12 - the shape of the pair of sides 1 and 2
+//   e13 - the same for the sides 1 and 3
+//   e23 - the same for the sides 2 and 3
+//
+// Returns:
+//   the sum
+// ---------------------------------------------------------------------------
 static double sum_of_pairs(
-    const cudeft_triangle* t,
-    const double e12,
-    const double e13,
-    const double e23
+    const cudeft_triangle* t,   // the triangle
+    const double e12,           // shape of the sides 1 and 2
+    const double e13,           // of 1 and 3
+    const double e23            // of 2 and 3
   )
 {
   return 2.0*(e23*t->P2P3 + e13*t->P1P3 + e12*t->P1P2);
 }
 
-// Shapes of the counterterms quad2 and quad3 for the sides a and b
+// ---------------------------------------------------------------------------
+// The shapes of quad2 and quad3: two quadratic shapes of a pair of sides a
+// and b, from a^2, b^2 and a.b.
+//
+// Projections. Both shapes are made of the projections of the sum a + b on
+// the directions of a and of b, with a^ = a/|a| and b^ = b/|b|:
+//
+//   quad2 = [(a^.(a+b))^2 + (b^.(a+b))^2]/2,
+//   quad3 = (a^.(a+b)) (b^.(a+b)) (a^.b^).
+//
+// The code writes them with a.(a+b) = a^2 + a.b and b.(a+b) = b^2 + a.b, so
+// it needs no square root. quad1 is the third shape, |a + b|^2.
+//
+// Example. a = b with length 1 gives a.b = 1: quad2 = (1 + 1)/2 + 2 +
+// (1/2)(1 + 1) = 4 = |a + b|^2, and quad3 = 2 x 2 x 1 = 4.
+//
+// No division by 0. a^2 and b^2 are squared sides of a triangle, which are
+// positive (cudeft_make_triangle).
+//
+// Side effects: none. Thread safety: any number of threads.
+//
+// Parameters:
+//   a2 - a^2 [(h/Mpc)^2]
+//   b2 - b^2 [(h/Mpc)^2]
+//   ab - a.b [(h/Mpc)^2]
+//
+// Returns:
+//   the shape [(h/Mpc)^2]
+// ---------------------------------------------------------------------------
 static double quad2_shape(
-    const double a2,
-    const double b2,
-    const double ab
+    const double a2,            // a^2
+    const double b2,            // b^2
+    const double ab             // a.b
   )
 {
   return 0.5*(a2 + b2) + 2.0*ab + 0.5*(ab*ab)*(1.0/a2 + 1.0/b2);
 }
 
 static double quad3_shape(
-    const double a2,
-    const double b2,
-    const double ab
+    const double a2,            // a^2
+    const double b2,            // b^2
+    const double ab             // a.b
   )
 {
   return (a2 + ab)*(b2 + ab)*ab/(a2*b2);
 }
 
+// ---------------------------------------------------------------------------
+// One term of the bispectrum without an integral (structs.h documents the
+// arguments for the callers). The pair of the sides i and j comes with
+// P_i P_j, and the pair 1, 2 has the sum k1 + k2 = -k3:
+//   - 0LOOP:      2 [F_2(k1, k2) P1 P2 + 2 permutations];
+//   - SOUNDSPEED: (k1^2 + k2^2 + k3^2) [F_2(k1, k2) P1 P2 + 2 permutations],
+//                 the sum of the squared sides times half the tree level;
+//   - QUAD1:      2 [k3^2 P1 P2 + 2 permutations], since |k1 + k2| = k3;
+//   - QUAD2, QUAD3: sum_of_pairs with quad2_shape and quad3_shape of each
+//                 pair.
+//
+// The last return serves QUAD3, and every other number that reaches it.
+//
+// Side effects: none. Thread safety: any number of threads.
+//
+// Parameters:
+//   t    - the triangle
+//   term - CUDEFT_BISPEC_0LOOP, SOUNDSPEED, QUAD1, QUAD2 or QUAD3
+//
+// Returns:
+//   the term [(Mpc/h)^6 for 0LOOP; the shapes carry (h/Mpc)^2 more]
+// ---------------------------------------------------------------------------
 double cudeft_eval_bispec_tree(
-    const cudeft_triangle* t,
-    const int term
+    const cudeft_triangle* t,   // the triangle
+    const int term              // CUDEFT_BISPEC_*, not the one-loop term
   )
 {
   if (CUDEFT_BISPEC_0LOOP == term) {

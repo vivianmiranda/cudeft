@@ -1,9 +1,210 @@
 // ---------------------------------------------------------------------------
-// cuda_batch.cu: the functions of batch_gpu.h on an NVIDIA GPU
+// cuda_batch.cu: the loop integrals of batch_gpu.h on an NVIDIA GPU
 //
-// The GPU functions (__global__) are called stages here, since a kernel is a
-// kernel F_n of perturbation theory.
+// The method is that of batch.c, and source/README.md explains it with
+// equations. This file computes the same integrals with the same lattice,
+// importance grid, rounds and errors, but the GPU adds up the samples. The
+// processor keeps the rest: it adapts the grid, chooses the samples of each
+// round, and computes the errors. source/cuda/README.md describes the
+// stages, the arithmetic, the memory and the build of this folder.
+//
+// The comments cite the sections of source/README.md by their titles, such
+// as "(source/README.md, section Rounds)".
+//
+// Stages. CUDA calls a function that runs on the GPU a kernel. In this file,
+// a kernel is always a kernel F_n or G_n of perturbation theory, and a GPU
+// function marked __global__ is a stage. The section "CUDA FOR A READER WHO
+// HAS NEVER USED IT" below explains the words of the GPU.
+//
+// THE INTEGRALS
+// The power spectrum has three terms (CUDEFT_PMM_* of ../structs.h):
+//   - "1": P22 + P13, the spectrum at one loop;
+//   - "quad": P22 with one F_2 replaced by 1, without a closed part;
+//   - "2": P51 + P42 + P33a + P33b, the spectrum at two loops.
+// The GPU computes one term of the bispectrum: B222 + B321a + B321b + B411,
+// the bispectrum at one loop (term "1"). The other terms of the bispectrum
+// need no integral, and batch.c computes them on the processor
+// (source/README.md, sections The power spectrum at one loop, The power
+// spectrum at two loops and The bispectrum).
+//
+// Every result contains all its factors, the volume k^3 or k^6 included.
+// With k in h/Mpc, the power spectrum is in (Mpc/h)^3 and the bispectrum in
+// (Mpc/h)^6.
+//
+// THE IDEA
+// The kernels depend only on the loop momenta in units of k. A bucket of up
+// to 64 wavenumbers therefore shares its samples: one sample of r = q/k,
+// with its kernels computed once, serves every k of the bucket
+// (source/README.md, section Buckets of wavenumbers). The bispectrum samples
+// q itself, one integral for each triangle, but up to MAX_TRIANGLES
+// triangles share one launch.
+//
+// One thread, a few samples. Each thread of a sum stage computes a few
+// samples, one after the other. For each sample, it computes the kernels
+// once and then the value at every active k of the bucket. The threads of a
+// block add their values together, and each block adds its totals to the
+// sums of its replicate (section SUMS OF A BLOCK OF THREADS below).
+//
+// THE PATH OF ONE CALL
+// batch.c calls cudeft_gpu_pmm_batch or cudeft_gpu_bispec_1loop_batch, at
+// the end of this file. To follow a call, read the file from the bottom up:
+//
+//   cudeft_gpu_pmm_batch          the rows of the spectrum, the buckets
+//     integrate_buckets           the workers, which take the buckets
+//       open_state, close_state   memory, stream and spectrum of a worker
+//       integrate_bucket          all integrals of one bucket:
+//         1. adapt the grid       start_sum with do_adapt = 1, adapt_grid
+//         2. the main rounds      start_sum, or add_two_loops_mixed on a GPU
+//                                 that is slow in 64 bits; finish_round
+//
+//   cudeft_gpu_bispec_1loop_batch groups of MAX_TRIANGLES triangles
+//     integrate_triangles         all integrals of one group:
+//       1. adapt the grids        start_bispectrum_sum, adapt_grid
+//       2. the main rounds        start_bispectrum_sum, or
+//                                 add_bispectrum_mixed; finish_round
+//
+// The stages, one for each kind of sum:
+//
+//   sum_one_loop          P22 + P13, or quad, in 64 bits
+//   sum_two_loops         two loops in 64 bits
+//   sum_two_loops_32bit   two loops in 32 bits, and the list of hard samples
+//   sum_two_loops_hard    the listed samples in 64 bits
+//   correct_two_loops     the 64-bit correction of the 32-bit sum
+//   sum_bispectrum, sum_bispectrum_32bit, sum_bispectrum_hard and
+//   correct_bispectrum    the same four for the bispectrum
+//
+// PRECISION
+// open_state asks the GPU how many 32-bit operations it does in the time of
+// one 64-bit operation. A GPU with a ratio of SLOW_DOUBLE_RATIO = 8 or more
+// is slow in 64 bits (structs_cuda.h). On such a GPU:
+//   - one loop and quad stay in 64 bits: they have no 32-bit stage;
+//   - the rounds that adapt the grid stay in 64 bits;
+//   - the main rounds of two loops and of the bispectrum use the mixed
+//     calculation: every sample in 32 bits, the hard samples again in 64
+//     bits, and a correction from every CORRECTION_STEP-th point in both.
+// A GPU with a smaller ratio uses 64 bits everywhere. The sums are always
+// 64-bit numbers.
+//
+// The mixed sum of one replicate is
+//
+//   S = sum_easy g_i + sum_hard f_i + 64 sum_{easy, i a multiple of 64}
+//       (f_i - g_i)
+//
+// with f_i and g_i the values of point i in 64 and in 32 bits. A hard sample
+// is one whose 32-bit value loses too many digits (is_hard). The last sum
+// estimates the sum of f_i - g_i over all easy samples, so S has the mean
+// of the 64-bit sum (source/README.md, section The mixed 32-bit and 64-bit
+// calculation). The correction adds noise, which enters the scatter of the
+// replicates, and with it the error.
+//
+// REPRODUCIBLE BITS
+// The samples follow from the seed, as on the processor. The sums of a
+// round, however, use atomicAdd: the blocks add their totals in the order in
+// which they finish, and this order changes from run to run. A sum of
+// floating-point numbers depends on its order, so the last bits of a result
+// on the GPU change from run to run (source/README.md, section How the bits
+// stay reproducible). The results agree with those of the processor within
+// their errors.
+//
+// THREADS OF THE PROCESSOR
+// integrate_buckets starts WORKERS_PER_GPU threads of OpenMP for each GPU.
+// Each thread is a worker: it drives one stream of one GPU and computes
+// whole buckets. No worker writes the memory of another, and each bucket
+// writes its own results.
 // ---------------------------------------------------------------------------
+
+// ============================================================================
+// [SECTION] CUDA FOR A READER WHO HAS NEVER USED IT
+//
+// CUDA is the language of NVIDIA GPUs: C++ with a few additions. This
+// section explains the words that the comments of this folder use. The
+// functions below repeat what applies to them.
+//
+// HOST AND DEVICE
+// The GPU is a second computer on a card, with its own memory. CUDA calls
+// the processor the host and the GPU the device. A pointer into the memory
+// of one has no meaning on the other:
+//   - cudaMalloc reserves device memory, and cudaFree releases it;
+//   - cudaMemcpyAsync copies bytes between the two memories, in the
+//     direction cudaMemcpyHostToDevice or cudaMemcpyDeviceToHost;
+//   - cudaMemsetAsync fills device memory with one byte value, here zero.
+//
+// THREADS, STAGES AND LAUNCHES
+// A function marked __global__ runs on the GPU in many copies at the same
+// time. Each copy is a thread, and the function is a stage. A function
+// marked __device__ runs on the GPU and is called by a thread. The statement
+//
+//   stage<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(arguments);
+//
+// is a launch. It starts the threads in blocks of THREADS_PER_BLOCK = 128
+// threads. grid is a dim3, a struct of three numbers: grid.x blocks along x
+// times grid.y blocks along y. All blocks of a launch form its grid (not to
+// be mixed up with the importance grid). In a stage:
+//   - threadIdx.x is the number of the thread in its block, 0 ... 127;
+//   - blockIdx.x and blockIdx.y are the numbers of its block;
+//   - blockIdx.y is the replicate (power spectrum) or the slot (bispectrum).
+// The 0 asks for no extra shared memory, and s->stream names the stream.
+// The arguments reach the GPU as copies: a struct such as cudeft_lattice
+// arrives whole, and a pointer must point into device memory.
+//
+// Example: 16384 points of each replicate, with 4 samples for each thread,
+// need blocks(16384, 4) = 32 blocks along x. dim3(32, 16) then starts 512
+// blocks of 128 threads, 32 for each of the 16 replicates.
+//
+// WARPS AND LANES
+// The GPU runs the threads of a block in groups of 32, the warps. The 32
+// threads of a warp execute the same instruction at the same time, like the
+// lanes of a SIMD vector of the processor. The number of a thread in its
+// warp is its lane, t % WARP. If an if divides a warp, the warp executes
+// both sides, one after the other.
+//
+// The functions that end in _sync exchange numbers within a warp, without
+// memory. Every lane of the mask WHOLE_WARP must call them:
+//   - __shfl_down_sync(mask, v, d): lane l receives v of lane l + d;
+//   - __shfl_sync(mask, v, 0): every lane receives v of lane 0;
+//   - __ballot_sync(mask, p): a 32-bit number whose bit l is 1 if p is
+//     nonzero in lane l;
+//   - __any_sync(mask, p) and __all_sync(mask, p): 1 if p is nonzero in
+//     some lane, or in every lane.
+// __popc(m) counts the bits of m that are 1.
+//
+// SHARED MEMORY, REGISTERS AND OCCUPANCY
+// An array declared __shared__ in a stage exists once for each block, in a
+// small fast memory of the core of the GPU that runs the block (a streaming
+// multiprocessor). All threads of the block read and write it.
+// __syncthreads() makes every thread of the block wait until all of them
+// have reached it, so that each one then sees what the others wrote before.
+//
+// The numbers of one thread lie in its registers, the fastest memory. A
+// register has no address, so an array stays in registers only if every
+// index is known when the stage is compiled. #pragma unroll asks the
+// compiler to write a loop body once for each value of its index, for this.
+// The threads on one core share its registers. The occupancy is the number
+// of threads that a core keeps in progress at once: more registers for each
+// thread leave room for fewer threads.
+//
+// ATOMIC ADDITIONS
+// Two threads that add to the same number at the same time could lose one
+// of the additions. atomicAdd(&x, v) adds v to x in one step that no other
+// thread can interrupt, and returns x before the addition. The additions of
+// many threads then all count, in an order that changes from run to run.
+// atomicAdd of a double needs a GPU of compute capability 6.0 or later.
+//
+// STREAMS AND WAITING
+// A launch, a cudaMemcpyAsync and a cudaMemsetAsync return at once, and the
+// processor continues while the GPU works. The GPU executes them from a
+// queue, the stream, in their order. A stage therefore finds the finished
+// results of the copies and stages before it in the same stream. The
+// processor waits only where it needs a number from the GPU, with
+// cudaStreamSynchronize (wait_for). It also waits before it changes an
+// array that a copy reads.
+//
+// ERRORS
+// Every CUDA function returns a cudaError_t, and cudaSuccess means that it
+// worked. A launch reports a wrong configuration only to cudaGetLastError
+// (check_launch). An error while a stage runs shows at the next call that
+// waits for the stream (wait_for). failed() turns either into a message.
+// ============================================================================
 
 #include <math.h>
 #include <omp.h>
@@ -14,10 +215,17 @@
 #include "structs_cuda.h"
 #include "../batch.h"
 #include "../batch_gpu.h"
+// log.c is compiled as C. extern "C" tells the C++ compiler of CUDA that its
+// functions have C names. The functions of batch_gpu.h at the end of this
+// file are extern "C" for the same reason, so that batch.c can call them.
 extern "C" {
   #include "../log.c/src/log.h"
 }
 
+// The functions of batch_stages.h in 64 bits (place_momenta_double, ...),
+// then in 32 bits (place_momenta_float, ...). The 32-bit text uses MATH(x) =
+// xf of math.h, such as sqrtf, and FAST(x) = __xf, the faster intrinsics of
+// CUDA, such as __expf (batch_stages.h).
 #define REAL double
 #define STAGE(x) x##_double
 #define MATH(x) x
@@ -40,13 +248,54 @@ extern "C" {
 
 // ============================================================================
 // [SECTION] SPECTRUM AND SAMPLES
+//
+// The functions that turn a number of the lattice into a sample, and a
+// momentum into a linear spectrum, on the GPU. They follow batch.c, so the
+// GPU and the processor place the same points (source/README.md, sections
+// The lattice rule, The importance grid and The linear spectrum as a table).
 // ============================================================================
 
-// P(k) in 64 bits: exp(u) of the step u inside an interval is a polynomial of
-// order 8, exact to 3e-15 for |u| <= MAX_HORNER
+// ---------------------------------------------------------------------------
+// The linear spectrum P(k) in 64 bits, on the straight lines of ln P against
+// ln k between the rows of the input table (spectrum_double of
+// structs_cuda.h)
+//
+// The row. The input rows are evenly spaced in ln k, so the row below ln k
+// follows by arithmetic, i = floor((ln k - logk0)/dk), without a search. It
+// is clamped to 0 ... max_idx, so the first and the last line continue
+// outside the table.
+//
+// The step. u = (ln k - ln k_i) d ln P/d ln k is the change of ln P from
+// row i, and P(k) = P_i exp(u). For |u| <= MAX_HORNER = 0.1, exp(u) is its
+// Taylor series up to u^8, in the Horner form. fma(a, b, c) computes a b + c
+// with one rounding, so each fma multiplies by u and adds the next
+// coefficient:
+//
+//   exp(u) = 1 + u (1 + u (1/2 + u (1/6 + ... + u (1/5040 + u/40320)))).
+//
+// The first term left out is u^9/9!, at most 2.8e-15. For a larger |u|, far
+// outside the table or between two rows of a steep spectrum, the function
+// calls exp.
+//
+// Example. With logk0 = ln 1e-4 = -9.2103 and dk = 0.01, ln k = ln 0.1 =
+// -2.3026 gives x = 6.9078 and the row i = 690. With a slope of -1.5, u =
+// (6.9078 - 6.9) x (-1.5) = -0.0117, so the polynomial applies.
+//
+// __ldg reads through the read-only cache of the GPU. The rows never change
+// during a stage, and many threads read the same rows.
+//
+// Side effects: none. Thread safety: any thread may call it.
+//
+// Parameters:
+//   spec - the spectrum in 64 bits
+//   logk - ln k, k in h/Mpc
+//
+// Returns:
+//   P(k) [(Mpc/h)^3]
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ double linear_spectrum_double(
-    const spectrum_double& spec,
-    const double logk
+    const spectrum_double& spec,  // the spectrum in 64 bits
+    const double logk             // ln k, k in h/Mpc
   )
 {
   const double x = logk - spec.logk0;
@@ -54,7 +303,7 @@ static __device__ __forceinline__ double linear_spectrum_double(
   i = (i < 0) ? 0 : i;
   i = (i > spec.max_idx) ? spec.max_idx : i;
   const double2 row = __ldg(&spec.row[i]);
-  const double u    = (x - (double) i*spec.dk)*row.y;
+  const double u    = (x - (double) i*spec.dk)*row.y;  // change of ln P
   if (fabs(u) > MAX_HORNER) {
     return row.x*exp(u);
   }
@@ -69,10 +318,29 @@ static __device__ __forceinline__ double linear_spectrum_double(
   return row.x*e;
 }
 
-// ln P(k) in 32 bits
+// ---------------------------------------------------------------------------
+// ln P(k) in 32 bits, on the same straight lines as linear_spectrum_double
+//
+// The 32-bit rows hold ln P, so the line itself gives the result, ln P_i +
+// (ln k - ln k_i) d ln P/d ln k, without exp. The 32-bit stages keep every
+// spectrum as a logarithm until the end, because the products of several
+// spectra and volumes can leave the range of a float.
+//
+// __float2int_rd(x) converts x to an int and rounds down, as floor does, in
+// one instruction. fmaf is fma for floats.
+//
+// Side effects: none. Thread safety: any thread may call it.
+//
+// Parameters:
+//   spec - the spectrum in 32 bits
+//   logk - ln k, k in h/Mpc
+//
+// Returns:
+//   ln P(k), P in (Mpc/h)^3
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ float ln_spectrum_float(
-    const spectrum_float& spec,
-    const float logk
+    const spectrum_float& spec,  // the spectrum in 32 bits
+    const float logk             // ln k, k in h/Mpc
   )
 {
   const float x = logk - spec.logk0;
@@ -83,22 +351,72 @@ static __device__ __forceinline__ float ln_spectrum_float(
   return fmaf(x - (float) i*spec.dk, row.y, row.x);
 }
 
-// Coordinate d of the point idx of replicate r, in (0, 1)
+// ---------------------------------------------------------------------------
+// Coordinate d of point idx of replicate r, in (0, 1), the formula of
+// lattice_point in batch.c (source/README.md, section The lattice rule)
+//
+// Integers as fractions. A uint64_t n stands for the fraction n/2^64. The
+// point is frac(shift + idx alpha), and in this form the sum
+// shift + idx*alpha needs no modulo: an unsigned integer that overflows
+// drops its carry, and the dropped carry is the integer part.
+//
+// The double. The top 52 bits of the position, plus half a step, times 2^-52
+// give a double strictly between 0 and 1. Example: position = 2^63, the
+// fraction 0.5, gives (2^51 + 0.5) 2^-52 = 0.5 + 2^-53.
+//
+// Side effects: none. Thread safety: any thread may call it.
+//
+// Parameters:
+//   lattice - steps and shifts of the lattice
+//   r       - replicate, 0 ... CUDEFT_NREP - 1
+//   idx     - number of the point
+//   d       - axis
+//
+// Returns:
+//   coordinate d of the point, in (0, 1)
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ double lattice_point_double(
-    const cudeft_lattice& lattice,
-    const int r,
-    const uint64_t idx,
-    const int d
+    const cudeft_lattice& lattice,  // steps and shifts of the lattice
+    const int r,                    // replicate
+    const uint64_t idx,             // number of the point
+    const int d                     // axis
   )
 {
   const uint64_t position = lattice.shift[r][d] + idx*lattice.alpha[d];
   return ((double) (position >> 12) + 0.5)*(1.0/4503599627370496.0);  // 2^-52
 }
 
+// ---------------------------------------------------------------------------
 // The variable of the coordinate u through the importance grid of one axis
+// (source/README.md, section The importance grid)
+//
+// The 64 cells of the grid have equal widths in u and different widths in
+// the variable. u falls in the cell c = floor(64 u), and the map is linear
+// inside the cell, from edge[c] to edge[c + 1]:
+//
+//   x = edge[c] + (64 u - c) width,   jacobian = dx/du = 64 width,
+//
+// with width = edge[c + 1] - edge[c]. A narrow cell thus receives as many
+// points as a wide one, and more points fall where the integrand is large.
+// The clamp to cell 63 is a guard for u = 1.
+//
+// Example. On a uniform grid, every width is 1/64: x = u and jacobian = 1.
+//
+// Side effects: writes *cell and *jacobian. Thread safety: any thread may
+// call it.
+//
+// Parameters:
+//   edge     - the edges of the axis [CUDEFT_GRID_NCELLS + 1]
+//   u        - the coordinate, in (0, 1)
+//   cell     - output: c
+//   jacobian - output: dx/du
+//
+// Returns:
+//   the variable x, in [0, 1]
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ double map_axis_double(
     const double* edge,        // [CUDEFT_GRID_NCELLS + 1]
-    const double u,
+    const double u,            // the coordinate, in (0, 1)
     int* cell,                 // output
     double* jacobian           // output
   )
@@ -113,18 +431,41 @@ static __device__ __forceinline__ double map_axis_double(
   return fma(s - (double) c, width, low);
 }
 
+// ---------------------------------------------------------------------------
+// The point idx of replicate r through the importance grid on all ndim axes,
+// in 64 bits: the variables x, their cells, and the product of the
+// Jacobians of the axes
+//
+// ndim is 5 or 3 at the calls, a literal. After the inlining, the loop count
+// is a constant, so #pragma unroll writes one copy of the body for each
+// axis, and x and cell stay in registers.
+//
+// Side effects: writes x, cell and *jacobian. Thread safety: any thread may
+// call it.
+//
+// Parameters:
+//   ndim     - number of variables, 5 (two loops) or 3 (bispectrum)
+//   lattice  - steps and shifts of the lattice
+//   grid     - the importance grid
+//   r        - replicate
+//   idx      - number of the point
+//   x        - output: the variables [ndim]
+//   cell     - output: the cell of each axis [ndim]
+//   jacobian - output: the product of the Jacobians of the axes
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ void map_point_double(
     const int ndim,            // a literal at every call unrolls the loop
-    const cudeft_lattice& lattice,
-    const cudeft_grid& grid,
-    const int r,
-    const uint64_t idx,
+    const cudeft_lattice& lattice,  // steps and shifts of the lattice
+    const cudeft_grid& grid,   // the importance grid
+    const int r,               // replicate
+    const uint64_t idx,        // number of the point
     double* x,                 // output [ndim]
     int* cell,                 // output [ndim]
     double* jacobian           // output
   )
 {
   *jacobian = 1.0;
+  // One iteration: axis d, its coordinate on the lattice and its map.
   #pragma unroll
   for (int d=0; d<ndim; d++) {
     double factor = 1.0;
@@ -135,18 +476,46 @@ static __device__ __forceinline__ void map_point_double(
   }
 }
 
+// ---------------------------------------------------------------------------
 // The same point in 32 bits, from the upper 24 bits of its position
+//
+// The position on the lattice is the same 64-bit integer as in
+// lattice_point_double. Its upper 24 bits, plus half a step, times 2^-24
+// give the coordinate u, the 24 significant bits of a float. The 32-bit and
+// the 64-bit sample of one point therefore differ by about 2^-24 at most in
+// each coordinate, so the correction compares the same point in two
+// precisions.
+//
+// The sum upper + 0.5 needs 25 bits and rounds for upper >= 2^23. For the
+// largest upper, 2^24 - 1, it rounds up to 2^24, and u is 1. The clamp of
+// the cell then keeps c = 63, and x is the last edge, 1.
+//
+// The cells are not returned: the 32-bit stages never adapt the grid.
+//
+// Side effects: writes x and *jacobian. Thread safety: any thread may call
+// it.
+//
+// Parameters:
+//   ndim     - number of variables, 5 (two loops) or 3 (bispectrum)
+//   lattice  - steps and shifts of the lattice
+//   grid     - the importance grid in 32 bits
+//   r        - replicate
+//   idx      - number of the point
+//   x        - output: the variables [ndim]
+//   jacobian - output: the product of the Jacobians of the axes
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ void map_point_float(
     const int ndim,            // a literal at every call unrolls the loop
-    const cudeft_lattice& lattice,
-    const grid_float& grid,
-    const int r,
-    const uint64_t idx,
+    const cudeft_lattice& lattice,  // steps and shifts of the lattice
+    const grid_float& grid,    // the importance grid in 32 bits
+    const int r,               // replicate
+    const uint64_t idx,        // number of the point
     float* x,                  // output [ndim]
     float* jacobian            // output
   )
 {
   *jacobian = 1.0f;
+  // One iteration: axis d. The same steps as map_axis_double, in 32 bits.
   #pragma unroll
   for (int d=0; d<ndim; d++) {
     const uint64_t position = lattice.shift[r][d] + idx*lattice.alpha[d];
@@ -167,15 +536,54 @@ static __device__ __forceinline__ void map_point_float(
 //
 // t is the number of a thread in its block, lane = t % WARP its number in its
 // warp, and t/WARP the number of the warp. Shared arrays belong to the block.
+//
+// Three levels. The values of the samples reach the sums of the GPU in three
+// steps:
+//   1. warp_sum adds the values of the 32 lanes of a warp, in a fixed tree;
+//   2. lane 0 of each warp adds the total to its column of the shared array
+//      block, and add_block adds the WARPS_PER_BLOCK = 4 columns in a fixed
+//      order;
+//   3. one thread of the block adds that total to the sums in GPU memory
+//      with atomicAdd.
+// Steps 1 and 2 have a fixed order. Step 3 adds the blocks in the order in
+// which they finish, which changes from run to run.
+//
+// Why not one atomicAdd for each value. An atomicAdd on one address waits
+// for the one before it. One addition for each block, instead of one for
+// each sample and k, keeps these waits few.
 // ============================================================================
 
+// ---------------------------------------------------------------------------
 // Copy a struct, or its first bytes, to shared memory. Every thread copies
 // every THREADS_PER_BLOCK-th word.
+//
+// The words. The struct is copied as 32-bit words: thread t copies the words
+// t, t + 128, t + 256, ... Neighboring threads read neighboring words, so a
+// warp reads 32 neighbors at once. bytes must be a multiple of 4, and both
+// addresses aligned to 4 bytes. Every struct copied here holds only 4-byte
+// and 8-byte numbers, so its size is a multiple of 4: grid_float, for
+// example, has 5 x 65 x 4 = 1300 bytes.
+//
+// The callers pass fewer bytes to copy only the axes of the grid that they
+// use, such as 2*sizeof(grid.edge[0]) for the two axes of one loop.
+//
+// The caller must call __syncthreads() afterwards, before any thread reads
+// the copy.
+//
+// Side effects: writes its words of target. Thread safety: every thread of
+// the block calls it with its own t.
+//
+// Parameters:
+//   target - the copy, in shared memory
+//   source - the struct, in GPU memory
+//   bytes  - number of bytes, a multiple of 4
+//   t      - number of the thread in its block
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ void load_shared(
     void* target,              // shared
-    const void* source,
+    const void* source,        // in GPU memory
     const int bytes,           // a multiple of 4
-    const int t
+    const int t                // number of the thread in its block
   )
 {
   uint32_t* to         = (uint32_t*) target;
@@ -185,10 +593,24 @@ static __device__ __forceinline__ void load_shared(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Set n doubles of shared memory to zero, with the same division of the
+// words as load_shared. n = 0 does nothing: the stages pass 0 for the cells
+// when they do not adapt the grid. The caller must call __syncthreads()
+// afterwards.
+//
+// Side effects: writes its elements of target. Thread safety: every thread
+// of the block calls it with its own t.
+//
+// Parameters:
+//   target - the array, in shared memory [n]
+//   n      - number of elements
+//   t      - number of the thread in its block
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ void clear_shared(
     double* target,            // shared [n]
-    const int n,
-    const int t
+    const int n,               // number of elements
+    const int t                // number of the thread in its block
   )
 {
   for (int i=t; i<n; i+=THREADS_PER_BLOCK) {
@@ -196,6 +618,27 @@ static __device__ __forceinline__ void clear_shared(
   }
 }
 
+// ---------------------------------------------------------------------------
+// The sum of one value of each of the 32 lanes of a warp, in lane 0
+//
+// The tree. __shfl_down_sync(mask, v, d) gives lane l the value v of lane
+// l + d. After the step d = 16, lane l holds v_l + v_(l+16); after d = 8,
+// the sum of four values; after d = 1, lane 0 holds the sum of all 32. A
+// lane l + d beyond 31 gives lane l its own value, so the other lanes end
+// with partial sums, which the callers do not use.
+//
+// The order of the additions is fixed, so the same 32 values give the same
+// bits in every run. Every lane of the warp must call the function.
+//
+// Side effects: none. Thread safety: all 32 lanes of a warp call it
+// together.
+//
+// Parameters:
+//   value - the value of this lane
+//
+// Returns:
+//   the sum of the warp, in lane 0 only
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ double warp_sum(double value)
 {
   value += __shfl_down_sync(WHOLE_WARP, value, 16);
@@ -206,10 +649,29 @@ static __device__ __forceinline__ double warp_sum(double value)
   return value;                // the sum of the warp, in lane 0 only
 }
 
+// ---------------------------------------------------------------------------
+// Count the lanes of a warp whose sample has a nonzero value
+//
+// __ballot_sync gives every lane the 32-bit mask whose bit l is is_hit of
+// lane l. Lane 0 adds the number of bits that are 1 (__popc) to *hits with
+// one atomicAdd, and only if some bit is 1. The count is an integer, so the
+// order of the additions does not change it.
+//
+// finish_round reads the counts: an integral with zero error is converged
+// only if some sample reached it (structs_cuda.h, bucket_arrays).
+//
+// Side effects: adds to *hits. Thread safety: all 32 lanes of a warp call it
+// together.
+//
+// Parameters:
+//   is_hit - 1 if the sample of this lane has a nonzero value
+//   hits   - the count, in GPU memory
+//   lane   - number of the thread in its warp
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ void count_hits(
-    const int is_hit,
-    unsigned int* hits,
-    const int lane
+    const int is_hit,          // 1 if the sample has a nonzero value
+    unsigned int* hits,        // the count, in GPU memory
+    const int lane             // number of the thread in its warp
   )
 {
   const unsigned int mask = __ballot_sync(WHOLE_WARP, is_hit);
@@ -218,12 +680,38 @@ static __device__ __forceinline__ void count_hits(
   }
 }
 
+// ---------------------------------------------------------------------------
 // Add the sums of the warps of a block to the sums on the GPU
+//
+// The layout. block[j][w] is the total of warp w for the sum j, so the four
+// totals of sum j are neighbors: block + j*WARPS_PER_BLOCK. Thread t < n adds
+// the four of sum t in a fixed order, warp[0] + warp[1] + warp[2] + warp[3],
+// and adds the result to sums[t] with one atomicAdd. A total of zero is not
+// added, which saves atomic additions in blocks that no sample reached.
+//
+// The __syncthreads() at the start waits until every warp has written its
+// totals. Every thread of the block must therefore call the function, also
+// the threads without a sum. The four terms in a row hold for
+// WARPS_PER_BLOCK = 4 only (structs_cuda.h).
+//
+// Example. A bucket of nk = 10 wavenumbers: threads 0 to 9 each add one
+// wavenumber, and threads 10 to 127 only wait at the barrier.
+//
+// Side effects: adds to sums[0 ... n-1]. Thread safety: every thread of the
+// block calls it together; the atomic additions make it safe for many
+// blocks at once.
+//
+// Parameters:
+//   sums  - the sums in GPU memory [n]
+//   block - the totals of the warps, in shared memory [n][WARPS_PER_BLOCK]
+//   n     - number of sums, at most THREADS_PER_BLOCK
+//   t     - number of the thread in its block
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ void add_block(
     double* sums,              // [n]
     const double* block,       // shared [n][WARPS_PER_BLOCK]
     const int n,               // at most THREADS_PER_BLOCK
-    const int t
+    const int t                // number of the thread in its block
   )
 {
   __syncthreads();
@@ -236,11 +724,31 @@ static __device__ __forceinline__ void add_block(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Add the weights of the cells of a block to those on the GPU
+//
+// During a round that adapts the grid, the threads of a block add the
+// weight of each sample to the cells of the shared array, with atomicAdd on
+// shared memory. This function then adds every nonzero cell to the GPU
+// memory: thread t takes the cells t, t + 128, ...
+//
+// It has no __syncthreads() of its own. The stages call it right after
+// add_block, whose barrier already waits for every weight of the block.
+//
+// Side effects: adds to cells. Thread safety: every thread of the block
+// calls it together, after add_block.
+//
+// Parameters:
+//   cells - the weights in GPU memory [ndim][CUDEFT_GRID_NCELLS]
+//   block - the weights of the block, in shared memory, of the same size
+//   ndim  - number of axes
+//   t     - number of the thread in its block
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ void add_block_cells(
     double* cells,             // [ndim*CUDEFT_GRID_NCELLS]
     const double* block,       // shared, of the same size
-    const int ndim,
-    const int t
+    const int ndim,            // number of axes
+    const int t                // number of the thread in its block
   )
 {
   for (int i=t; i<ndim*CUDEFT_GRID_NCELLS; i+=THREADS_PER_BLOCK) {
@@ -250,14 +758,48 @@ static __device__ __forceinline__ void add_block_cells(
   }
 }
 
+// ---------------------------------------------------------------------------
 // Append the samples of a warp that need 64 bits to the list. Lane 0 reserves
 // the places of all of them.
+//
+// The steps:
+//   1. __ballot_sync gives every lane the mask of the hard lanes. A warp
+//      without a hard lane returns at once: the mask is the same in every
+//      lane, so the whole warp takes this branch.
+//   2. Lane 0 raises the length *nhard by the number of hard lanes with one
+//      atomicAdd, which returns the length before the addition: the first
+//      place of the warp.
+//   3. __shfl_sync hands this place from lane 0 to every lane.
+//   4. A hard lane writes its item at the first place plus the number of
+//      hard lanes below it, __popc(mask & ((1 << lane) - 1)).
+//
+// Example. Lanes 0, 1 and 3 are hard, mask = 0b1011, and the list holds 100
+// items. Lane 0 reserves places 100 to 102. Lane 0 writes at 100 + 0, lane 1
+// at 100 + popc(0b1) = 101, lane 3 at 100 + popc(0b011) = 102.
+//
+// The order of the list depends on the order in which the warps reach step
+// 2, which changes from run to run. Each item names its own point, so the
+// list gives the same samples in any order. No test checks the length
+// against MAX_HARD: the callers size their chunks so that the list holds
+// every sample (structs_cuda.h).
+//
+// Side effects: writes hard and adds to *nhard. Thread safety: all 32 lanes
+// of a warp call it together; the atomic addition makes it safe for many
+// warps at once.
+//
+// Parameters:
+//   is_hard - 1 if the sample of this lane needs 64 bits
+//   item    - the item of the sample (HARD_R_SHIFT, HARD_SLOT_SHIFT)
+//   hard    - the list, in GPU memory [MAX_HARD]
+//   nhard   - its length, in GPU memory
+//   lane    - number of the thread in its warp
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ void append_hard(
-    const int is_hard,
-    const uint64_t item,
-    uint64_t* hard,
-    unsigned int* nhard,
-    const int lane
+    const int is_hard,         // 1 if the sample needs 64 bits
+    const uint64_t item,       // the point and its replicate or slot
+    uint64_t* hard,            // the list [MAX_HARD]
+    unsigned int* nhard,       // its length
+    const int lane             // number of the thread in its warp
   )
 {
   const unsigned int mask = __ballot_sync(WHOLE_WARP, is_hard);
@@ -274,13 +816,32 @@ static __device__ __forceinline__ void append_hard(
   }
 }
 
+// ---------------------------------------------------------------------------
 // Add a value of each thread of a warp to its sum. Almost always all threads
 // have the same sum, and one of them adds the total.
+//
+// The stages of the list call it. Neighboring items of the list belong
+// almost always to one replicate or slot, so the 32 lanes almost always add
+// to one sum. Then warp_sum adds the values and lane 0 makes one atomicAdd.
+// Otherwise every lane with a nonzero value adds its own.
+//
+// is_same_sum comes from __all_sync and is the same in all lanes, so the
+// whole warp takes one branch, and warp_sum has all 32 lanes.
+//
+// Side effects: adds to *sum. Thread safety: all 32 lanes of a warp call it
+// together.
+//
+// Parameters:
+//   sum         - the sum of this lane, in GPU memory
+//   value       - the value of this lane
+//   is_same_sum - 1 if sum is the same in all lanes
+//   lane        - number of the thread in its warp
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ void add_listed(
-    double* sum,
-    const double value,
+    double* sum,               // the sum of this lane, in GPU memory
+    const double value,        // the value of this lane
     const int is_same_sum,     // 1 if sum is the same in all lanes
-    const int lane
+    const int lane             // number of the thread in its warp
   )
 {
   if (is_same_sum) {
@@ -298,21 +859,97 @@ static __device__ __forceinline__ void add_listed(
 //
 // blockIdx.y is the replicate, and the threads of the blocks in x share the
 // points first ... first + npoints - 1. Each thread adds samples of them.
+//
+// Which points a thread adds. Thread T = blockIdx.x*THREADS_PER_BLOCK +
+// threadIdx.x adds the points first + T*samples + i, for i = 0 ... samples-1.
+// Example: with samples = 4, thread 0 adds the points first ... first + 3,
+// thread 1 the points first + 4 ... first + 7, and thread 0 of block 1 starts
+// at first + 512. A point at or beyond first + npoints adds nothing, but its
+// thread still takes part in the functions of its warp.
+//
+// What every stage of this section does:
+//   1. copy the bucket and the grid from GPU memory to shared memory;
+//   2. for each point: place the sample, compute its kernels once, then its
+//      value at every active k of the bucket;
+//   3. add the values of a warp (warp_sum) to the shared totals, k by k;
+//   4. add the totals of the block to g->sums (add_block), and, in a round
+//      that adapts the grid, the weights of the cells (add_block_cells).
+// The sums g->sums of replicate r start at g->sums + r*nk: the layout is
+// [CUDEFT_NREP][nk], with nk the active wavenumbers.
+//
+// The value of a sample at one k is its contribution to the sum of its
+// replicate: the integrand times the volume of the sample. The mean of the
+// values of a replicate estimates the integral (source/README.md, section
+// Replicates and errors).
 // ============================================================================
 
+// ---------------------------------------------------------------------------
 // P22, P13 and quad: variables ln r and mu, each point with its mirror 1 - mu
+//
+// The variables (source/README.md, sections The power spectrum at one loop
+// and Open momenta and their regions):
+//   - x on axis 0 gives ln r = lnr_lo + L x, with r = q/k on the range of
+//     the bucket;
+//   - u on axis 1 gives mu, the cosine of r with k, in [0, 1]. The angle
+//     around k needs no variable: the integrand does not depend on it.
+// kernels_one_loop of ../spt_kernels.h returns the factors of P(k) (closed,
+// P13) and of P(|k - r|) and P(|k + r|) (minus and plus, P22 or quad), with
+// the logarithms of the open momenta.
+//
+// The mirror point. Each point is evaluated at mu_a = map(u) and at mu_b =
+// map(1 - u), each with the Jacobian of its own cell. The two values are
+// two estimates of the same integral, and their errors partly cancel. The
+// factor 0.5 of front makes the pair count as one sample. The weight for the
+// grid goes to the cell of u only, as in batch.c.
+//
+// front = 0.5/(2 pi^2): the 0.5 of the pair, times 1/(2 pi^2), the measure
+// of the loop integral in ln r and mu that the kernels of kernels_one_loop
+// expect. J = front L J_r r^3 is the volume of the sample on the axis of
+// ln r. The Jacobians of mu, J_a and J_b, multiply the kernels of their
+// point, and k^3 of each wavenumber turns the volume into (h/Mpc)^3.
+//
+// The value at wavenumber j, with q = k r inside [q_min, lambda]:
+//
+//   value = J k^3 P(q) [(closed_a + closed_b) P(k)
+//           + minus P(|k - q|) + plus P(|k + q|) at mu_a and at mu_b].
+//
+// The open momenta are not tested against the cutoff: lambda limits the loop
+// momentum q only.
+//
+// The weight of the sample for the grid is the sum over the wavenumbers of
+// value^2 adapt_w = (value/allowed error)^2 (cudeft_fill_bucket of batch.c).
+// In the main rounds, replicate 0 counts the nonzero values instead
+// (count_hits).
+//
+// Side effects: adds to g->sums, and to g->cells (do_adapt = 1) or g->hits
+// (do_adapt = 0, replicate 0). Thread safety: a stage; its blocks add with
+// atomicAdd.
+//
+// Parameters:
+//   is_quad  - 1 for quad, 0 for P22 + P13
+//   spec     - the spectrum in 64 bits
+//   g        - the GPU memory of the bucket
+//   lattice  - steps and shifts of the lattice of this round
+//   first    - first point of each replicate
+//   npoints  - number of points of each replicate
+//   samples  - points of each thread, FEW_SAMPLES or MANY_SAMPLES
+//   do_adapt - 1 to fill the cells, 0 to fill the hits
+// ---------------------------------------------------------------------------
 static __global__ void sum_one_loop(
-    const int is_quad,
-    const spectrum_double spec,
+    const int is_quad,         // 1 for quad, 0 for P22 + P13
+    const spectrum_double spec,  // the spectrum in 64 bits
     bucket_arrays* g,          // reads bucket and grid, adds to sums, and to
                                // cells or hits
-    const cudeft_lattice lattice,
-    const uint64_t first,
-    const uint64_t npoints,
-    const int samples,
+    const cudeft_lattice lattice,  // the lattice of this round
+    const uint64_t first,      // first point of each replicate
+    const uint64_t npoints,    // points of each replicate
+    const int samples,         // points of each thread
     const int do_adapt         // 1 to fill cells, 0 to fill hits
   )
 {
+  // --- 1. THE BUCKET AND THE GRID IN SHARED MEMORY ---
+  // The bucket, the first two axes of the grid, the totals of the warps
+  // [k][warp] and the weights of the cells [axis][cell], once for the block.
   __shared__ gpu_bucket shared;
   __shared__ cudeft_grid grid;
   __shared__ double block[CUDEFT_MAX_BATCH_K][WARPS_PER_BLOCK];
@@ -329,16 +966,19 @@ static __global__ void sum_one_loop(
   clear_shared(cells, do_adapt ? 2*CUDEFT_GRID_NCELLS : 0, t);
   __syncthreads();
 
+  // --- 2. THE SAMPLES OF THIS THREAD ---
+  // One iteration: one point and its mirror. It places the sample, computes
+  // the kernels of both, and then adds the value at every k (step 3).
   const uint64_t thread = (uint64_t) blockIdx.x*THREADS_PER_BLOCK + t;
   const double front    = 0.5/(2.0*CUDEFT_PI*CUDEFT_PI);
   for (int i=0; i<samples; i++) {
     const uint64_t offset = thread*samples + i;
     const int is_active   = (offset < npoints);
-    one_loop_double a = {0.0};
-    one_loop_double b = {0.0};
-    int cell[2] = {0, 0};
-    double lnr  = 0.0;
-    double J    = 0.0;
+    one_loop_double a = {0.0};  // kernels at mu_a, times its Jacobian
+    one_loop_double b = {0.0};  // kernels at the mirror mu_b
+    int cell[2] = {0, 0};       // cells of the point on axes 0 and 1
+    double lnr  = 0.0;          // ln r of the sample
+    double J    = 0.0;          // volume of the sample, without k^3
     if (is_active) {
       const uint64_t idx = first + offset;
       int mirror_cell    = 0;
@@ -352,7 +992,7 @@ static __global__ void sum_one_loop(
       const double mu_b = map_axis_double(grid.edge[1], 1.0 - u, &mirror_cell,
                                           &J_b);
       lnr = fma(bucket.L, x, bucket.lnr_lo);
-      const double q  = exp(lnr);
+      const double q  = exp(lnr);  // r = q/k
       const double q2 = q*q;
       a = kernels_one_loop_double(is_quad, q, q2, mu_a);
       b = kernels_one_loop_double(is_quad, q, q2, mu_b);
@@ -365,7 +1005,10 @@ static __global__ void sum_one_loop(
       J = front*bucket.L*J_r*(q2*q);
     }
 
-    double weight = 0.0;
+    // --- 3. THE VALUE AT EVERY ACTIVE k ---
+    // One iteration: wavenumber j. All lanes run every j, also those without
+    // a point, because warp_sum and count_hits need all 32 lanes.
+    double weight = 0.0;  // sum of (value/allowed error)^2 over the k
     for (int j=0; j<nk; j++) {
       const double lnk = bucket.logk[j];
       const double lnq = lnk + lnr;
@@ -388,35 +1031,80 @@ static __global__ void sum_one_loop(
         count_hits(0.0 != value, &g->hits[j], lane);
       }
     }
+    // atomicAdd on shared memory: the threads of the block add to the cells
+    // at the same time.
     if (do_adapt && weight > 0.0) {
       atomicAdd(&cells[cell[0]], weight);
       atomicAdd(&cells[CUDEFT_GRID_NCELLS + cell[1]], weight);
     }
   }
 
+  // --- 4. THE TOTALS OF THE BLOCK ---
   add_block(g->sums + r*nk, &block[0][0], nk, t);
   if (do_adapt) {
     add_block_cells(g->cells, cells, 2, t);
   }
 }
 
-// A sample of two loops in 64 bits
+// ---------------------------------------------------------------------------
+// A sample of two loops in 64 bits: what its value at every k needs. The
+// kernels depend only on the momenta in units of k, so one sample serves
+// every wavenumber of the bucket.
+// ---------------------------------------------------------------------------
 typedef struct
 {
-  double lnr1;                 // see momenta_double
-  double lnr2;
-  double jacobian;
-  two_loops_double kernel;
+  double lnr1;                 // ln r1, see momenta_double
+  double lnr2;                 // ln r2
+  double jacobian;             // volume of the sample, without k^6
+  two_loops_double kernel;     // the kernels of the four terms
 } sample_double;
 
+// ---------------------------------------------------------------------------
+// Place the point idx of replicate r as a sample of two loops in 64 bits,
+// with its kernels and its volume (source/README.md, sections The power
+// spectrum at two loops and The variables of the samples)
+//
 // Returns 0, without the kernels, if no active wavenumber has both momenta
 // between log_qmin and log_cutoff, and 1 otherwise.
+//
+// The test of the range. The wavenumbers of the bucket are sorted, so
+// logk[nk - 1] is the largest one and logk[0] the smallest. If even the
+// largest k gives q1 = k r1 below q_min, or even the smallest k gives
+// q2 = k r2 above lambda, no wavenumber can use the sample. The kernels,
+// the longest part of the work, are then skipped.
+//
+// The volume. front = 0.5/(4 pi^4): 1/(4 pi^4) is the measure of the two
+// loop integrals with mu1 in [0, 1], mu2 in [-1, 1] and phi in [0, pi], and
+// 0.5 removes the double count of the sorted pair (place_momenta in
+// batch_stages.h). With the range L on each of the two axes of ln r, the
+// Jacobian of the grid, and r1^3 r2^3 from d^3q = q^3 d ln q d mu d phi:
+//
+//   J = front L^2 jacobian r1^3 r2^3,
+//
+// in units of k^6. cospi(x) computes cos(pi x) without the rounding of the
+// product pi x.
+//
+// Side effects: writes cell and, for a sample in range, *sample. Thread
+// safety: any thread may call it.
+//
+// Parameters:
+//   bucket  - the active wavenumbers
+//   grid    - the importance grid
+//   lattice - steps and shifts of the lattice
+//   r       - replicate
+//   idx     - number of the point
+//   cell    - output: the cells of the point [5]
+//   sample  - output: the sample
+//
+// Returns:
+//   1 if some active k uses the sample, 0 otherwise
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ int make_sample_double(
-    const cudeft_bucket& bucket,
-    const cudeft_grid& grid,
-    const cudeft_lattice& lattice,
-    const int r,
-    const uint64_t idx,
+    const cudeft_bucket& bucket,  // the active wavenumbers
+    const cudeft_grid& grid,   // the importance grid
+    const cudeft_lattice& lattice,  // steps and shifts of the lattice
+    const int r,               // replicate
+    const uint64_t idx,        // number of the point
     int* cell,                 // output: cells of the point [5]
     sample_double* sample      // output
   )
@@ -439,10 +1127,37 @@ static __device__ __forceinline__ int make_sample_double(
   return 1;
 }
 
+// ---------------------------------------------------------------------------
+// The value of a sample of two loops at the active wavenumber j, in 64 bits
+//
+// With q1 = k r1 and q2 = k r2 inside [q_min, lambda]:
+//
+//   value = J k^6 P(q1) P(q2) [closed P(k) + sum_e P42[e] P(k s_e)
+//           + sum_e P33[e] P(k u_e)].
+//
+// closed holds P51 and P33a, the terms with a closed pair. The four entries
+// e of P42 and of P33b are the signs of the two loop momenta; s_e and u_e
+// are their open momenta, in units of k (two_loops of ../spt_kernels.h;
+// source/README.md, section Open momenta and their regions).
+//
+// An entry outside its region has the kernel 0, and the test 0 != P42[e]
+// skips its spectrum. The test does not change the value, it saves the work.
+//
+// Side effects: none. Thread safety: any thread may call it.
+//
+// Parameters:
+//   spec   - the spectrum in 64 bits
+//   bucket - the active wavenumbers
+//   sample - the sample, from make_sample_double
+//   j      - the active wavenumber
+//
+// Returns:
+//   the value of the sample at k_j [(Mpc/h)^3], 0 outside the range
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ double sample_value_double(
-    const spectrum_double& spec,
-    const cudeft_bucket& bucket,
-    const sample_double& sample,
+    const spectrum_double& spec,  // the spectrum in 64 bits
+    const cudeft_bucket& bucket,  // the active wavenumbers
+    const sample_double& sample,  // the sample
     const int j                // active wavenumber
   )
 {
@@ -473,22 +1188,44 @@ static __device__ __forceinline__ double sample_value_double(
   return sample.jacobian*bucket.k6[j]*(P12*inner);
 }
 
-// A sample of two loops in 32 bits
+// ---------------------------------------------------------------------------
+// A sample of two loops in 32 bits. The volume is kept as its logarithm,
+// like every factor of the value (sample_value_float).
+// ---------------------------------------------------------------------------
 typedef struct
 {
-  float lnr1;
-  float lnr2;
-  float ln_jacobian;
-  two_loops_float kernel;
+  float lnr1;                  // ln r1
+  float lnr2;                  // ln r2
+  float ln_jacobian;           // ln of the volume, without k^6
+  two_loops_float kernel;      // the kernels of the four terms
 } sample_float;
 
+// ---------------------------------------------------------------------------
 // 1 if the kernels lose too many digits in 32 bits: a momentum of the diagrams
 // is short, or the loop momenta are far from k or from each other
+//
+// The limits HARD_* and their reasons are in structs_cuda.h. The squared
+// sums of momenta, in units of k^2, follow from the lengths and the dot
+// products A = k.r1, B = k.r2 and C = r1.r2:
+//   - |k - r1|^2 = 1 + R1 - 2A, |k -+ r2|^2 = 1 + R2 -+ 2B;
+//   - |r1 -+ r2|^2 = R1 + R2 -+ 2C;
+//   - |k + s1 r1 + s2 r2|^2 = 1 + R1 + R2 + 2 s1 A + 2 s2 B + 2 s1 s2 C,
+//     for the four signs s1, s2 = +1 or -1.
+// |k + r1|^2 is not tested: mu1 >= 0, so A >= 0 and |k + r1|^2 >= 1.
+//
+// Side effects: none. Thread safety: any thread may call it.
+//
+// Parameters:
+//   p - the momenta of the sample in 32 bits
+//
+// Returns:
+//   1 if the sample needs 64 bits, else 0
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ int is_hard(const momenta_float& p)
 {
   const float R1    = p.r1*p.r1;
   const float R2    = p.r2*p.r2;
-  const float least = fmaxf(1.0f, R2)*HARD_MIN_NORM2;
+  const float least = fmaxf(1.0f, R2)*HARD_MIN_NORM2;  // smallest squared sum
   const float all   = 1.0f + R1 + R2;
   const float A2    = 2.0f*p.A;
   const float B2    = 2.0f*p.B;
@@ -507,14 +1244,49 @@ static __device__ __forceinline__ int is_hard(const momenta_float& p)
          all + A2 + B2 + C2 < least;
 }
 
+// ---------------------------------------------------------------------------
+// Place the point idx of replicate r as a sample of two loops in 32 bits,
+// and sort it: outside, hard or easy
+//
 // Returns SAMPLE_OUTSIDE, SAMPLE_HARD, or SAMPLE_EASY with the sample. The
 // stages that call it agree, since it uses no 64-bit number.
+//
+// Why the agreement matters. sum_two_loops_32bit and correct_two_loops both
+// call the function for a correction point. The correction subtracts the
+// 32-bit value that the sum added, so both stages must find the same type
+// and the same value. The function reads only 32-bit inputs and the
+// integers of the lattice, so both compute the same numbers.
+//
+// The three types:
+//   - outside: no active k has both momenta in range, by a margin of
+//     RANGE_MARGIN (structs_cuda.h). The sample adds nothing;
+//   - hard: is_hard is true. The caller lists it for 64 bits;
+//   - easy: the function computes the kernels in 32 bits.
+//
+// The volume as a logarithm: ln J = ln(front L^2 jacobian) + 3 (ln r1 +
+// ln r2), with front as in make_sample_double. __logf and __cosf are the
+// faster intrinsics of CUDA.
+//
+// Side effects: writes *sample for an easy sample. Thread safety: any thread
+// may call it.
+//
+// Parameters:
+//   bucket  - the active wavenumbers, with the 32-bit fields
+//   grid    - the importance grid in 32 bits
+//   lattice - steps and shifts of the lattice
+//   r       - replicate
+//   idx     - number of the point
+//   sample  - output: the sample, for SAMPLE_EASY
+//
+// Returns:
+//   SAMPLE_OUTSIDE, SAMPLE_HARD or SAMPLE_EASY
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ int make_sample_float(
-    const gpu_bucket& bucket,
-    const grid_float& grid,
-    const cudeft_lattice& lattice,
-    const int r,
-    const uint64_t idx,
+    const gpu_bucket& bucket,  // the active wavenumbers
+    const grid_float& grid,    // the importance grid in 32 bits
+    const cudeft_lattice& lattice,  // steps and shifts of the lattice
+    const int r,               // replicate
+    const uint64_t idx,        // number of the point
     sample_float* sample       // output
   )
 {
@@ -540,12 +1312,45 @@ static __device__ __forceinline__ int make_sample_float(
   return SAMPLE_EASY;
 }
 
+// ---------------------------------------------------------------------------
+// The value of an easy sample of two loops at the active wavenumber j, in 32
+// bits: the same number as sample_value_double, up to rounding
+//
 // The factors k^6, P(k) and P of both loop momenta enter as logarithms, whose
 // sum stays in the range of a float.
+//
+// A float spans about 1e-38 to 3e38. k^6 alone is 1e-24 at k = 1e-4 h/Mpc,
+// and a product of several such factors can leave this range in an
+// intermediate step even where the result does not. The function therefore
+// adds their logarithms,
+//
+//   ln_front = ln J + 6 ln k + ln P(q1) + ln P(q2) + ln P(k),
+//
+// and calls __expf once. The open terms enter in units of P(k), as
+// exp(ln P(k s_e) - ln P(k)), so the bracket inner stays near the size of
+// the kernels:
+//
+//   value = exp(ln_front) [closed + sum_e P42[e] P(k s_e)/P(k)
+//           + sum_e P33[e] P(k u_e)/P(k)].
+//
+// A value that is not finite gives 0. The value returns as a double, so the
+// sums of the stages are 64-bit numbers.
+//
+// Side effects: none. Thread safety: any thread may call it.
+//
+// Parameters:
+//   spec   - the spectrum in 32 bits
+//   bucket - the active wavenumbers, with the 32-bit fields
+//   sample - the sample, from make_sample_float
+//   j      - the active wavenumber
+//
+// Returns:
+//   the value of the sample at k_j [(Mpc/h)^3], 0 outside the range
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ double sample_value_float(
-    const spectrum_float& spec,
-    const gpu_bucket& bucket,
-    const sample_float& sample,
+    const spectrum_float& spec,  // the spectrum in 32 bits
+    const gpu_bucket& bucket,  // the active wavenumbers
+    const sample_float& sample,  // the sample
     const int j                // active wavenumber
   )
 {
@@ -579,18 +1384,48 @@ static __device__ __forceinline__ double sample_value_float(
   return isfinite(value) ? (double) value : 0.0;
 }
 
+// ---------------------------------------------------------------------------
 // P51, P42, P33a and P33b in 64 bits
+//
+// The steps of sum_one_loop, with the five variables of two loops: each
+// point is one sample (make_sample_double), without a mirror. The value at
+// each k is sample_value_double. In a round that adapts the grid, the weight
+// of a sample goes to its cell on each of the five axes.
+//
+// A warp without a sample in range. __any_sync tells every lane whether some
+// lane of the warp has a sample in range. If none has, the whole warp skips
+// the loop over the wavenumbers. The answer is the same in all lanes, so
+// warp_sum and count_hits in the loop still have all 32 lanes.
+//
+// The stage runs on every GPU in the rounds that adapt the grid, and in the
+// main rounds on a GPU that is fast in 64 bits or with a large cutoff
+// (integrate_bucket).
+//
+// Side effects: adds to g->sums, and to g->cells (do_adapt = 1) or g->hits
+// (do_adapt = 0, replicate 0). Thread safety: a stage; its blocks add with
+// atomicAdd.
+//
+// Parameters:
+//   spec     - the spectrum in 64 bits
+//   g        - the GPU memory of the bucket
+//   lattice  - steps and shifts of the lattice of this round
+//   first    - first point of each replicate
+//   npoints  - number of points of each replicate
+//   samples  - points of each thread, FEW_SAMPLES or MANY_SAMPLES
+//   do_adapt - 1 to fill the cells, 0 to fill the hits
+// ---------------------------------------------------------------------------
 static __global__ void sum_two_loops(
-    const spectrum_double spec,
+    const spectrum_double spec,  // the spectrum in 64 bits
     bucket_arrays* g,          // reads bucket and grid, adds to sums, and to
                                // cells or hits
-    const cudeft_lattice lattice,
-    const uint64_t first,
-    const uint64_t npoints,
-    const int samples,
+    const cudeft_lattice lattice,  // the lattice of this round
+    const uint64_t first,      // first point of each replicate
+    const uint64_t npoints,    // points of each replicate
+    const int samples,         // points of each thread
     const int do_adapt         // 1 to fill cells, 0 to fill hits
   )
 {
+  // --- 1. THE BUCKET AND THE GRID IN SHARED MEMORY ---
   __shared__ gpu_bucket shared;
   __shared__ cudeft_grid grid;
   __shared__ double block[CUDEFT_MAX_BATCH_K][WARPS_PER_BLOCK];
@@ -607,12 +1442,14 @@ static __global__ void sum_two_loops(
   clear_shared(cells, do_adapt ? 5*CUDEFT_GRID_NCELLS : 0, t);
   __syncthreads();
 
+  // --- 2. THE SAMPLES OF THIS THREAD ---
+  // One iteration: one point, its kernels, and its value at every k.
   const uint64_t thread = (uint64_t) blockIdx.x*THREADS_PER_BLOCK + t;
   for (int i=0; i<samples; i++) {
     const uint64_t offset = thread*samples + i;
     sample_double sample  = {0.0};
-    int cell[5]   = {0, 0, 0, 0, 0};
-    int is_active = 0;
+    int cell[5]   = {0, 0, 0, 0, 0};  // cells of the point on the five axes
+    int is_active = 0;                // 1 if some k uses the sample
     if (offset < npoints) {
       is_active = make_sample_double(bucket, grid, lattice, r, first + offset,
                                      cell, &sample);
@@ -621,7 +1458,8 @@ static __global__ void sum_two_loops(
       continue;
     }
 
-    double weight = 0.0;
+    // --- 3. THE VALUE AT EVERY ACTIVE k ---
+    double weight = 0.0;  // sum of (value/allowed error)^2 over the k
     for (int j=0; j<nk; j++) {
       double value = 0.0;
       if (is_active) {
@@ -644,23 +1482,54 @@ static __global__ void sum_two_loops(
     }
   }
 
+  // --- 4. THE TOTALS OF THE BLOCK ---
   add_block(g->sums + r*nk, &block[0][0], nk, t);
   if (do_adapt) {
     add_block_cells(g->cells, cells, 5, t);
   }
 }
 
+// ---------------------------------------------------------------------------
 // The same in 32 bits. The hard samples go to the list g->hard instead.
+//
+// The first stage of the mixed calculation (add_two_loops_mixed). Each point
+// is sorted by make_sample_float:
+//   - an easy sample adds its 32-bit value at every k to the sums, with
+//     weight 1;
+//   - a hard sample adds nothing here. append_hard lists its item, (r << 56)
+//     | idx, and sum_two_loops_hard adds its 64-bit value later;
+//   - a sample outside adds nothing.
+// Every lane calls append_hard in every iteration, also a lane without a
+// point: append_hard needs all 32 lanes.
+//
+// The 32-bit stages never adapt the grid, so there are no cells. The values
+// are 32-bit numbers, but warp_sum, the block totals and g->sums add them in
+// 64 bits.
+//
+// Side effects: adds to g->sums and g->hits (replicate 0), appends to
+// g->hard and raises g->nhard. Thread safety: a stage; its blocks add with
+// atomicAdd.
+//
+// Parameters:
+//   spec    - the spectrum in 32 bits
+//   g       - the GPU memory of the bucket
+//   lattice - steps and shifts of the lattice of this round
+//   first   - first point of each replicate
+//   npoints - number of points of each replicate, at most the chunk of
+//             add_two_loops_mixed
+//   samples - points of each thread, FEW_SAMPLES or MANY_SAMPLES
+// ---------------------------------------------------------------------------
 static __global__ void sum_two_loops_32bit(
-    const spectrum_float spec,
+    const spectrum_float spec,  // the spectrum in 32 bits
     bucket_arrays* g,          // reads bucket and grid_32bit, adds to sums,
                                // hits, hard and nhard
-    const cudeft_lattice lattice,
-    const uint64_t first,
-    const uint64_t npoints,
-    const int samples
+    const cudeft_lattice lattice,  // the lattice of this round
+    const uint64_t first,      // first point of each replicate
+    const uint64_t npoints,    // points of each replicate
+    const int samples          // points of each thread
   )
 {
+  // --- 1. THE BUCKET AND THE 32-BIT GRID IN SHARED MEMORY ---
   __shared__ gpu_bucket bucket;
   __shared__ grid_float grid;
   __shared__ double block[CUDEFT_MAX_BATCH_K][WARPS_PER_BLOCK];
@@ -674,12 +1543,15 @@ static __global__ void sum_two_loops_32bit(
   clear_shared(&block[0][0], nk*WARPS_PER_BLOCK, t);
   __syncthreads();
 
+  // --- 2. THE SAMPLES OF THIS THREAD ---
+  // One iteration: one point. It is sorted, listed if hard, and its value
+  // at every k is added if easy.
   const uint64_t thread = (uint64_t) blockIdx.x*THREADS_PER_BLOCK + t;
   for (int i=0; i<samples; i++) {
     const uint64_t offset = thread*samples + i;
     const uint64_t idx    = first + offset;
     sample_float sample   = {0.0f};
-    int type = SAMPLE_OUTSIDE;
+    int type = SAMPLE_OUTSIDE;  // SAMPLE_OUTSIDE, SAMPLE_HARD or SAMPLE_EASY
     if (offset < npoints) {
       type = make_sample_float(bucket, grid, lattice, r, idx, &sample);
     }
@@ -688,6 +1560,7 @@ static __global__ void sum_two_loops_32bit(
     if (!__any_sync(WHOLE_WARP, SAMPLE_EASY == type)) {
       continue;
     }
+    // --- 3. THE VALUE AT EVERY ACTIVE k ---
     for (int j=0; j<nk; j++) {
       double value = 0.0;
       if (SAMPLE_EASY == type) {
@@ -702,19 +1575,53 @@ static __global__ void sum_two_loops_32bit(
       }
     }
   }
+  // --- 4. THE TOTALS OF THE BLOCK ---
   add_block(g->sums + r*nk, &block[0][0], nk, t);
 }
 
+// ---------------------------------------------------------------------------
 // The hard samples of the list in 64 bits. blockIdx.x is the only axis.
+//
+// The third stage of the mixed calculation. Each item of the list names a
+// replicate and a point (HARD_R_SHIFT). The thread places the point again in
+// 64 bits and adds its value at every k, with weight 1, to the sum of its
+// replicate.
+//
+// Which items a thread takes. In iteration i, the 128 threads of block b
+// take the 128 items (b*samples + i)*128 + t. Example: with samples = 4,
+// block 0 takes the items 0 ... 127, then 128 ... 255, up to 511, and block
+// 1 starts at 512. The 32 lanes of a warp read 32 neighboring items.
+//
+// One sum for a warp. A warp of sum_two_loops_32bit appends its hard samples
+// next to each other, and all of them belong to one replicate. Neighboring
+// items therefore almost always share their replicate. is_same_r tells the
+// warp whether all its lanes do, and add_listed then needs one atomicAdd
+// for each k instead of 32.
+//
+// A hard sample in range in 32 bits can be just outside the range in 64
+// bits. make_sample_double then returns 0, and the sample adds nothing, as
+// it would in a calculation in 64 bits alone.
+//
+// Side effects: adds to g->sums and g->hits (replicate 0). Thread safety: a
+// stage; its warps add with atomicAdd.
+//
+// Parameters:
+//   spec    - the spectrum in 64 bits
+//   g       - the GPU memory of the bucket, with the list
+//   lattice - steps and shifts of the lattice of this round
+//   nhard   - length of the list
+//   samples - items of each thread: 1, FEW_SAMPLES or MANY_SAMPLES_HARD
+// ---------------------------------------------------------------------------
 static __global__ void sum_two_loops_hard(
-    const spectrum_double spec,
+    const spectrum_double spec,  // the spectrum in 64 bits
     bucket_arrays* g,          // reads bucket, grid and hard, adds to sums and
                                // hits
-    const cudeft_lattice lattice,
+    const cudeft_lattice lattice,  // the lattice of this round
     const unsigned int nhard,  // length of the list
-    const int samples
+    const int samples          // items of each thread
   )
 {
+  // --- 1. THE BUCKET AND THE GRID IN SHARED MEMORY ---
   __shared__ gpu_bucket shared;
   __shared__ cudeft_grid grid;
   const int t    = threadIdx.x;
@@ -725,6 +1632,10 @@ static __global__ void sum_two_loops_hard(
   const cudeft_bucket& bucket = shared.b;
   const int nk                = bucket.nk;
 
+  // --- 2. THE ITEMS OF THIS THREAD ---
+  // One iteration: one item. The value of its sample at every k goes
+  // straight to g->sums, because the items of a block can belong to several
+  // replicates.
   for (int i=0; i<samples; i++) {
     // The threads of a warp take neighboring items, which almost always belong
     // to one replicate.
@@ -734,8 +1645,8 @@ static __global__ void sum_two_loops_hard(
       continue;
     }
     sample_double sample = {0.0};
-    int has_sample = 0;
-    int r          = 0;
+    int has_sample = 0;  // 1 if some k uses the sample
+    int r          = 0;  // its replicate
     if (is_active) {
       const uint64_t item = g->hard[n];
       const uint64_t idx  = item & ((1ULL << HARD_R_SHIFT) - 1ULL);
@@ -758,18 +1669,55 @@ static __global__ void sum_two_loops_hard(
   }
 }
 
+// ---------------------------------------------------------------------------
 // CORRECTION_STEP times the 64-bit minus the 32-bit value of every
 // CORRECTION_STEP-th sample. It removes the bias of the 32-bit sums.
+//
+// The second stage of the mixed calculation. The correction points are
+// idx = first + 64 m, for m = 0 ... ncorrect - 1. first is a multiple of 64,
+// so these are the points whose number is a multiple of 64. Point idx of
+// replicate r adds
+//
+//   64 (f - g),
+//
+// with g its 32-bit value, the one that sum_two_loops_32bit added, and f its
+// 64-bit value. 64 (f - g) over one point in 64 estimates the sum of f - g
+// over all easy points, so the corrected sum has the mean of the 64-bit sum
+// (source/README.md, section The mixed 32-bit and 64-bit calculation).
+//
+// Only easy points. A hard point is already in the sum with its 64-bit
+// value (sum_two_loops_hard), and a point outside is in no sum, so neither
+// needs a correction. make_sample_float sorts the point exactly as in
+// sum_two_loops_32bit. If the 64 bits find the point out of range, f = 0.
+//
+// Example. A chunk of n = 6400 points of each replicate has ncorrect = 100
+// correction points: 0, 64, 128, ... 6336 after first. If 6000 points are
+// easy, the 32-bit sum has 6000 values g, and about 94 easy correction
+// points add 64 (f - g) each.
+//
+// Side effects: adds to g->sums. Thread safety: a stage; its blocks add with
+// atomicAdd.
+//
+// Parameters:
+//   spec       - the spectrum in 64 bits
+//   spec_float - the spectrum in 32 bits
+//   g          - the GPU memory of the bucket
+//   lattice    - steps and shifts of the lattice of this round
+//   first      - first point of the chunk, a multiple of 64
+//   ncorrect   - number of correction points of each replicate
+//   samples    - correction points of each thread, 1 or FEW_SAMPLES
+// ---------------------------------------------------------------------------
 static __global__ void correct_two_loops(
-    const spectrum_double spec,
-    const spectrum_float spec_float,
+    const spectrum_double spec,  // the spectrum in 64 bits
+    const spectrum_float spec_float,  // the spectrum in 32 bits
     bucket_arrays* g,          // reads bucket and both grids, adds to sums
-    const cudeft_lattice lattice,
-    const uint64_t first,
+    const cudeft_lattice lattice,  // the lattice of this round
+    const uint64_t first,      // first point of the chunk
     const uint64_t ncorrect,   // corrected samples of each replicate
-    const int samples
+    const int samples          // correction points of each thread
   )
 {
+  // --- 1. THE BUCKET AND BOTH GRIDS IN SHARED MEMORY ---
   __shared__ gpu_bucket bucket;
   __shared__ cudeft_grid grid;
   __shared__ grid_float grid_32bit;
@@ -785,14 +1733,17 @@ static __global__ void correct_two_loops(
   clear_shared(&block[0][0], nk*WARPS_PER_BLOCK, t);
   __syncthreads();
 
+  // --- 2. THE CORRECTION POINTS OF THIS THREAD ---
+  // One iteration: one correction point in 32 bits and, if it is easy, in
+  // 64 bits; then 64 (f - g) at every k.
   const uint64_t thread = (uint64_t) blockIdx.x*THREADS_PER_BLOCK + t;
   for (int i=0; i<samples; i++) {
     const uint64_t offset = thread*samples + i;
     const uint64_t idx    = first + offset*CORRECTION_STEP;
-    sample_double exact   = {0.0};
-    sample_float sample   = {0.0f};
+    sample_double exact   = {0.0};   // the point in 64 bits
+    sample_float sample   = {0.0f};  // the point in 32 bits
     int type      = SAMPLE_OUTSIDE;
-    int has_exact = 0;
+    int has_exact = 0;               // 1 if some k uses the 64-bit sample
     if (offset < ncorrect) {
       type = make_sample_float(bucket, grid_32bit, lattice, r, idx, &sample);
     }
@@ -818,6 +1769,7 @@ static __global__ void correct_two_loops(
       }
     }
   }
+  // --- 3. THE TOTALS OF THE BLOCK ---
   add_block(g->sums + r*nk, &block[0][0], nk, t);
 }
 
@@ -827,16 +1779,66 @@ static __global__ void correct_two_loops(
 // blockIdx.y is a slot: replicate slot % CUDEFT_NREP of the active triangle
 // slot/CUDEFT_NREP. The variables are ln q, the cosine of q with k1, and the
 // angle of q around k1.
+//
+// One integral for each triangle. A triangle is the integral of one
+// bispectrum, with its own importance grid. Unlike the power spectrum, the
+// sample is the loop momentum q itself, in h/Mpc, on the range from q_min to
+// the cutoff lambda.
+//
+// Example of the slots. With 3 active triangles there are 48 slots. Slot 37
+// is replicate 37 % 16 = 5 of the active triangle 37/16 = 2, the triangle
+// g->active[2] of the group.
+//
+// Each thread adds its samples to one total, and add_threads adds the
+// totals of a block to g->sums[slot]. The layout of the sums is
+// [nactive][CUDEFT_NREP].
 // ============================================================================
 
+// ---------------------------------------------------------------------------
+// The value of one sample of the one-loop bispectrum in 64 bits
+// (source/README.md, section The bispectrum)
+//
+// The variables of the point:
+//   - x[0] gives ln q = ln q_min + lnq_range x[0], with q in h/Mpc;
+//   - x[1] is mu, the cosine of q with k1, in [0, 1];
+//   - x[2] gives the angle phi = pi x[2] of q around k1, in [0, pi].
+// q then has the component q mu along k1, and q sqrt(1 - mu^2) cos(phi) in
+// the plane of the triangle.
+//
+// The spectra at the open momenta. P(|k_i - q|) and P(|k_i + q|) come from
+// ln |k_i -+ q| = 0.5 ln |k_i -+ q|^2. A squared length that is not positive
+// keeps the spectrum 0: its kernels are 0 as well (spt_kernels.h).
+//
+// The volume. front = (ln lambda - ln q_min)/(4 pi^2) holds the measure of
+// d^3q/(2 pi)^3 in these variables, with the halves of mu and phi that
+// sum_diagrams completes (batch_stages.h). With the Jacobian of the grid
+// and q^3 from d^3q = q^3 d ln q d mu d phi:
+//
+//   value = jacobian front q^3 P(q) sum_diagrams.
+//
+// Side effects: writes cell. Thread safety: any thread may call it.
+//
+// Parameters:
+//   spec      - the spectrum in 64 bits
+//   triangle  - the triangle, in h/Mpc
+//   grid      - its importance grid
+//   lnq_range - ln lambda - ln q_min
+//   lattice   - steps and shifts of the lattice
+//   r         - replicate
+//   idx       - number of the point
+//   cell      - output: the cells of the point [3]
+//
+// Returns:
+//   the value of the sample [(Mpc/h)^6]
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ double bispectrum_value_double(
-    const spectrum_double& spec,
-    const cudeft_triangle& triangle,
-    const cudeft_grid& grid,
-    const double lnq_range,
-    const cudeft_lattice& lattice,
-    const int r,
-    const uint64_t idx,
+    const spectrum_double& spec,  // the spectrum in 64 bits
+    const cudeft_triangle& triangle,  // the triangle, in h/Mpc
+    const cudeft_grid& grid,   // its importance grid
+    const double lnq_range,    // ln lambda - ln q_min
+    const cudeft_lattice& lattice,  // steps and shifts of the lattice
+    const int r,               // replicate
+    const uint64_t idx,        // number of the point
     int* cell                  // output: cells of the point [3]
   )
 {
@@ -853,6 +1855,7 @@ static __device__ __forceinline__ double bispectrum_value_double(
   const sides_double sides = make_sides_double(triangle);
   loop_point_double point  = place_loop_point_double(triangle, sides, q2,
                                                      q*s*cphi, q*mu);
+  // One iteration: side i, the spectra at |k_i - q| and |k_i + q|.
   #pragma unroll
   for (int i=0; i<3; i++) {
     if (point.minus2[i] > 0.0) {
@@ -867,16 +1870,54 @@ static __device__ __forceinline__ double bispectrum_value_double(
   return jacobian*(front*(q2*q)*P_q*sum_diagrams_double(sides, point));
 }
 
+// ---------------------------------------------------------------------------
+// The same sample in 32 bits, or the answer that it is hard
+//
 // Returns SAMPLE_HARD without a value, or SAMPLE_EASY. The stages that call it
 // agree, since it uses no 64-bit number.
+//
+// sum_bispectrum_32bit and correct_bispectrum both call it for a correction
+// point, and the correction subtracts the value that the sum added
+// (make_sample_float explains why they must agree).
+//
+// Units of k1. The momenta enter the kernels in units of k1: q_k1 = q/k1,
+// and the sides of triangle_float (structs_cuda.h). sides.k1_2 is set to the
+// literal 1, so that the compiler can drop the multiplications by it. The
+// spectra need the momenta in h/Mpc: ln |k_i -+ q| = ln k1 + 0.5 ln of the
+// squared length in units of k1^2.
+//
+// The hard test (structs_cuda.h): the sample is easy if q lies between 0.015
+// times the shortest side and 45 times the longest side, and every squared
+// length |k_i -+ q|^2 is at least 5e-5 max(q^2, longest side^2).
+//
+// The factor scale. Every spectrum of a side is multiplied by scale, and the
+// sum of the diagrams, which has two such spectra in each term, by
+// inv_scale2 = 1/scale^2 at the end. This keeps the products within the
+// range of a float. A value that is not finite gives 0.
+//
+// Side effects: writes *value. Thread safety: any thread may call it.
+//
+// Parameters:
+//   spec      - the spectrum in 32 bits
+//   triangle  - the triangle in units of k1
+//   grid      - its importance grid in 32 bits
+//   lnq_range - ln lambda - ln q_min
+//   lattice   - steps and shifts of the lattice
+//   r         - replicate
+//   idx       - number of the point
+//   value     - output: the value of an easy sample [(Mpc/h)^6], else 0
+//
+// Returns:
+//   SAMPLE_HARD or SAMPLE_EASY
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ int bispectrum_value_float(
-    const spectrum_float& spec,
-    const triangle_float& triangle,
-    const grid_float& grid,
-    const float lnq_range,
-    const cudeft_lattice& lattice,
-    const int r,
-    const uint64_t idx,
+    const spectrum_float& spec,  // the spectrum in 32 bits
+    const triangle_float& triangle,  // the triangle in units of k1
+    const grid_float& grid,    // its importance grid in 32 bits
+    const float lnq_range,     // ln lambda - ln q_min
+    const cudeft_lattice& lattice,  // steps and shifts of the lattice
+    const int r,               // replicate
+    const uint64_t idx,        // number of the point
     float* value               // output, 0 instead of an infinite value
   )
 {
@@ -895,6 +1936,8 @@ static __device__ __forceinline__ int bispectrum_value_float(
   loop_point_float point = place_loop_point_float(triangle, sides, q2,
                                                   q_k1*s*cphi, q_k1*mu);
 
+  // The hard test: the range of q, then the six squared lengths, all in
+  // units of k1.
   const float least = fmaxf(triangle.k_max2, q2)*HARD_MIN_SIDE2;
   int is_easy = q_k1 >= HARD_MIN_Q*triangle.k_min &&
                 q_k1 <= HARD_MAX_Q*triangle.k_max;
@@ -907,6 +1950,9 @@ static __device__ __forceinline__ int bispectrum_value_float(
     return SAMPLE_HARD;
   }
 
+  // One iteration: side i. The squared lengths are positive here, because
+  // the hard test passed. The spectra take their momenta in h/Mpc, and are
+  // then multiplied by scale.
   #pragma unroll
   for (int i=0; i<3; i++) {
     const float ln_minus = triangle.lnk1 + 0.5f*__logf(point.minus2[i]);
@@ -923,12 +1969,29 @@ static __device__ __forceinline__ int bispectrum_value_float(
   return SAMPLE_EASY;
 }
 
+// ---------------------------------------------------------------------------
 // Add a number of each thread of a block to sum
+//
+// The levels of SUMS OF A BLOCK OF THREADS, for one sum: warp_sum adds the
+// numbers of a warp, lane 0 writes the total to block[warp], and add_block
+// with n = 1 lets thread 0 add the four totals and make one atomicAdd.
+// add_block has a __syncthreads(), so every thread of the block must call
+// this function.
+//
+// Side effects: writes block and adds to *sum. Thread safety: every thread
+// of the block calls it together.
+//
+// Parameters:
+//   sum   - the sum, in GPU memory
+//   block - the totals of the warps, in shared memory [WARPS_PER_BLOCK]
+//   value - the number of this thread
+//   t     - number of the thread in its block
+// ---------------------------------------------------------------------------
 static __device__ __forceinline__ void add_threads(
-    double* sum,
+    double* sum,               // the sum, in GPU memory
     double* block,             // shared [WARPS_PER_BLOCK]
-    const double value,
-    const int t
+    const double value,        // the number of this thread
+    const int t                // number of the thread in its block
   )
 {
   const double total = warp_sum(value);
@@ -938,32 +2001,70 @@ static __device__ __forceinline__ void add_threads(
   add_block(sum, block, 1, t);
 }
 
+// ---------------------------------------------------------------------------
+// The one-loop bispectrum in 64 bits: the points first ... first + npoints -
+// 1 of every slot
+//
+// The steps of the stages of the power spectrum, for one integral:
+//   1. the row blockIdx.y of the launch is the slot; the block finds its
+//      triangle through g->active and copies the three axes of its grid to
+//      shared memory;
+//   2. each thread adds the values of its points (bispectrum_value_double)
+//      to one total in a register;
+//   3. add_threads adds the totals of the block to g->sums[slot].
+// The struct of the triangle is read by every thread from GPU memory into
+// its own registers. All threads of a block read the same bytes, which the
+// cache serves.
+//
+// In a round that adapts the grid, the weight of a sample is value^2. Each
+// triangle has a grid of its own, so no allowed error is needed to compare
+// the integrals: cudeft_refine_axis needs only the shares of the cells.
+//
+// A thread stops at the first point beyond npoints: the loop has no
+// function of the warp, so the lanes may leave it at different times.
+//
+// Side effects: adds to g->sums and, with do_adapt = 1, to g->cells. Thread
+// safety: a stage; its blocks add with atomicAdd.
+//
+// Parameters:
+//   spec      - the spectrum in 64 bits
+//   g         - the GPU memory of the group of triangles
+//   lnq_range - ln lambda - ln q_min
+//   lattice   - steps and shifts of the lattice of this round
+//   first     - first point of each slot
+//   npoints   - number of points of each slot
+//   samples   - points of each thread, FEW_SAMPLES or MANY_SAMPLES
+//   do_adapt  - 1 to fill the cells
+// ---------------------------------------------------------------------------
 static __global__ void sum_bispectrum(
-    const spectrum_double spec,
+    const spectrum_double spec,  // the spectrum in 64 bits
     bispectrum_arrays* g,      // reads triangle, grid and active, adds to sums
                                // and cells
-    const double lnq_range,
-    const cudeft_lattice lattice,
-    const uint64_t first,
-    const uint64_t npoints,
-    const int samples,
+    const double lnq_range,    // ln lambda - ln q_min
+    const cudeft_lattice lattice,  // the lattice of this round
+    const uint64_t first,      // first point of each slot
+    const uint64_t npoints,    // points of each slot
+    const int samples,         // points of each thread
     const int do_adapt         // 1 to fill cells
   )
 {
+  // --- 1. THE TRIANGLE AND ITS GRID ---
   __shared__ cudeft_grid grid;
   __shared__ double block[WARPS_PER_BLOCK];
   __shared__ double cells[3*CUDEFT_GRID_NCELLS];
   const int t    = threadIdx.x;
   const int slot = blockIdx.y;
-  const int a    = slot/CUDEFT_NREP;
-  const int r    = slot % CUDEFT_NREP;
+  const int a    = slot/CUDEFT_NREP;  // the active triangle
+  const int r    = slot % CUDEFT_NREP;  // the replicate
   const cudeft_triangle triangle = g->in.triangle[g->active[a]];
   load_shared(&grid, &g->in.grid[g->active[a]], 3*sizeof(grid.edge[0]), t);
   clear_shared(cells, do_adapt ? 3*CUDEFT_GRID_NCELLS : 0, t);
   __syncthreads();
 
+  // --- 2. THE SAMPLES OF THIS THREAD ---
+  // One iteration: one point and its value; its weight goes to the cells.
   const uint64_t thread = (uint64_t) blockIdx.x*THREADS_PER_BLOCK + t;
-  double total = 0.0;
+  double total = 0.0;  // sum of the values of this thread
   for (int i=0; i<samples; i++) {
     const uint64_t offset = thread*samples + i;
     if (offset >= npoints) {
@@ -980,38 +2081,68 @@ static __global__ void sum_bispectrum(
       }
     }
   }
+  // --- 3. THE TOTALS OF THE BLOCK ---
   add_threads(&g->sums[slot], block, total, t);
   if (do_adapt) {
     add_block_cells(g->cells + a*3*CUDEFT_GRID_NCELLS, cells, 3, t);
   }
 }
 
+// ---------------------------------------------------------------------------
 // The same in 32 bits. The hard samples go to the list g->hard instead. The
 // launch bounds give the compiler the registers for three blocks at a time.
+//
+// The first stage of the mixed calculation of the bispectrum
+// (add_bispectrum_mixed). An easy sample adds its 32-bit value to the total
+// of the thread, with weight 1. A hard sample adds 0 and is listed with the
+// item (slot << 40) | idx, for sum_bispectrum_hard. Every lane runs all
+// iterations, also beyond npoints, because append_hard needs all 32 lanes.
+//
+// __launch_bounds__(THREADS_PER_BLOCK, 3) tells the compiler that a block has
+// at most 128 threads and that 3 blocks should fit on one core of the GPU at
+// once. The compiler then limits the registers of a thread to the number
+// that allows this occupancy.
+//
+// Side effects: adds to g->sums, appends to g->hard and raises g->nhard.
+// Thread safety: a stage; its blocks add with atomicAdd.
+//
+// Parameters:
+//   spec      - the spectrum in 32 bits
+//   g         - the GPU memory of the group of triangles
+//   lnq_range - ln lambda - ln q_min, rounded to a float
+//   lattice   - steps and shifts of the lattice of this round
+//   first     - first point of each slot
+//   npoints   - number of points of each slot, at most the chunk of
+//               add_bispectrum_mixed
+//   samples   - points of each thread, FEW_SAMPLES or MANY_SAMPLES
+// ---------------------------------------------------------------------------
 static __global__ __launch_bounds__(THREADS_PER_BLOCK, 3)
 void sum_bispectrum_32bit(
-    const spectrum_float spec,
+    const spectrum_float spec,  // the spectrum in 32 bits
     bispectrum_arrays* g,      // reads triangle_32bit, grid_32bit and active,
                                // adds to sums, hard and nhard
-    const float lnq_range,
-    const cudeft_lattice lattice,
-    const uint64_t first,
-    const uint64_t npoints,
-    const int samples
+    const float lnq_range,     // ln lambda - ln q_min
+    const cudeft_lattice lattice,  // the lattice of this round
+    const uint64_t first,      // first point of each slot
+    const uint64_t npoints,    // points of each slot
+    const int samples          // points of each thread
   )
 {
+  // --- 1. THE TRIANGLE AND ITS GRID IN 32 BITS ---
   __shared__ grid_float grid;
   __shared__ double block[WARPS_PER_BLOCK];
   const int t    = threadIdx.x;
   const int slot = blockIdx.y;
-  const int i_triangle = g->active[slot/CUDEFT_NREP];
+  const int i_triangle = g->active[slot/CUDEFT_NREP];  // its number in g->in
   const int r          = slot % CUDEFT_NREP;
   const triangle_float triangle = g->in.triangle_32bit[i_triangle];
   load_shared(&grid, &g->in.grid_32bit[i_triangle], 3*sizeof(grid.edge[0]), t);
   __syncthreads();
 
+  // --- 2. THE SAMPLES OF THIS THREAD ---
+  // One iteration: one point, its 32-bit value if easy, its item if hard.
   const uint64_t thread = (uint64_t) blockIdx.x*THREADS_PER_BLOCK + t;
-  double total = 0.0;
+  double total = 0.0;  // sum of the 32-bit values of this thread
   for (int i=0; i<samples; i++) {
     const uint64_t offset = thread*samples + i;
     const uint64_t idx    = first + offset;
@@ -1026,23 +2157,43 @@ void sum_bispectrum_32bit(
                 ((uint64_t) slot << HARD_SLOT_SHIFT) | idx, g->hard, &g->nhard,
                 t % WARP);
   }
+  // --- 3. THE TOTALS OF THE BLOCK ---
   add_threads(&g->sums[slot], block, total, t);
 }
 
+// ---------------------------------------------------------------------------
 // The hard samples of the list in 64 bits, one in each thread
+//
+// The third stage of the mixed calculation of the bispectrum. Thread n takes
+// item n of the list: its slot gives the triangle and the replicate, and its
+// lower bits the point. The triangle and its grid are read from GPU memory,
+// not copied to shared memory, because the items of one block can belong to
+// different triangles. add_listed adds the 64-bit value to g->sums[slot],
+// with one atomicAdd for the warp when all its lanes share the slot.
+//
+// Side effects: adds to g->sums. Thread safety: a stage; its warps add with
+// atomicAdd.
+//
+// Parameters:
+//   spec      - the spectrum in 64 bits
+//   g         - the GPU memory of the group of triangles, with the list
+//   lnq_range - ln lambda - ln q_min
+//   lattice   - steps and shifts of the lattice of this round
+//   nhard     - length of the list
+// ---------------------------------------------------------------------------
 static __global__ void sum_bispectrum_hard(
-    const spectrum_double spec,
+    const spectrum_double spec,  // the spectrum in 64 bits
     bispectrum_arrays* g,      // reads triangle, grid, active and hard, adds
                                // to sums
-    const double lnq_range,
-    const cudeft_lattice lattice,
+    const double lnq_range,    // ln lambda - ln q_min
+    const cudeft_lattice lattice,  // the lattice of this round
     const unsigned int nhard   // length of the list
   )
 {
   const unsigned int n = blockIdx.x*THREADS_PER_BLOCK + threadIdx.x;
   const int is_active  = (n < nhard);
-  double value = 0.0;
-  int slot     = 0;
+  double value = 0.0;  // the 64-bit value of item n
+  int slot     = 0;    // its slot
   if (is_active) {
     const uint64_t item = g->hard[n];
     const uint64_t idx  = item & ((1ULL << HARD_SLOT_SHIFT) - 1ULL);
@@ -1059,19 +2210,45 @@ static __global__ void sum_bispectrum_hard(
   add_listed(&g->sums[slot], value, is_same_slot, threadIdx.x % WARP);
 }
 
+// ---------------------------------------------------------------------------
 // See correct_two_loops.
+//
+// The second stage of the mixed calculation of the bispectrum: the
+// correction points idx = first + 64 m of each slot. An easy point adds
+// 64 (f - g) to the total of its thread, with f its 64-bit and g its 32-bit
+// value. A hard point adds nothing, because sum_bispectrum_hard adds its
+// 64-bit value. The bispectrum has no points outside the range: every q of
+// the variables lies between q_min and lambda.
+//
+// lnq_range is rounded to a float here, as add_bispectrum_mixed rounds it
+// for sum_bispectrum_32bit, so that both stages compute the same g.
+//
+// Side effects: adds to g->sums. Thread safety: a stage; its blocks add with
+// atomicAdd.
+//
+// Parameters:
+//   spec       - the spectrum in 64 bits
+//   spec_float - the spectrum in 32 bits
+//   g          - the GPU memory of the group of triangles
+//   lnq_range  - ln lambda - ln q_min
+//   lattice    - steps and shifts of the lattice of this round
+//   first      - first point of the chunk, a multiple of 64
+//   ncorrect   - number of correction points of each slot
+//   samples    - correction points of each thread, 1 or FEW_SAMPLES
+// ---------------------------------------------------------------------------
 static __global__ void correct_bispectrum(
-    const spectrum_double spec,
-    const spectrum_float spec_float,
+    const spectrum_double spec,  // the spectrum in 64 bits
+    const spectrum_float spec_float,  // the spectrum in 32 bits
     bispectrum_arrays* g,      // reads the triangles and grids in both
                                // precisions and active, adds to sums
-    const double lnq_range,
-    const cudeft_lattice lattice,
-    const uint64_t first,
+    const double lnq_range,    // ln lambda - ln q_min
+    const cudeft_lattice lattice,  // the lattice of this round
+    const uint64_t first,      // first point of the chunk
     const uint64_t ncorrect,   // corrected samples of each replicate
-    const int samples
+    const int samples          // correction points of each thread
   )
 {
+  // --- 1. THE TRIANGLE AND ITS GRIDS IN BOTH PRECISIONS ---
   __shared__ cudeft_grid grid;
   __shared__ grid_float grid_32bit;
   __shared__ double block[WARPS_PER_BLOCK];
@@ -1086,8 +2263,9 @@ static __global__ void correct_bispectrum(
               3*sizeof(grid_32bit.edge[0]), t);
   __syncthreads();
 
+  // --- 2. THE CORRECTION POINTS OF THIS THREAD ---
   const uint64_t thread = (uint64_t) blockIdx.x*THREADS_PER_BLOCK + t;
-  double total = 0.0;
+  double total = 0.0;  // sum of 64 (f - g) over the points of this thread
   for (int i=0; i<samples; i++) {
     const uint64_t offset = thread*samples + i;
     if (offset >= ncorrect) {
@@ -1104,6 +2282,7 @@ static __global__ void correct_bispectrum(
       total += (double) CORRECTION_STEP*(exact - (double) value);
     }
   }
+  // --- 3. THE TOTALS OF THE BLOCK ---
   add_threads(&g->sums[slot], block, total, t);
 }
 
@@ -1112,10 +2291,43 @@ static __global__ void correct_bispectrum(
 //
 // Every int function returns CUDEFT_OK, or CUDEFT_ERROR after log_error wrote
 // the reason, if its comment does not say otherwise.
+//
+// Chains of calls. CUDEFT_OK is 0 and CUDEFT_ERROR is 1, so a chain such as
+//
+//   if (upload(...) || clear(...) || wait_for(s)) { return CUDEFT_ERROR; }
+//
+// stops at the first call that fails: || evaluates from left to right and
+// stops at the first nonzero value. The calls of a chain go into one stream,
+// so they also run on the GPU in this order.
+//
+// The functions of this section run on the processor. Those that take a
+// gpu_state work in its stream, and one worker calls them for its own state.
 // ============================================================================
 
+// ---------------------------------------------------------------------------
+// Report an error of CUDA
+//
+// The message names the action of the caller and CUDA's own description of
+// the error, for example
+//
+//   cudeft CUDA: allocating the memory failed: out of memory
+//
+// log_error writes it to stderr, and the caller returns CUDEFT_ERROR, which
+// Python raises as ValueError (source/cuda/README.md, FAQ: What does a CUDA
+// error message mean?).
+//
+// Side effects: writes the message with log_error for an error. Thread
+// safety: any processor thread may call it.
+//
+// Parameters:
+//   error  - return value of a CUDA call
+//   action - what the call did, for the message
+//
+// Returns:
+//   CUDEFT_OK for cudaSuccess, else CUDEFT_ERROR
+// ---------------------------------------------------------------------------
 static int failed(             // CUDEFT_ERROR after an error of CUDA
-    const cudaError_t error,
+    const cudaError_t error,   // return value of a CUDA call
     const char* action         // what the call did, for the message
   )
 {
@@ -1126,11 +2338,40 @@ static int failed(             // CUDEFT_ERROR after an error of CUDA
   return CUDEFT_ERROR;
 }
 
+// ---------------------------------------------------------------------------
+// upload, download and clear: the copies of a worker, in its stream
+//
+// One stream. upload copies bytes from the processor to the GPU, download
+// from the GPU to the processor, and clear sets bytes of the GPU to zero.
+// All three put their work into the stream of the worker and return at
+// once (cudaMemcpyAsync, cudaMemsetAsync). The GPU executes the work in the
+// order of the stream, between the stages before and after it.
+//
+// When the bytes arrive. The arrays of the processor are ordinary memory.
+// The code waits (wait_for) before it reads the target of a download, and
+// before it changes the source of an upload of the same round.
+//
+// The messages. Each function has one message, after its most common use:
+// "copying the input", "copying the sums" and "clearing the sums". download
+// also copies the cells and the length of the list, and clear also clears
+// the cells, the hits and the length of the list.
+//
+// Side effects: queue a copy or a fill of GPU memory. Thread safety: one
+// worker calls them for its own state.
+//
+// Parameters:
+//   s      - the worker, for its stream
+//   target - the destination: GPU memory for upload and clear, processor
+//            memory for download
+//   source - the origin: processor memory for upload, GPU memory for
+//            download
+//   bytes  - number of bytes
+// ---------------------------------------------------------------------------
 static int upload(
-    gpu_state* s,
+    gpu_state* s,              // the worker, for its stream
     void* target,              // on the GPU
-    const void* source,
-    const size_t bytes
+    const void* source,        // on the processor
+    const size_t bytes         // number of bytes
   )
 {
   return failed(cudaMemcpyAsync(target, source, bytes, cudaMemcpyHostToDevice,
@@ -1138,10 +2379,10 @@ static int upload(
 }
 
 static int download(           // target is complete after wait_for
-    gpu_state* s,
-    void* target,
+    gpu_state* s,              // the worker, for its stream
+    void* target,              // on the processor
     const void* source,        // on the GPU
-    const size_t bytes
+    const size_t bytes         // number of bytes
   )
 {
   return failed(cudaMemcpyAsync(target, source, bytes, cudaMemcpyDeviceToHost,
@@ -1149,36 +2390,90 @@ static int download(           // target is complete after wait_for
 }
 
 static int clear(
-    gpu_state* s,
+    gpu_state* s,              // the worker, for its stream
     void* target,              // on the GPU
-    const size_t bytes
+    const size_t bytes         // number of bytes
   )
 {
   return failed(cudaMemsetAsync(target, 0, bytes, s->stream),
                 "clearing the sums");
 }
 
+// ---------------------------------------------------------------------------
+// Wait until the GPU has finished all work of the stream of s
+//
+// cudaStreamSynchronize returns when every launch and copy before it in the
+// stream is done. An error that a stage met while it ran shows here, so the
+// message "adding the samples failed" can stand for any stage of the round.
+//
+// Side effects: blocks the calling thread. Thread safety: one worker calls
+// it for its own state.
+//
+// Parameters:
+//   s - the worker
+// ---------------------------------------------------------------------------
 static int wait_for(gpu_state* s)
 {
   return failed(cudaStreamSynchronize(s->stream), "adding the samples");
 }
 
+// ---------------------------------------------------------------------------
+// The error of the last launch of the calling thread
+//
+// A launch has no return value. A wrong configuration, such as a grid of 0
+// blocks, or a GPU for which the build has no code, shows only in
+// cudaGetLastError, which also resets it.
+//
+// Side effects: resets the last error of CUDA in this thread. Thread safety:
+// any processor thread may call it, for its own launches.
+//
+// Parameters: none
+// ---------------------------------------------------------------------------
 static int check_launch(void)  // a launch reports its error only here
 {
   return failed(cudaGetLastError(), "starting a stage");
 }
 
+// ---------------------------------------------------------------------------
 // Blocks for n points with the given number of samples in each thread
+//
+// A block of THREADS_PER_BLOCK threads covers 128 x samples points, so n
+// points need n/(128 x samples) blocks, rounded up. Example: n = 16384
+// points and samples = 4 give 16384/512 = 32 blocks; n = 600 gives 2 blocks,
+// whose threads 600/4 = 150 ... 255 have no point. The callers never pass
+// n = 0, which would give a grid of 0 blocks.
+//
+// Side effects: none. Thread safety: any thread may call it.
+//
+// Parameters:
+//   n       - number of points, or of items of a list
+//   samples - points of each thread
+//
+// Returns:
+//   the number of blocks
+// ---------------------------------------------------------------------------
 static unsigned int blocks(
-    const uint64_t n,
-    const int samples
+    const uint64_t n,          // number of points
+    const int samples          // points of each thread
   )
 {
   const uint64_t per_block = (uint64_t) THREADS_PER_BLOCK*samples;
   return (unsigned int) ((n + per_block - 1)/per_block);
 }
 
+// ---------------------------------------------------------------------------
 // The 32-bit fields of a bucket
+//
+// Copies ln k, the range of ln r and the limits of ln q of bucket->b to
+// float, and adds ln P(k). P(k) is floored at MIN_SPECTRUM, so that ln P(k)
+// is finite where P(k) = 0. Call it after every cudeft_fill_bucket.
+//
+// Side effects: writes the 32-bit fields of *bucket. Thread safety: any
+// processor thread may call it for its own bucket.
+//
+// Parameters:
+//   bucket - input: b; output: the 32-bit fields
+// ---------------------------------------------------------------------------
 static void complete_bucket(gpu_bucket* bucket)
 {
   const cudeft_bucket* b = &bucket->b;
@@ -1193,9 +2488,21 @@ static void complete_bucket(gpu_bucket* bucket)
   bucket->log_cutoff = (float) b->log_cutoff;
 }
 
+// ---------------------------------------------------------------------------
+// The importance grid rounded to 32 bits, for the 32-bit stages. All
+// CUDEFT_MAX_NDIM axes are copied, also those that the integral does not
+// use.
+//
+// Side effects: writes *out. Thread safety: any processor thread may call
+// it.
+//
+// Parameters:
+//   grid - the grid in 64 bits
+//   out  - output: the grid in 32 bits
+// ---------------------------------------------------------------------------
 static void make_grid_float(
-    const cudeft_grid* grid,
-    grid_float* out
+    const cudeft_grid* grid,   // the grid in 64 bits
+    grid_float* out            // output: the grid in 32 bits
   )
 {
   for (int d=0; d<CUDEFT_MAX_NDIM; d++) {
@@ -1205,11 +2512,31 @@ static void make_grid_float(
   }
 }
 
+// ---------------------------------------------------------------------------
 // The triangle in units of k1. The spectra are divided by the sum of the three
 // P(k_i), at least 1, which keeps their products within the range of a float.
+//
+// The units (triangle_float of structs_cuda.h):
+//   - lengths are divided by k1, squares and dot products by k1^2;
+//   - the spectra P_i and the factors of F_3 carry scale or scale^2, with
+//     scale = 1/max(1, P1 + P2 + P3);
+//   - k_min and k_max are the shortest and the longest of the three sides,
+//     in units of k1. k1 itself is 1, so k_min <= 1 <= k_max.
+//
+// Example. k1 = 0.1, k2 = 0.05 and k3 = 0.12 h/Mpc give k_min = 0.5 and
+// k_max = 1.2. With P1 + P2 + P3 = 40000 (Mpc/h)^3, scale = 2.5e-5, and a
+// product P1 P2 near 1e8 becomes near 0.06.
+//
+// Side effects: writes *out. Thread safety: any processor thread may call
+// it.
+//
+// Parameters:
+//   t   - the triangle in 64 bits, in h/Mpc
+//   out - output: the triangle in 32 bits
+// ---------------------------------------------------------------------------
 static void make_triangle_float(
-    const cudeft_triangle* t,
-    triangle_float* out
+    const cudeft_triangle* t,  // the triangle in 64 bits
+    triangle_float* out        // output: the triangle in 32 bits
   )
 {
   const double inv_k  = 1.0/t->k1;
@@ -1217,8 +2544,8 @@ static void make_triangle_float(
   const double P_sum  = t->P1 + t->P2 + t->P3;
   const double scale  = 1.0/((P_sum > 1.0) ? P_sum : 1.0);
   const double scale2 = scale*scale;
-  double k_min = (t->k2 < t->k3) ? t->k2*inv_k : t->k3*inv_k;
-  double k_max = (t->k2 > t->k3) ? t->k2*inv_k : t->k3*inv_k;
+  double k_min = (t->k2 < t->k3) ? t->k2*inv_k : t->k3*inv_k;  // shortest
+  double k_max = (t->k2 > t->k3) ? t->k2*inv_k : t->k3*inv_k;  // longest
   k_min = (k_min < 1.0) ? k_min : 1.0;
   k_max = (k_max > 1.0) ? k_max : 1.0;
   out->k2x        = (float) (t->k2x*inv_k);
@@ -1248,11 +2575,31 @@ static void make_triangle_float(
   out->k_max2     = (float) (k_max*k_max);
 }
 
+// ---------------------------------------------------------------------------
 // Adapt the grid to the weights of its cells. The two radial variables of two
 // loops are alike and share one axis.
+//
+// The same steps as in integrate of batch.c. cudeft_refine_axis smooths the
+// weights of the 64 cells of one axis, damps them and moves the edges so
+// that each cell gets an equal share (source/README.md, section The
+// importance grid).
+//
+// One axis for ln r1 and ln r2. At two loops (ndim = 5), the axes 0 and 1
+// sample ln r_a and ln r_b, which place_momenta sorts. The two variables
+// are alike, so their weights are averaged, axis 0 is refined, and axis 1
+// takes its edges. The other axes are refined one by one.
+//
+// Side effects: changes the edges of *grid. Thread safety: any processor
+// thread may call it for its own grid.
+//
+// Parameters:
+//   grid  - input and output: the importance grid
+//   ndim  - number of variables: 2, 3 or 5
+//   cells - the weights of the cells of the last round [ndim][64]
+// ---------------------------------------------------------------------------
 static void adapt_grid(
-    cudeft_grid* grid,
-    const int ndim,
+    cudeft_grid* grid,         // input and output: the importance grid
+    const int ndim,            // number of variables: 2, 3 or 5
     const double* cells        // [ndim][CUDEFT_GRID_NCELLS]
   )
 {
@@ -1272,21 +2619,64 @@ static void adapt_grid(
   }
 }
 
+// ---------------------------------------------------------------------------
 // Add the sums of a round to the totals, and drop the integrals whose error is
 // allowed from the active ones. Returns the points of the next round.
+//
+// The layout of sums. The sum of active integral a and replicate r is
+// sums[a*integral_step + r*replicate_step]:
+//   - a bucket has [CUDEFT_NREP][nactive]: integral_step 1, replicate_step
+//     nactive;
+//   - a group of triangles has [nactive][CUDEFT_NREP]: integral_step
+//     CUDEFT_NREP, replicate_step 1.
+//
+// One iteration: active integral a, the integral i = x->active[a]. It adds
+// the sums of the round to the totals of i, computes the mean and its error
+// from the 16 replicates (cudeft_replicate_error), and compares the error
+// with the allowed error max(epsrel |value|, epsabs) (source/README.md,
+// section Replicates and errors).
+//
+// When an integral leaves. It leaves the active list if its error is
+// allowed and it counts as sampled. With hits, an integral with zero error
+// counts as sampled only if some sample of replicate 0 had a nonzero value:
+// a region that no sample has reached yet stays active. Without hits (the
+// bispectrum), every integral counts as sampled.
+//
+// The size of the next round. The excess of an integral that stays is its
+// error over its allowed error, or CUDEFT_NO_ERROR_EXCESS if it allows no
+// error. The largest excess sets the growth of the next round:
+// cudeft_next_goal multiplies done by 2, 4 or 8, at most up to max_points
+// (source/README.md, section Rounds).
+//
+// Side effects: changes x: totals, results and the active list. Thread
+// safety: any processor thread may call it for its own set.
+//
+// Parameters:
+//   x              - input and output: the integrals
+//   sums           - the sums of this round, of the active integrals
+//   integral_step  - distance of two integrals in sums
+//   replicate_step - distance of two replicates in sums
+//   hits           - samples with a nonzero value [x->nactive], or NULL
+//   epsrel         - allowed relative error
+//   done           - points of each replicate so far, this round included
+//   max_points     - largest number of points of each replicate
+//
+// Returns:
+//   the number of points of each replicate after the next round
+// ---------------------------------------------------------------------------
 static uint64_t finish_round(
-    integral_set* x,
+    integral_set* x,           // input and output: the integrals
     const double* sums,        // of the active integrals and replicates
     const int integral_step,   // distance of two integrals in sums
     const int replicate_step,  // distance of two replicates
     const unsigned int* hits,  // nonzero samples [x->nactive], or NULL
-    const double epsrel,
+    const double epsrel,       // allowed relative error
     const uint64_t done,       // points of each replicate so far
-    const uint64_t max_points
+    const uint64_t max_points  // largest number of points of a replicate
   )
 {
-  double max_excess = 0.0;
-  int nnext = 0;
+  double max_excess = 0.0;  // largest error/allowed error that stays
+  int nnext = 0;            // integrals that stay active
   for (int a=0; a<x->nactive; a++) {
     const int i = x->active[a];
     for (int r=0; r<CUDEFT_NREP; r++) {
@@ -1310,11 +2700,31 @@ static uint64_t finish_round(
   return cudeft_next_goal(done, max_excess, max_points);
 }
 
+// ---------------------------------------------------------------------------
 // Rows of the spectrum for the GPU: nrows double2, then nrows float2. NULL if
 // there is no memory.
+//
+// One processor array in the layout of the GPU memory (gpu_state), so that
+// open_state copies it with one upload:
+//   - row[i] = (P_i, slope_i) for linear_spectrum_double;
+//   - then (ln P_i, slope_i) in 32 bits for ln_spectrum_float.
+// slope_i is d ln P/d ln k from row i to row i + 1 (cudeft_spectrum_init).
+// make_double2(x, y) and make_float2(x, y) build the pairs. The caller frees
+// the array with free.
+//
+// Side effects: allocates the array. Thread safety: any processor thread
+// may call it.
+//
+// Parameters:
+//   table - the input spectrum
+//   nrows - number of rows
+//
+// Returns:
+//   the rows, or NULL if malloc fails
+// ---------------------------------------------------------------------------
 static double2* make_spectrum_rows(
-    const cudeft_spectrum* table,
-    const int nrows
+    const cudeft_spectrum* table,  // the input spectrum
+    const int nrows            // number of rows
   )
 {
   const size_t bytes = (size_t) nrows*(sizeof(double2) + sizeof(float2));
@@ -1331,6 +2741,19 @@ static double2* make_spectrum_rows(
   return row;
 }
 
+// ---------------------------------------------------------------------------
+// Release the stream and the memory of a worker
+//
+// Safe after a failed open_state: open_state sets every member to zero
+// first, and only the members that exist are released. The errors of both
+// calls are joined with |, so either one gives CUDEFT_ERROR.
+//
+// Side effects: destroys s->stream and frees s->memory. Thread safety: the
+// worker calls it for its own state.
+//
+// Parameters:
+//   s - the worker
+// ---------------------------------------------------------------------------
 static int close_state(gpu_state* s)
 {
   int status = CUDEFT_OK;
@@ -1343,20 +2766,51 @@ static int close_state(gpu_state* s)
   return status;
 }
 
+// ---------------------------------------------------------------------------
 // Memory, stream and spectrum of one worker. close_state releases them, also
 // after an error.
+//
+// The steps:
+//   1. cudaGetLastError clears an error that an earlier call left in this
+//      thread, so that check_launch reports only the launches of this call;
+//   2. cudaSetDevice makes gpu the GPU of the calling thread. CUDA keeps the
+//      current GPU for each processor thread, so each worker sets its own;
+//   3. cudaDeviceGetAttribute asks for the ratio of the 32-bit to the 64-bit
+//      speed; a ratio of SLOW_DOUBLE_RATIO or more sets slow_double;
+//   4. cudaMalloc reserves one block: the arrays of bytes, rounded up to a
+//      multiple of 256 bytes, then the rows of the spectrum;
+//   5. cudaStreamCreateWithFlags makes the stream of the worker. The flag
+//      cudaStreamNonBlocking makes it independent of the default stream of
+//      CUDA, which otherwise synchronizes with every other stream;
+//   6. the spectrum structs point into the block, and upload copies the
+//      rows.
+//
+// Example of the block. bytes = 18000 and nrows = 1000 give rows_start =
+// 18176 and rows_bytes = 24000: a block of 42176 bytes.
+//
+// Side effects: allocates GPU memory and a stream, and queues the copy of
+// the rows. Thread safety: each worker calls it for its own state.
+//
+// Parameters:
+//   s     - output: the worker
+//   gpu   - number of the GPU, 0 ... number of GPUs - 1
+//   bytes - size of bucket_arrays or bispectrum_arrays that the call needs
+//   table - the input spectrum
+//   row   - its rows, from make_spectrum_rows
+//   nrows - number of rows
+// ---------------------------------------------------------------------------
 static int open_state(
     gpu_state* s,              // output
-    const int gpu,
+    const int gpu,             // number of the GPU
     const size_t bytes,        // of the arrays
-    const cudeft_spectrum* table,
+    const cudeft_spectrum* table,  // the input spectrum
     const double2* row,        // see make_spectrum_rows
-    const int nrows
+    const int nrows            // number of rows
   )
 {
   const size_t rows_start = (bytes + 255)/256*256;  // aligned for double2
   const size_t rows_bytes = (size_t) nrows*(sizeof(double2) + sizeof(float2));
-  int ratio = 0;
+  int ratio = 0;  // 32-bit operations in the time of one 64-bit operation
   memset(s, 0, sizeof(*s));
   cudaGetLastError();  // clears the error of an earlier call
   if (failed(cudaSetDevice(gpu), "selecting the GPU") ||
@@ -1386,24 +2840,47 @@ static int open_state(
 
 // ============================================================================
 // [SECTION] THE POWER SPECTRUM
+//
+// The processor side of p_mm: a worker computes whole buckets, round by
+// round, as integrate of batch.c does. The GPU adds the samples of a round
+// to g->sums; the processor reads the sums once per round, computes the
+// errors and decides on the next round.
 // ============================================================================
 
+// ---------------------------------------------------------------------------
 // Start the 64-bit sums of the points first ... first + npoints - 1. do_adapt
 // is 1 in the rounds that adapt the grid.
+//
+// One launch of sum_one_loop (terms "1" and "quad") or sum_two_loops (term
+// "2"), with one row of blocks for each of the 16 replicates. A large round
+// gives each thread MANY_SAMPLES points, a small one FEW_SAMPLES
+// (structs_cuda.h). The launch returns at once; the caller waits later.
+//
+// Side effects: queues a stage in the stream of s. Thread safety: one worker
+// calls it for its own state.
+//
+// Parameters:
+//   s        - the worker
+//   term     - CUDEFT_PMM_1LOOP, CUDEFT_PMM_QUAD or CUDEFT_PMM_2LOOP
+//   lattice  - the lattice of this round
+//   first    - first point of each replicate
+//   npoints  - number of points of each replicate, at least 1
+//   do_adapt - 1 to fill the cells, 0 to fill the hits
+// ---------------------------------------------------------------------------
 static int start_sum(
-    gpu_state* s,
-    const int term,
-    const cudeft_lattice& lattice,
-    const uint64_t first,
-    const uint64_t npoints,
-    const int do_adapt
+    gpu_state* s,              // the worker
+    const int term,            // CUDEFT_PMM_*
+    const cudeft_lattice& lattice,  // the lattice of this round
+    const uint64_t first,      // first point of each replicate
+    const uint64_t npoints,    // points of each replicate
+    const int do_adapt         // 1 to fill cells, 0 to fill hits
   )
 {
   bucket_arrays* g    = (bucket_arrays*) s->memory;
   const int is_2loop  = (CUDEFT_PMM_2LOOP == term);
   const uint64_t many = is_2loop ? MANY_POINTS : MANY_POINTS_ONE_LOOP;
   const int samples   = (npoints >= many) ? MANY_SAMPLES : FEW_SAMPLES;
-  const dim3 grid(blocks(npoints, samples), CUDEFT_NREP);
+  const dim3 grid(blocks(npoints, samples), CUDEFT_NREP);  // [x][replicate]
   if (is_2loop) {
     sum_two_loops<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(
       s->spec, g, lattice, first, npoints, samples, do_adapt);
@@ -1415,13 +2892,50 @@ static int start_sum(
   return check_launch();
 }
 
+// ---------------------------------------------------------------------------
 // The same sums of two loops in 32 bits, corrected by every CORRECTION_STEP-th
 // sample in both precisions. The samples that need 64 bits go to a list. A
 // chunk has at most as many samples as the list has places.
+//
+// The chunks. A round is cut into chunks of at most max_chunk =
+// MAX_HARD/16/64*64 = 131072 points of each replicate: 16 x 131072 = 2^21
+// samples, as many as the list holds. max_chunk is a multiple of 64, so
+// every chunk starts at a multiple of 64. Example: npoints = 300032 gives
+// chunks of 131072, 131072 and 37888 points.
+//
+// The steps of one chunk, all in the stream of the worker:
+//   1. clear the length of the list;
+//   2. sum_two_loops_32bit: every point in 32 bits; the easy ones add their
+//      values, the hard ones are listed;
+//   3. correct_two_loops: 64 (f - g) of the n/64 correction points;
+//   4. download the length of the list, and wait: the processor needs it to
+//      size the next launch;
+//   5. sum_two_loops_hard: the listed samples in 64 bits.
+// The three stages add to the same sums g->sums, so the round adds the
+// corrected sum of every replicate (source/README.md, section The mixed
+// 32-bit and 64-bit calculation).
+//
+// The threads of step 5. A long list gives each thread more items: 1 below
+// SOME_HARD, FEW_SAMPLES from SOME_HARD on, MANY_SAMPLES_HARD from MANY_HARD
+// on.
+//
+// The list of one chunk is used before the next chunk clears it: the stream
+// runs step 5 of one chunk before step 1 of the next.
+//
+// Side effects: queues the stages and adds to g->sums and g->hits. Thread
+// safety: one worker calls it for its own state.
+//
+// Parameters:
+//   s       - the worker
+//   lattice - the lattice of this round
+//   first   - first point of each replicate, a multiple of 64
+//   npoints - number of points of each replicate, a multiple of 64
+//   nhard   - output: the number of hard samples of the round, all chunks
+// ---------------------------------------------------------------------------
 static int add_two_loops_mixed(
-    gpu_state* s,
-    const cudeft_lattice& lattice,
-    const uint64_t first,
+    gpu_state* s,              // the worker
+    const cudeft_lattice& lattice,  // the lattice of this round
+    const uint64_t first,      // first point of each replicate
     const uint64_t npoints,    // a multiple of CORRECTION_STEP
     uint64_t* nhard            // output: number of listed samples
   )
@@ -1430,24 +2944,29 @@ static int add_two_loops_mixed(
   const uint64_t max_chunk = MAX_HARD/CUDEFT_NREP/CORRECTION_STEP
                              *CORRECTION_STEP;
   *nhard = 0;
+  // One iteration: one chunk, steps 1 to 5.
   for (uint64_t offset=0; offset<npoints; offset+=max_chunk) {
     const uint64_t start = first + offset;
     const uint64_t left  = npoints - offset;
     const uint64_t n     = (left < max_chunk) ? left : max_chunk;
     const int samples    = (n >= MANY_POINTS) ? MANY_SAMPLES : FEW_SAMPLES;
     const dim3 grid(blocks(n, samples), CUDEFT_NREP);
+    // 1. and 2.: an empty list, then every point in 32 bits
     if (clear(s, &g->nhard, sizeof(g->nhard))) {
       return CUDEFT_ERROR;
     }
     sum_two_loops_32bit<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(
       s->spec_float, g, lattice, start, n, samples);
 
+    // 3. the correction points, n/64 of each replicate
     const uint64_t ncorrect = n/CORRECTION_STEP;
     const int per_thread    = (ncorrect >= MANY_CORRECTIONS) ? FEW_SAMPLES : 1;
     const dim3 correction(blocks(ncorrect, per_thread), CUDEFT_NREP);
     correct_two_loops<<<correction, THREADS_PER_BLOCK, 0, s->stream>>>(
       s->spec, s->spec_float, g, lattice, start, ncorrect, per_thread);
 
+    // 4. the length of the list. check_launch reports an error of either
+    // launch: a successful call does not reset the last error of CUDA.
     unsigned int listed = 0;
     if (check_launch() ||
         download(s, &listed, &g->nhard, sizeof(listed)) ||
@@ -1458,7 +2977,8 @@ static int add_two_loops_mixed(
     if (0 == listed) {
       continue;
     }
-    int samples_hard = 1;
+    // 5. the listed samples in 64 bits
+    int samples_hard = 1;  // items of each thread
     if (listed >= MANY_HARD) {
       samples_hard = MANY_SAMPLES_HARD;
     } else if (listed >= SOME_HARD) {
@@ -1474,14 +2994,47 @@ static int add_two_loops_mixed(
   return CUDEFT_OK;
 }
 
+// ---------------------------------------------------------------------------
 // All wavenumbers of one bucket, as integrate of batch.c
+//
+// The wavenumbers come sorted: wavenumber[0] is the smallest k of the bucket
+// and wavenumber[nk - 1] the largest (cudeft_make_buckets of batch.c).
+// Integral i of the bucket is wavenumber i. Its result goes to
+// results[wavenumber[i]], its place in the request.
+//
+// The allowed error of integral i is max(epsrel |value|, epsabs), with
+// epsabs times P(k_i) if epsabs_scale is set (source/README.md, section
+// Replicates and errors). P(k_i) comes from the input table,
+// exp(cudeft_spectrum_logp), as on the processor.
+//
+// The two stages, each described where it starts:
+//   1. adapt the importance grid, in 64 bits;
+//   2. add rounds of samples until every error is allowed, or until
+//      max_points.
+// An integral that reaches max_points without its allowed error returns
+// its last mean, without a warning.
+//
+// Side effects: uses the GPU memory of s; writes the results of the bucket.
+// Thread safety: one worker calls it for its own state; the workers write
+// different elements of results.
+//
+// Parameters:
+//   s          - the worker
+//   table      - the input spectrum
+//   request    - the request of p_mm
+//   options    - the allowed errors and n_calls
+//   wavenumber - the numbers of the wavenumbers of the bucket in the
+//                request, sorted by k [nk]
+//   nk         - number of wavenumbers of the bucket, 1 ... 64
+//   results    - output: the results of the whole request [request->nk]
+// ---------------------------------------------------------------------------
 static int integrate_bucket(
-    gpu_state* s,
-    const cudeft_spectrum* table,
-    const cudeft_pmm_request* request,
-    const cudeft_options* options,
+    gpu_state* s,              // the worker
+    const cudeft_spectrum* table,  // the input spectrum
+    const cudeft_pmm_request* request,  // the request of p_mm
+    const cudeft_options* options,  // the allowed errors and n_calls
     const int* wavenumber,     // their numbers in the request [nk]
-    const int nk,
+    const int nk,              // number of wavenumbers of the bucket
     double* results            // output, of the whole request
   )
 {
@@ -1490,13 +3043,14 @@ static int integrate_bucket(
   const int ndim          = (CUDEFT_PMM_2LOOP == term) ? 5 : 2;
   const double log_cutoff = log(request->lambda);
   cudeft_rounds rounds    = cudeft_make_rounds(ndim, options->n_calls);
-  double logk[CUDEFT_MAX_BATCH_K];
-  double P_k[CUDEFT_MAX_BATCH_K];
-  double weight[CUDEFT_MAX_BATCH_K];
-  double sums[CUDEFT_NREP*CUDEFT_MAX_BATCH_K];
-  double cells[CUDEFT_MAX_NDIM*CUDEFT_GRID_NCELLS];
-  unsigned int hits[CUDEFT_MAX_BATCH_K];
-  integral_set x;
+  double logk[CUDEFT_MAX_BATCH_K];                    // ln k of the bucket
+  double P_k[CUDEFT_MAX_BATCH_K];                     // P(k) of the bucket
+  double weight[CUDEFT_MAX_BATCH_K];                  // 1/(allowed error)^2
+  double sums[CUDEFT_NREP*CUDEFT_MAX_BATCH_K];        // copy of g->sums
+                                                      // [CUDEFT_NREP][nactive]
+  double cells[CUDEFT_MAX_NDIM*CUDEFT_GRID_NCELLS];   // copy of g->cells
+  unsigned int hits[CUDEFT_MAX_BATCH_K];              // copy of g->hits
+  integral_set x;  // the integrals of the bucket, about 76 kB on the stack
   memset(&x, 0, sizeof(x));
   x.nactive = nk;
   for (int i=0; i<nk; i++) {
@@ -1509,14 +3063,29 @@ static int integrate_bucket(
     }
   }
 
-  gpu_bucket bucket;
-  cudeft_grid grid;
-  grid_float grid_32bit;
-  cudeft_lattice lattice;
+  gpu_bucket bucket;       // the active wavenumbers, copied to g->bucket
+  cudeft_grid grid;        // the importance grid, copied to g->grid
+  grid_float grid_32bit;   // the same in 32 bits
+  cudeft_lattice lattice;  // the lattice of the round
   const size_t cells_bytes = ndim*CUDEFT_GRID_NCELLS*sizeof(double);
   size_t sums_bytes        = CUDEFT_NREP*nk*sizeof(double);
 
   // --- 1. ADAPT THE IMPORTANCE GRID ---
+  // rounds.nadapt rounds of rounds.npoints = 2048 points of each replicate,
+  // each round on a lattice of its own (round number a + 1), all in 64 bits
+  // (source/README.md, section Rounds). The points of these rounds move the
+  // grid only; their sums enter no result.
+  //
+  // One iteration: copy the bucket and the grid, clear the sums and the
+  // cells, add the points, copy the sums and the cells back, and wait. The
+  // processor then moves the edges of the grid (adapt_grid). From the sums
+  // it computes the allowed error of each k, and the weight
+  // 1/(allowed error)^2 of each k for the next round. The first round,
+  // before any error is known, weighs each k with 1/P(k)^2
+  // (cudeft_fill_bucket with NULL).
+  //
+  // The grid in 32 bits is made once, from the final grid: the 32-bit
+  // stages run only in stage 2.
   cudeft_make_uniform_grid(&grid);
   cudeft_fill_bucket(&bucket.b, logk, P_k, x.active, nk, NULL,
                      CUDEFT_LOG_QMIN, log_cutoff);
@@ -1553,19 +3122,36 @@ static int integrate_bucket(
   // --- 2. ADD SAMPLES UNTIL EVERY ERROR IS ALLOWED ---
   // The mixed sum corrects every CORRECTION_STEP-th sample, so the rounds of
   // two loops are multiples of it. It does not pay if most samples are hard.
-  int is_mixed = 0;
+  //
+  // The main rounds continue one lattice, round number 0: the round that
+  // ends at goal adds the points done ... goal - 1 of each replicate, so the
+  // sums of all rounds together are the sums over the points 0 ... goal - 1.
+  // At two loops, first_goal = 16384 and the factors 2, 4 and 8 of
+  // cudeft_next_goal keep every goal a multiple of 64, once max_points is
+  // rounded down to one below.
+  //
+  // The mixed sum. It runs at two loops on a GPU that is slow in 64 bits, if
+  // ln(lambda/k_max) <= MAX_LN_CUTOFF_MIXED, with k_max = k of logk[nk - 1].
+  // If more than MAX_HARD_PERCENT = 55 percent of the samples of the first
+  // round are hard, the later rounds of the bucket use 64 bits.
+  //
+  // One iteration: one round. Fill the bucket with the active wavenumbers,
+  // copy it, clear the sums and the hits, add the points, copy the sums and
+  // the hits back, and wait. finish_round then adds the sums to the totals,
+  // drops the integrals whose error is allowed, and returns the next goal.
+  int is_mixed = 0;  // 1 for the mixed 32-bit and 64-bit sum
   if (CUDEFT_PMM_2LOOP == term) {
     rounds.max_points -= rounds.max_points % CORRECTION_STEP;
     is_mixed = s->slow_double &&
                (log_cutoff - logk[nk - 1] <= MAX_LN_CUTOFF_MIXED);
   }
   cudeft_make_lattice(&lattice, ndim, rounds.seed, 0);
-  uint64_t done = 0;
-  uint64_t goal = rounds.first_goal;
+  uint64_t done = 0;                 // points of each replicate so far
+  uint64_t goal = rounds.first_goal; // points after the next round
   while (x.nactive > 0 && done < rounds.max_points) {
     const uint64_t npoints  = goal - done;
     const size_t hits_bytes = x.nactive*sizeof(unsigned int);
-    uint64_t nhard          = 0;
+    uint64_t nhard          = 0;  // hard samples of the round, all replicates
     int status              = CUDEFT_OK;
     sums_bytes = CUDEFT_NREP*x.nactive*sizeof(double);
     cudeft_fill_bucket(&bucket.b, logk, P_k, x.active, x.nactive, NULL,
@@ -1600,17 +3186,56 @@ static int integrate_bucket(
   return CUDEFT_OK;
 }
 
+// ---------------------------------------------------------------------------
 // All buckets, with WORKERS_PER_GPU threads for each GPU. A worker stops after
 // an error, and the reduction passes it on.
+//
+// The workers. CUDA counts the GPUs that the program sees (the environment
+// variable CUDA_VISIBLE_DEVICES can hide some). There are WORKERS_PER_GPU =
+// 2 workers for each GPU, but never more than there are buckets. Worker w,
+// the thread with omp_get_thread_num() = w, uses the GPU w % ngpus.
+// Example: 2 GPUs give 4 workers; workers 0 and 2 use GPU 0, workers 1 and 3
+// GPU 1.
+//
+// The memory of a worker. Two loops need the list of hard samples, the last
+// member of bucket_arrays, about 16 MB. One loop and quad allocate only the
+// members before it: offsetof(bucket_arrays, hard), the position of hard in
+// the struct, is about 18 kB.
+//
+// OpenMP. #pragma omp parallel num_threads(nworkers) starts nworkers
+// threads of the processor, and each of them runs the block below it.
+// reduction(|:status) gives each thread its own copy of status, which
+// starts at 0 = CUDEFT_OK. At the end, the copies are joined with | into
+// status, so one failed worker makes the call fail.
+//
+// #pragma omp for schedule(dynamic,1) divides the loop over the buckets
+// among the threads: a thread that is free takes the next bucket. Buckets
+// differ in cost, so a fixed division would leave workers idle. A worker
+// whose open_state failed still takes buckets, and skips them.
+//
+// Side effects: writes results; allocates and releases the GPU memory of
+// every worker. Thread safety: call it from one thread; it starts the
+// workers itself.
+//
+// Parameters:
+//   request  - the request of p_mm
+//   options  - the allowed errors and n_calls
+//   table    - the input spectrum
+//   row      - its rows, from make_spectrum_rows
+//   order    - the wavenumbers sorted by size [nk]
+//   first    - the first sorted wavenumber of each bucket [nbuckets + 1]
+//   nbuckets - number of buckets, at least 1
+//   results  - output [request->nk]
+// ---------------------------------------------------------------------------
 static int integrate_buckets(
-    const cudeft_pmm_request* request,
-    const cudeft_options* options,
-    const cudeft_spectrum* table,
+    const cudeft_pmm_request* request,  // the request of p_mm
+    const cudeft_options* options,  // the allowed errors and n_calls
+    const cudeft_spectrum* table,  // the input spectrum
     const double2* row,        // see make_spectrum_rows
     const int* order,          // wavenumbers by size [nk]
     const int* first,          // first of each bucket [nbuckets + 1]
-    const int nbuckets,
-    double* results
+    const int nbuckets,        // number of buckets
+    double* results            // output [nk]
   )
 {
   int ngpus = 0;
@@ -1628,9 +3253,11 @@ static int integrate_buckets(
   int status = CUDEFT_OK;
   #pragma omp parallel num_threads(nworkers) reduction(|:status)
   {
-    gpu_state state;
+    gpu_state state;  // the worker of this thread
     status = open_state(&state, omp_get_thread_num() % ngpus, bytes, table,
                         row, request->nrows);
+    // One iteration: bucket b, the sorted wavenumbers first[b] ...
+    // first[b + 1] - 1.
     #pragma omp for schedule(dynamic,1)
     for (int b=0; b<nbuckets; b++) {
       if (CUDEFT_OK == status) {
@@ -1646,39 +3273,85 @@ static int integrate_buckets(
 
 // ============================================================================
 // [SECTION] THE BISPECTRUM
+//
+// The processor side of b_mmm with the term "1". One worker on GPU 0
+// computes the triangles in groups of up to MAX_TRIANGLES. All active
+// triangles of a group share each launch, one row of blocks for each slot.
 // ============================================================================
 
+// ---------------------------------------------------------------------------
+// Start the 64-bit sums of the points first ... first + npoints - 1 of every
+// active triangle and replicate: one launch of sum_bispectrum with
+// nactive x 16 rows of blocks, one for each slot. do_adapt is 1 in the
+// rounds that adapt the grids.
+//
+// Side effects: queues a stage in the stream of s. Thread safety: the worker
+// calls it for its own state.
+//
+// Parameters:
+//   s         - the worker
+//   lattice   - the lattice of this round
+//   lnq_range - ln lambda - ln q_min
+//   nactive   - number of active triangles, 1 ... MAX_TRIANGLES
+//   first     - first point of each slot
+//   npoints   - number of points of each slot, at least 1
+//   do_adapt  - 1 to fill the cells
+// ---------------------------------------------------------------------------
 static int start_bispectrum_sum(
-    gpu_state* s,
-    const cudeft_lattice& lattice,
-    const double lnq_range,
-    const int nactive,
-    const uint64_t first,
-    const uint64_t npoints,
-    const int do_adapt
+    gpu_state* s,              // the worker
+    const cudeft_lattice& lattice,  // the lattice of this round
+    const double lnq_range,    // ln lambda - ln q_min
+    const int nactive,         // number of active triangles
+    const uint64_t first,      // first point of each slot
+    const uint64_t npoints,    // points of each slot
+    const int do_adapt         // 1 to fill cells
   )
 {
   bispectrum_arrays* g = (bispectrum_arrays*) s->memory;
   const int samples    = (npoints >= MANY_POINTS) ? MANY_SAMPLES : FEW_SAMPLES;
-  const dim3 grid(blocks(npoints, samples), nactive*CUDEFT_NREP);
+  const dim3 grid(blocks(npoints, samples), nactive*CUDEFT_NREP);  // [x][slot]
   sum_bispectrum<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(
     s->spec, g, lnq_range, lattice, first, npoints, samples, do_adapt);
   return check_launch();
 }
 
+// ---------------------------------------------------------------------------
 // The same as add_two_loops_mixed, for all active triangles
+//
+// The chunks. A chunk has at most max_chunk = MAX_HARD/nslots/64*64 points
+// of each slot, so that the list holds every sample of the chunk. Example:
+// 4 active triangles give 64 slots and max_chunk = 32768; 512 triangles give
+// 8192 slots and max_chunk = 256, the smallest value.
+//
+// The steps of one chunk are those of add_two_loops_mixed:
+// sum_bispectrum_32bit, correct_bispectrum, the length of the list with a
+// wait, and sum_bispectrum_hard with one item for each thread. lnq_range is
+// rounded to a float for the 32-bit stage, as correct_bispectrum rounds it.
+//
+// Side effects: queues the stages and adds to g->sums. Thread safety: the
+// worker calls it for its own state.
+//
+// Parameters:
+//   s         - the worker
+//   lattice   - the lattice of this round
+//   lnq_range - ln lambda - ln q_min
+//   nactive   - number of active triangles, 1 ... MAX_TRIANGLES
+//   first     - first point of each slot, a multiple of 64
+//   npoints   - number of points of each slot, a multiple of 64
+// ---------------------------------------------------------------------------
 static int add_bispectrum_mixed(
-    gpu_state* s,
-    const cudeft_lattice& lattice,
-    const double lnq_range,
-    const int nactive,
-    const uint64_t first,
+    gpu_state* s,              // the worker
+    const cudeft_lattice& lattice,  // the lattice of this round
+    const double lnq_range,    // ln lambda - ln q_min
+    const int nactive,         // number of active triangles
+    const uint64_t first,      // first point of each slot
     const uint64_t npoints     // a multiple of CORRECTION_STEP
   )
 {
   bispectrum_arrays* g      = (bispectrum_arrays*) s->memory;
   const unsigned int nslots = nactive*CUDEFT_NREP;
   const uint64_t max_chunk  = MAX_HARD/nslots/CORRECTION_STEP*CORRECTION_STEP;
+  // One iteration: one chunk.
   for (uint64_t offset=0; offset<npoints; offset+=max_chunk) {
     const uint64_t start = first + offset;
     const uint64_t left  = npoints - offset;
@@ -1717,15 +3390,43 @@ static int add_bispectrum_mixed(
   return CUDEFT_OK;
 }
 
+// ---------------------------------------------------------------------------
 // At most MAX_TRIANGLES triangles, starting with triangle first of the request
+//
+// Integral i is triangle first + i of the request. The function builds the
+// triangles in both precisions (cudeft_make_triangle, make_triangle_float),
+// gives each a uniform grid, and sets the allowed absolute error: epsabs,
+// times |B_tree| of the triangle if epsabs_scale is set.
+//
+// The two stages, as in integrate_bucket:
+//   1. adapt the grid of every triangle, in 64 bits;
+//   2. add rounds of samples until every error is allowed. A GPU that is
+//      slow in 64 bits uses the mixed sum in every main round.
+// An integral that reaches max_points without its allowed error returns
+// its last mean, without a warning.
+//
+// Side effects: uses the GPU memory of s and the workspace host; writes
+// results[first ... first + n - 1]. Thread safety: the worker calls it for
+// its own state.
+//
+// Parameters:
+//   s       - the worker
+//   host    - workspace: the processor copy of the group
+//   request - the request of b_mmm
+//   options - the allowed errors and n_calls
+//   table   - the input spectrum
+//   first   - the first triangle of the group in the request
+//   n       - number of triangles, 1 ... MAX_TRIANGLES
+//   results - output: the results of the whole request [request->ntri]
+// ---------------------------------------------------------------------------
 static int integrate_triangles(
-    gpu_state* s,
+    gpu_state* s,              // the worker
     bispectrum_host* host,     // workspace
-    const cudeft_bispec_request* request,
-    const cudeft_options* options,
-    const cudeft_spectrum* table,
-    const int first,
-    const int n,
+    const cudeft_bispec_request* request,  // the request of b_mmm
+    const cudeft_options* options,  // the allowed errors and n_calls
+    const cudeft_spectrum* table,  // the input spectrum
+    const int first,           // the first triangle of the group
+    const int n,               // number of triangles
     double* results            // output, of the whole request
   )
 {
@@ -1733,7 +3434,7 @@ static int integrate_triangles(
   triangle_arrays* in     = &host->in;
   integral_set* x         = &host->set;
   const double lnq_range  = log(request->lambda) - CUDEFT_LOG_QMIN;
-  const size_t ncells     = 3*CUDEFT_GRID_NCELLS;
+  const size_t ncells     = 3*CUDEFT_GRID_NCELLS;  // cells of one triangle
   const size_t grid_bytes = n*sizeof(cudeft_grid);
   memset(x, 0, sizeof(*x));
   x->nactive = n;
@@ -1759,9 +3460,17 @@ static int integrate_triangles(
   }
 
   // --- 1. ADAPT THE IMPORTANCE GRIDS ---
+  // rounds.nadapt rounds of 2048 points of each slot, each on a lattice of
+  // its own (round number a + 1), all in 64 bits. Every triangle is active
+  // here, so the active list is 0 ... n - 1, and the cells of triangle i
+  // start at host->cells + i*ncells. The sums of these rounds are not read:
+  // the weight of a sample is value^2, which needs no allowed error.
+  //
+  // max_points is rounded down to a multiple of 64 for the mixed sum of
+  // stage 2, on every GPU.
   cudeft_rounds rounds = cudeft_make_rounds(3, options->n_calls);
   rounds.max_points   -= rounds.max_points % CORRECTION_STEP;
-  cudeft_lattice lattice;
+  cudeft_lattice lattice;  // the lattice of the round
   for (int a=0; a<rounds.nadapt; a++) {
     cudeft_make_lattice(&lattice, 3, rounds.seed, (uint64_t) (a + 1));
     if (upload(s, g->in.grid, in->grid, grid_bytes) ||
@@ -1786,9 +3495,14 @@ static int integrate_triangles(
   }
 
   // --- 2. ADD SAMPLES UNTIL EVERY ERROR IS ALLOWED ---
+  // The main rounds continue the lattice of round number 0, as for the
+  // power spectrum. One iteration: copy the active list, clear the sums of
+  // its slots, add the points done ... goal - 1 (mixed on a GPU that is
+  // slow in 64 bits), copy the sums back, and wait. finish_round reads them
+  // in the layout [nactive][CUDEFT_NREP], without hits.
   cudeft_make_lattice(&lattice, 3, rounds.seed, 0);
-  uint64_t done = 0;
-  uint64_t goal = rounds.first_goal;
+  uint64_t done = 0;                 // points of each slot so far
+  uint64_t goal = rounds.first_goal; // points after the next round
   while (x->nactive > 0 && done < rounds.max_points) {
     const uint64_t npoints  = goal - done;
     const size_t sums_bytes = x->nactive*CUDEFT_NREP*sizeof(double);
@@ -1821,18 +3535,62 @@ static int integrate_triangles(
 
 // ============================================================================
 // [SECTION] THE FUNCTIONS OF batch_gpu.h
+//
+// batch.c calls these three functions (choose_device, cudeft_pmm_batch and
+// cudeft_bispec_batch). batch.c has checked the request before, and calls
+// them only with at least one wavenumber or triangle. extern "C" gives them
+// C names, so that the C code of batch.c can call them.
 // ============================================================================
 
+// ---------------------------------------------------------------------------
+// 1 if CUDA finds a GPU, else 0
+//
+// cudaGetDeviceCount fails on a computer without a GPU or without the
+// driver of NVIDIA, and the function then returns 0. With device = "auto",
+// batch.c uses the GPU if this function returns 1.
+//
+// Side effects: none. Thread safety: any thread may call it.
+//
+// Parameters: none
+//
+// Returns:
+//   1 if a GPU is available, else 0
+// ---------------------------------------------------------------------------
 extern "C" int cudeft_gpu_available(void)
 {
   int n = 0;
   return (cudaSuccess == cudaGetDeviceCount(&n) && n > 0) ? 1 : 0;
 }
 
+// ---------------------------------------------------------------------------
+// The loop terms of the power spectrum at every wavenumber of the request,
+// on all GPUs (p_mm with device = "gpu")
+//
+// The steps:
+//   1. the input table of the linear spectrum (cudeft_spectrum_init), and
+//      its rows in the layout of the GPU (make_spectrum_rows);
+//   2. the buckets: cudeft_make_buckets sorts the wavenumbers into order
+//      and groups up to 64 of them whose ln k differ by at most ln 4;
+//   3. integrate_buckets: the workers compute the buckets.
+// Every array is freed on every path. The result of wavenumber i goes to
+// results[i], whatever the order of the request.
+//
+// Side effects: writes results; allocates and frees processor and GPU
+// memory. Thread safety: call it from one thread; it starts the workers
+// itself.
+//
+// Parameters:
+//   request - the request: term, cutoff, linear spectrum and wavenumbers
+//   options - the allowed errors and n_calls
+//   results - output: the term at every wavenumber [(Mpc/h)^3] [nk]
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after log_error wrote the reason
+// ---------------------------------------------------------------------------
 extern "C" int cudeft_gpu_pmm_batch(
-    const cudeft_pmm_request* request,
-    const cudeft_options* options,
-    double* results
+    const cudeft_pmm_request* request,  // the request
+    const cudeft_options* options,  // the allowed errors and n_calls
+    double* results            // output [nk]
   )
 {
   cudeft_spectrum table;
@@ -1843,8 +3601,9 @@ extern "C" int cudeft_gpu_pmm_batch(
   int status     = CUDEFT_ERROR;
   const size_t n = request->nk;
   double2* row   = make_spectrum_rows(&table, request->nrows);
-  int* order     = (int*) malloc(n*sizeof(int));
-  int* first     = (int*) malloc((n + 1)*sizeof(int));
+  int* order     = (int*) malloc(n*sizeof(int));        // sorted wavenumbers
+  int* first     = (int*) malloc((n + 1)*sizeof(int));  // first of each
+                                                        // bucket
   if (NULL == row || NULL == order || NULL == first) {
     log_error("cudeft CUDA: no memory for %d wavenumbers", request->nk);
   } else {
@@ -1862,10 +3621,34 @@ extern "C" int cudeft_gpu_pmm_batch(
   return status;
 }
 
+// ---------------------------------------------------------------------------
+// The one-loop bispectrum of every triangle of the request, on GPU 0
+// (b_mmm with the term "1" and device = "gpu")
+//
+// One worker on GPU 0 computes the triangles in groups of MAX_TRIANGLES, one
+// group after the other (integrate_triangles). The workspace host, about
+// 3 MB, is allocated once with malloc. A group starts only if every group
+// before it succeeded. The tree-level terms of the bispectrum never come
+// here: batch.c computes them on the processor.
+//
+// Example. 1200 triangles give the groups 0 ... 511, 512 ... 1023 and
+// 1024 ... 1199.
+//
+// Side effects: writes results; allocates and frees processor and GPU
+// memory. Thread safety: call it from one thread.
+//
+// Parameters:
+//   request - the request: cutoff, linear spectrum and triangles
+//   options - the allowed errors and n_calls
+//   results - output: the bispectrum of every triangle [(Mpc/h)^6] [ntri]
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR after log_error wrote the reason
+// ---------------------------------------------------------------------------
 extern "C" int cudeft_gpu_bispec_1loop_batch(
-    const cudeft_bispec_request* request,
-    const cudeft_options* options,
-    double* results
+    const cudeft_bispec_request* request,  // the request
+    const cudeft_options* options,  // the allowed errors and n_calls
+    double* results            // output [ntri]
   )
 {
   cudeft_spectrum table;

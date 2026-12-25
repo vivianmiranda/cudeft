@@ -1,98 +1,737 @@
-# cudeft
+# cudeft: loop integrals of the matter power spectrum and bispectrum
 
-Fast EFT of large-scale structure (1-loop, quadratic, and 2-loop matter power spectrum; tree-level, counterterm, and 1-loop matter bispectrum) on multi-core CPU (OpenMP) and NVIDIA CUDA GPUs.
+`cudeft` is a Python package for the matter power spectrum and the matter
+bispectrum of perturbation theory, the integrals that the effective field
+theory of large-scale structure needs. From a table of the linear matter power
+spectrum, it computes the power spectrum at one and two loops, and the
+bispectrum at tree level and one loop, with the shapes of their counterterms.
+The integrals run in compiled C code, on all cores of the processor or on an
+NVIDIA GPU.
 
-## Installation
+This page shows how to install the package with pip and how to run the main
+example. The page [source/README.md](source/README.md) explains the method with
+its equations.
 
-### CPU-only (works on Linux and macOS, no CUDA toolkit required)
+# Table of contents
+1. [Overview](#overview)
+2. [Installation](#install)
+3. [Checking the installation](#check)
+4. [Running the main example: the matter power spectrum at two loops](#main_example)
+5. [The functions p_mm and b_mmm](#functions)
+    1. [The arguments](#arguments)
+    2. [The terms and the results](#results)
+6. [Accuracy, threads and the GPU](#accuracy)
+7. [Speed](#speed)
+    1. [The times](#times)
+    2. [Momenta in units of k](#units_of_k)
+    3. [The kernels once for each sample](#kernels_once)
+    4. [Vectors and 32-bit numbers](#vectors)
+    5. [Samples from a lattice](#lattice_samples)
+8. [Known limits](#limits)
 
-```bash
-python -m pip install ".[examples]"
+### Common questions raised by developers
+
+9. [Appendices about the installation](#appendix_install)
+    1. [FAQ: What does the installation need?](#needs)
+    2. [FAQ: How can users prepare a computer with an NVIDIA GPU?](#nvidia_gpu)
+    3. [FAQ: How can users install cudeft with the libraries of Cocoa?](#install_cocoa)
+    4. [FAQ: What does pip do during the build?](#build)
+    5. [FAQ: Why is OpenMP not found on a Mac?](#openmp)
+    6. [FAQ: Why are Armadillo or spdlog not found?](#libraries)
+    7. [FAQ: Why are CARMA or SIMDe not found?](#headers)
+    8. [FAQ: Why is nvcc not found?](#nvcc)
+10. [Appendices about running](#appendix_run)
+    1. [FAQ: What does a ValueError of p_mm or b_mmm mean?](#valueerror)
+    2. [FAQ: How many threads does a calculation use?](#threads)
+    3. [FAQ: How can users get the loops at another redshift?](#redshift)
+11. [Appendices about the repository](#appendix_repository)
+    1. [FAQ: What do the folders of the repository contain?](#folders)
+
+# Overview <a name="overview"></a>
+
+On large scales the matter density contrast $`\delta`$ is small, and
+perturbation theory writes it as a series in the linear density contrast. Its
+power spectrum is then a series in the linear power spectrum $`P_\mathrm{lin}`$:
+
+```math
+P_{mm}(k) = P_\mathrm{lin}(k) + P_{\text{1-loop}}(k) + P_{\text{2-loop}}(k) + \text{counterterms} .
 ```
 
-### With NVIDIA CUDA GPU support
+Each loop is an integral over the momenta of the small-scale modes: one
+momentum at one loop, two at two loops. The integrand is a product of kernels,
+fractions of polynomials in the momenta, and of linear spectra at the momenta.
+The effective field theory adds counterterms, which absorb the part of the
+integrals above a cutoff $`\Lambda`$. The bispectrum has the same structure, one
+order lower.
+
+The package has two functions:
+
+- `cudeft.p_mm` computes the power spectrum terms: one loop (`"1"`), two loops
+  (`"2"`), and the shape `"quad"` of a counterterm;
+- `cudeft.b_mmm` computes the bispectrum terms: tree level (`"0"`), one loop
+  (`"1"`), and the shapes of four counterterms.
+
+Each call takes many wavenumbers or triangles at once. The integrals are
+averages over samples of the loop momenta, and the number of samples grows
+until each integral reaches the requested error.
+[The functions p_mm and b_mmm](#functions) lists the terms, and
+[source/README.md](source/README.md) gives their equations.
+
+# Installation <a name="install"></a>
+
+pip compiles the C and C++ code of `cudeft` on your computer. A conda
+environment provides the compilers and the libraries, and the build downloads
+two small libraries of headers, CARMA and SIMDe. The appendix
+[FAQ: What does the installation need?](#needs) lists every requirement. To
+use the libraries of an installed Cocoa instead, see the appendix
+[FAQ: How can users install cudeft with the libraries of Cocoa?](#install_cocoa).
+
+We assume that conda is installed, for example from
+[Miniforge](https://github.com/conda-forge/miniforge). Open a terminal at the
+root of this repository, the folder with the file `pyproject.toml`.
+
+**Step :one:** Create a conda environment with Python, the compilers,
+Armadillo, spdlog and git, from the channel conda-forge. Choose the command of
+your system.
+
+- Linux
+
+  ```bash
+  conda create --name cudeft --channel conda-forge --override-channels python=3.11 c-compiler cxx-compiler armadillo spdlog git
+  ```
+
+- macOS. The compiler of conda-forge needs the OpenMP library `llvm-openmp`.
+
+  ```bash
+  conda create --name cudeft --channel conda-forge --override-channels python=3.11 c-compiler cxx-compiler llvm-openmp armadillo spdlog git
+  ```
+
+**Step :two:** Activate the environment. In a new terminal, this step alone
+makes the package available again.
+
+```bash
+conda activate cudeft
+```
+
+**Step :three:** Build and install the package. The dot names the current
+folder, where pip reads `pyproject.toml`. The extra `examples` adds CAMB and
+matplotlib, which the examples need. The quotes keep the shell from reading
+the brackets. Choose one of the two commands.
+
+- Code for the processor only:
+
+  ```bash
+  python -m pip install ".[examples]"
+  ```
+
+- Code for the processor and an NVIDIA GPU. `CUDEFT_GPU=ON` in front of the
+  command adds the GPU code; the code for the processor stays. The computer
+  needs the CUDA toolkit
+  ([FAQ: How can users prepare a computer with an NVIDIA GPU?](#nvidia_gpu)).
+
+  ```bash
+  CUDEFT_GPU=ON python -m pip install ".[examples]"
+  ```
+
+The build takes a minute or two and prints little. Its last line starts with
+`Successfully installed`.
+
+# Checking the installation <a name="check"></a>
+
+The steps below assume the active environment of the
+[Installation](#install), in a terminal at the root of this repository.
+
+**Step :one:** Import the package and print whether it can use a GPU.
+
+```bash
+python -c "import cudeft; print(cudeft.__version__, cudeft.has_gpu())"
+```
+
+It prints `0.2.0 False`. With `CUDEFT_GPU=ON` and a GPU in the computer, the
+second value is `True`.
+
+**Step :two:** Install pytest, with the bounds of `pyproject.toml`.
+
+```bash
+python -m pip install "pytest>=8,<10"
+```
+
+**Step :three:** Run the tests.
+
+```bash
+python -m pytest tests
+```
+
+The last line counts the tests that passed and those that pytest skipped. No
+test may fail. Without a GPU, pytest skips the four GPU tests.
+
+The tests compare the one-loop results with a direct quadrature of the textbook
+formulas, the tree-level bispectrum with its formula, and every term with
+reference values computed at high accuracy (`tests/data/reference.txt`). They
+also check that the digits do not depend on the number of threads.
+[tests/README.md](tests/README.md) explains every test, how to run one of them,
+and what a failure means.
+
+# Running the main example: the matter power spectrum at two loops <a name="main_example"></a>
+
+A likelihood of galaxy surveys often needs the nonlinear matter power spectrum
+at a few redshifts, on a grid of wavenumbers that a spline then interpolates.
+The program [python/examples/matter_power.py](python/examples/matter_power.py)
+computes the loops on such a grid, for one linear spectrum from CAMB (Table 1).
+
+**Table 1.** What `matter_power.py` computes.
+
+| Setting | Value |
+| --- | --- |
+| terms | `"1"`, `"quad"` and `"2"` at $`z = 0`$ |
+| wavenumbers | 31, 15 per decade from 0.005 to 0.5 h/Mpc |
+| redshifts | 0, 0.5, 1 and 2, by the growth factor: $`D(z)^4`$ for one loop and quad, $`D(z)^6`$ for two loops |
+| cutoff $`\Lambda`$ | 10 h/Mpc |
+| requested error | 0.1% of each integral (`epsrel=1.0e-3`) |
+| linear spectrum | CAMB, flat $`\Lambda`$CDM with a massive neutrino, 1200 rows evenly spaced in $`\ln k`$ from $`10^{-4}`$ to 10 h/Mpc |
+
+**Step :one:** Go to the folder of the examples. The examples import the CAMB
+helper `camb_spectrum.py` from this folder.
+
+```bash
+cd python/examples
+```
+
+**Step :two:** Run the program. Without an option it uses the GPU if the
+package has GPU code and a GPU is present, else the processor. `--device cpu`
+or `--device gpu` chooses the device.
+
+```bash
+python matter_power.py
+```
+
+It prints the time of each term, writes four tables to the folder
+`matter_boost_tables/`, one for each redshift (`matter_boost_z0p0.dat` to
+`matter_boost_z2p0.dat`), and the figure `matter_power.png`. On the RTX 3090 of
+[The times](#times) the output is
+
+```text
+{{MAIN_EXAMPLE_OUTPUT}}
+```
+
+**Step :three:** Read a table in Python. Its columns are $`k`$, the linear
+spectrum, the three loop terms at that redshift, and three ratios to the linear
+spectrum: one loop, two loops, and the nonlinear spectrum of HMCode2020 from
+CAMB, for comparison.
+
+```python
+import numpy as np
+
+table = np.loadtxt("matter_boost_tables/matter_boost_z0p5.dat")
+k, P_lin, P_1loop, P_quad, P_2loop = table[:, :5].T
+boost_2loop = table[:, 6]   # (P_lin + P_1loop + P_2loop)/P_lin at z = 0.5
+```
+
+The ratios contain no counterterm. A fit adds them, for example
+$`-2 c_s^2 k^2 P_\mathrm{lin}`$ and a coefficient times `P_quad`, with
+coefficients from simulations or data.
+[python/examples/README.md](python/examples/README.md) explains the program
+step by step.
+
+# The functions p_mm and b_mmm <a name="functions"></a>
+
+## The arguments <a name="arguments"></a>
+
+```python
+cudeft.p_mm(logk_eval, log_plin, log_klin, lambda_=10.0, term="2",
+            epsrel=1e-3, epsabs=1e-12, epsabs_scale=True, n_calls=100000,
+            device="auto")
+cudeft.b_mmm(logk1_eval, logk2_eval, k2_theta_eval, log_plin, log_klin,
+             lambda_=10.0, term="1", epsrel=1e-3, epsabs=1e-12,
+             epsabs_scale=True, n_calls=100000, device="auto")
+```
+
+**Table 2.** The arguments. Wavenumbers are in h/Mpc and spectra in
+$`(\mathrm{Mpc}/h)^3`$, or in any other pair of units with the same length.
+
+| Argument | Meaning |
+| --- | --- |
+| `logk_eval` | $`\ln k`$ of the results of `p_mm`, in any order |
+| `logk1_eval`, `logk2_eval`, `k2_theta_eval` | the triangles of `b_mmm`: $`\ln k_1`$, $`\ln k_2`$, and the angle between $`\mathbf{k}_1`$ and $`\mathbf{k}_2`$ in radians; $`\mathbf{k}_3 = -\mathbf{k}_1 - \mathbf{k}_2`$ |
+| `log_plin`, `log_klin` | the linear spectrum: $`\ln P_\mathrm{lin}`$ at values of $`\ln k`$ that increase in equal steps |
+| `lambda_` | the cutoff $`\Lambda`$ of the loop momenta |
+| `term` | the term, Table 3 |
+| `epsrel`, `epsabs`, `epsabs_scale` | the requested error ([Accuracy, threads and the GPU](#accuracy)) |
+| `n_calls` | sets the largest number of samples ([source/README.md](source/README.md#rounds)) |
+| `device` | `"auto"`, `"cpu"` or `"gpu"` |
+
+Every array is copied, so the caller's arrays never change. The linear spectrum
+should extend beyond the loop momenta: below its first row and above its last
+row, the code continues the first and the last straight line of $`\ln P`$
+against $`\ln k`$.
+
+## The terms and the results <a name="results"></a>
+
+**Table 3.** The terms. Each result is a NumPy array with one number per
+wavenumber or triangle, in the units of $`P_\mathrm{lin}`$ for `p_mm` and of
+$`P_\mathrm{lin}^2`$ for `b_mmm` (times $`k^2`$ for a counterterm shape).
+
+| Function | `term` | Result | Integral |
+| --- | --- | --- | --- |
+| `p_mm` | `"1"` | one loop, $`P_{22} + P_{13}`$ | 2 variables |
+| `p_mm` | `"quad"` | $`2\int F_2\, P P`$: $`P_{22}`$ with one kernel $`F_2`$ replaced by 1 | 2 variables |
+| `p_mm` | `"2"` | two loops, $`P_{15} + P_{24} + P_{33a} + P_{33b}`$ | 5 variables |
+| `b_mmm` | `"0"` | tree level, $`2 F_2(\mathbf{k}_1, \mathbf{k}_2) P_1 P_2 + 2`$ perms | none |
+| `b_mmm` | `"1"` | one loop, $`B_{222} + B_{321} + B_{411}`$ | 3 variables |
+| `b_mmm` | `"soundspeed"`, `"quad1"`, `"quad2"`, `"quad3"` | shapes of the counterterms | none |
+
+The loop terms are computed at the redshift of the input spectrum. The
+shapes `"quad"`, `"soundspeed"` and `"quad1"` to `"quad3"` come without their
+coefficients, which a fit determines. The sections
+[The power spectrum at one loop](source/README.md#one_loop),
+[The power spectrum at two loops](source/README.md#two_loops) and
+[The bispectrum](source/README.md#bispectrum) of source/README.md give every
+formula.
+
+A short call, with a linear spectrum from CAMB:
+
+```python
+import numpy as np
+import cudeft
+from camb_spectrum import matter_spectra   # in python/examples
+
+spectra = matter_spectra(redshifts=0.0)
+log_klin = np.log(spectra["k"])
+log_plin = np.log(spectra["linear"])
+logk = np.log(np.geomspace(0.005, 0.5, 31))
+
+one_loop  = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "1")
+two_loops = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2")
+```
+
+# Accuracy, threads and the GPU <a name="accuracy"></a>
+
+The integrals are averages over samples of the loop momenta. The number of
+samples grows in rounds until the error $`\sigma`$ of every integral $`I`$ is below
+the larger of two limits:
+
+```math
+\sigma \le \max\left( \epsilon_\mathrm{rel}\, \lvert I \rvert ,\; \epsilon_\mathrm{abs} \right) .
+```
+
+`epsrel` sets $`\epsilon_\mathrm{rel}`$. With `epsabs_scale=True`,
+$`\epsilon_\mathrm{abs}`$ is `epsabs` times $`P_\mathrm{lin}(k)`$ for `p_mm`, or times
+$`|B_\text{tree}|`$ for `b_mmm`; with `epsabs_scale=False` it is `epsabs` itself.
+The absolute limit matters where an integral crosses zero: a small relative
+error is out of reach there. The error comes from the scatter of 16 copies of
+the samples ([source/README.md](source/README.md#errors)).
+
+A smaller error costs more samples: half the error needs two to four times as
+many. The function does not return the error. A request that would need more
+samples than `n_calls` allows stops at that number
+([Known limits](#limits)).
+
+**Threads.** On the processor, the calculation uses all cores. The variable
+`OMP_NUM_THREADS` sets a smaller number of threads, and it must be set before
+Python starts. The results have the same digits for any number of threads.
+
+**Step :one:** Use four threads in this terminal, before you start Python.
+
+```bash
+export OMP_NUM_THREADS=4
+```
+
+**The GPU.** `device="gpu"` needs an installation with GPU code
+([Installation](#install)): `cudeft.has_gpu()` is then `True`. With
+`device="auto"`, the package uses the GPU whenever it can. The tree-level and
+counterterm shapes of `b_mmm` have no integral and always run on the processor.
+
+The package asks the GPU how much slower its 64-bit arithmetic is. On GPUs whose
+64-bit arithmetic is 8 times slower or more, such as the RTX cards, two loops
+and the one-loop bispectrum use 32-bit numbers, with the samples that need 64
+bits computed again in 64 bits and a correction from every 64th sample. On the
+A100, H100 and H200, everything runs in 64 bits.
+[source/cuda/README.md](source/cuda/README.md) explains the GPU code.
+
+# Speed <a name="speed"></a>
+
+The package computes the 93 integrals of the main example in
+{{SPEED_SUMMARY}}. None of its steps changes the integrands. The speed has four
+reasons:
+
+- the loop momenta are measured in units of $`k`$, so one set of samples serves up
+  to 64 wavenumbers;
+- the kernels are evaluated once for each sample, with the lengths that they share
+  computed once;
+- vectors of four or eight numbers, and 32-bit numbers where they are safe;
+- a lattice and an importance grid need fewer samples for the same error.
+
+## The times <a name="times"></a>
+
+**Table 4.** Time of each term of the main example ([Running the main
+example](#main_example)): 31 wavenumbers, $`\Lambda = 10`$ h/Mpc, `epsrel=1.0e-3`,
+`n_calls` 100,000 for one loop and quad and 1,000,000 for two loops. Medians of
+{{NRUNS}} runs of `matter_power.py`, which prints these times, on a machine that
+did nothing else.
+
+{{TIMES_TABLE}}
+
+The processor is an AMD EPYC 7452, limited to {{NCORES}} cores. The two-loop term
+takes most of the time, because its kernels have five legs and its integral five
+variables.
+
+## Momenta in units of k <a name="units_of_k"></a>
+
+A kernel $`F_n`$ does not change when all its legs are multiplied by the same
+number. So with the loop momenta in units of the wavenumber,
+$`\mathbf{q} = k\,\mathbf{r}`$, the kernels depend on $`\mathbf{r}`$ only, not on
+$`k`$:
+
+```math
+P_{22}(k) = k^3 \int \frac{d^3r}{(2\pi)^3}\;
+2 F_2(\mathbf{r}, \hat{\mathbf{k}}-\mathbf{r})^2\;
+P_\mathrm{lin}(kr)\, P_\mathrm{lin}(k|\hat{\mathbf{k}}-\mathbf{r}|) .
+```
+
+The kernel needs dozens to hundreds of operations, the two spectra two reads of
+a table. The code therefore draws one set of samples of $`\mathbf{r}`$ for a bucket
+of up to 64 wavenumbers, evaluates the kernels once for each sample, and adds the
+sample to every wavenumber of the bucket. The 31 wavenumbers of the main example
+fall into four buckets ([source/README.md](source/README.md#buckets)).
+
+## The kernels once for each sample <a name="kernels_once"></a>
+
+The kernel $`F_5`$ of $`P_{15}`$ follows from a recursion over the ways to split its
+five legs into two groups ([source/README.md](source/README.md#kernels)). The code
+evaluates the recursion on groups of momenta: each group stores its squared length,
+its inverse and its kernels. At two loops every group has one of thirteen total
+momenta, such as $`\hat{\mathbf{k}} - \mathbf{r}_1`$. The code computes each length
+and its inverse once per sample, and every kernel that contains the group reuses it
+([source/README.md](source/README.md#groups)).
+
+## Vectors and 32-bit numbers <a name="vectors"></a>
+
+The processor computes four samples at once in a vector of four 64-bit numbers
+(SIMD instructions). At two loops it also uses vectors of eight 32-bit numbers for
+the samples where 32 bits keep enough digits, and a correction from every 64th
+sample keeps the average of the 64-bit result
+([source/README.md](source/README.md#mixed)). On the GPU, thousands of threads
+compute one sample each ([source/cuda/README.md](source/cuda/README.md)).
+
+## Samples from a lattice <a name="lattice_samples"></a>
+
+The samples are the points of a lattice in the unit cube, which fill it more evenly
+than random points: for a smooth integrand the error falls faster than
+$`1/\sqrt{N}`$. An importance grid puts more samples where the integrand is large
+([source/README.md](source/README.md#lattice),
+[source/README.md](source/README.md#grid)).
+
+# Known limits <a name="limits"></a>
+
+- **Even rows.** The linear spectrum must have equal steps in $`\ln k`$. The code
+  uses the first and the last value of `log_klin` and the number of rows, and does
+  not check the rows between them: an uneven table gives wrong numbers without an
+  error.
+- **No error and no warning.** The functions return the values, not their errors.
+  An integral that does not reach the requested error before the largest number of
+  samples comes back without a warning.
+- **`n_calls`.** It only sets the largest number of samples, and that number has a
+  lower bound: below 262,144 at one loop, 32,768 at two loops and 524,288 for the
+  bispectrum, `n_calls` has no effect
+  ([source/README.md](source/README.md#n_calls)).
+- **NumPy.** The package is built for NumPy 1. A later `pip install` of another
+  package that upgrades NumPy to version 2 breaks it: install `cudeft` again, or
+  keep NumPy below 2.
+- **GPU digits.** The GPU adds its samples in an order that changes from run to run,
+  so its last digits change too, within the errors.
+- **Several GPUs.** A request spreads its buckets over all GPUs that CUDA shows.
+  This was tested with one GPU only.
+- **Processors.** On x86 processors, the build uses the AVX2 instructions
+  (`-march=x86-64-v3`), so the package runs only on processors that have them.
+
+# Appendices about the installation <a name="appendix_install"></a>
+
+## :interrobang: FAQ: What does the installation need? <a name="needs"></a>
+
+pip is the installer of Python packages. Most packages arrive ready to run.
+`cudeft` contains C and C++ code, so pip compiles it on your computer: it is a
+compiled Python package. The compilers need the programs and libraries of
+Table 5.
+
+**Table 5.** What the installation needs.
+
+| Requirement | Why |
+| --- | --- |
+| Python 3.10, 3.11 or 3.12 | the versions that `pyproject.toml` accepts |
+| C and C++ compilers with OpenMP | they compile the code; the C++ compiler must know the C++23 standard |
+| CMake 3.20 or later, and Ninja | they run the compilers; pip downloads them if they are missing |
+| Armadillo | vectors of the C++ layer between Python and C |
+| spdlog | messages of the C++ layer |
+| CARMA | headers that turn NumPy arrays into Armadillo vectors; the build downloads them if they are missing |
+| SIMDe | headers for SIMD instructions on every kind of processor; the build downloads them if they are missing |
+| the CUDA toolkit | only for `CUDEFT_GPU=ON`: the compiler `nvcc` |
+| internet access | pip downloads NumPy and the Python packages of the build, and the build downloads CARMA and SIMDe with git |
+
+A few words of Table 5 need a definition:
+
+- **OpenMP** is a part of the compiler that divides a loop among all cores of the
+  processor.
+- **SIMD** instructions compute several numbers with one instruction. SIMDe ("SIMD
+  everywhere") writes them for every kind of processor.
+- A **header library** consists of files that the compiler reads. Nothing has to be
+  compiled or linked in advance.
+
+## :interrobang: FAQ: How can users prepare a computer with an NVIDIA GPU? <a name="nvidia_gpu"></a>
+
+CUDA is the interface of NVIDIA to its GPUs. We assume that the CUDA toolkit is
+installed, with its compiler `nvcc`. On a cluster, the toolkit is often a module,
+such as `module load cuda`.
+
+**Step :one:** Check that the shell finds `nvcc`. If it does not, see the appendix
+[FAQ: Why is nvcc not found?](#nvcc).
+
+```bash
+nvcc --version
+```
+
+**Step :two:** Skip this step on a computer with the GPU and CMake 3.24 or later.
+The build then compiles for the GPU of the computer that builds. On a computer
+without the GPU, such as the login node of a cluster, or with an older CMake, name
+the GPU with its number in Table 6.
+
+```bash
+export CUDAARCHS=86
+```
+
+**Table 6.** The values of `CUDAARCHS` for some GPUs.
+
+| GPU | `CUDAARCHS` |
+| --- | --- |
+| A100 | `80` |
+| H100, H200 | `90` |
+| RTX 3090 | `86` |
+
+**Step :three:** Build the package with the GPU code, in the active environment of
+the [Installation](#install).
 
 ```bash
 CUDEFT_GPU=ON python -m pip install ".[examples]"
 ```
 
-To target a specific GPU architecture (e.g. `86` for RTX 3090, `80` for A100, `90` for H100):
+A request spreads its work over all GPUs that CUDA shows. The variable
+`CUDA_VISIBLE_DEVICES` chooses them: `export CUDA_VISIBLE_DEVICES=1` shows only the
+second GPU, in the order of CUDA ([source/cuda/README.md](source/cuda/README.md)).
+
+## :interrobang: FAQ: How can users install cudeft with the libraries of Cocoa? <a name="install_cocoa"></a>
+
+We assume that Cocoa is installed (see Cocoa's main README) and that its conda
+environment is called `cocoa`. Open a new terminal at the root of this repository,
+the folder with the file `pyproject.toml`.
+
+> [!NOTE]
+> Do not run `source start_cocoa.sh` in this terminal. It activates Cocoa's private
+> Python environment and adds its packages to `PYTHONPATH`. They would hide the
+> packages of the virtual environment of Step :four:. If it ran, open a new
+> terminal.
+
+**Step :one:** Activate the conda environment of Cocoa. It provides Python and the
+compilers with OpenMP.
 
 ```bash
-CUDEFT_GPU=ON CUDAARCHS=86 python -m pip install ".[examples]"
+conda activate cocoa
 ```
 
-### Tests
+**Step :two:** Name the folder `Cocoa` of the installation, the folder with
+`start_cocoa.sh`. Replace the path with the one on your computer.
 
 ```bash
-python -m pip install ".[test]"
-pytest
+export ROOTDIR="${HOME}/cocoa/Cocoa"
 ```
 
-## Running the Main Example: LSST Y1 Matter EFT Boost
-
-[python/examples/matter_power.py](python/examples/matter_power.py) mirrors `bias_2L/python/examples/`:
-
-- Calls CAMB once ([python/examples/camb_spectrum.py](python/examples/camb_spectrum.py)) with the same flat $\Lambda$CDM + massive-neutrino cosmology and 1200-row $\ln k$-spaced grid (`1e-4` to `10 h/Mpc`) to obtain $P_\mathrm{lin}(k, z)$, the linear growth factor $D(z) = \sqrt{P_\mathrm{lin}(k_\mathrm{ref}, z)/P_\mathrm{lin}(k_\mathrm{ref}, 0)}$, and HMCode2020 nonlinear references.
-- Computes the EFT matter loop terms (`"1"`, `"quad"`, `"2"`) at $z = 0$ on a **15 points per decade** grid from **$0.005$ to $0.5\,h/\mathrm{Mpc}$** (31 wavenumbers, `epsrel = 1e-3`, $\Lambda = 10\,h/\mathrm{Mpc}$).
-- Rescales to `z = [0.0, 0.5, 1.0, 2.0]` using $D(z)^4$ (1-loop, quad) and $D(z)^6$ (2-loop), saves boost tables to `matter_boost_tables/matter_boost_z*.dat`, and writes `matter_power.png`.
+**Step :three:** Tell CMake where the libraries are: Armadillo, spdlog and CARMA in
+`${ROOTDIR}/.local`, OpenMP in the conda environment. The build finds SIMDe in
+`${ROOTDIR}/external_modules/code/simde` by itself.
 
 ```bash
-cd python/examples
-python matter_power.py              # auto (GPU if installed with CUDEFT_GPU=ON, else CPU)
-python matter_power.py --device cpu # force OpenMP CPU
-python matter_power.py --device gpu # force NVIDIA CUDA GPU
+export CMAKE_PREFIX_PATH="${ROOTDIR}/.local:${CONDA_PREFIX}"
 ```
 
-### Measured Timings (Main Example: 31 $k$-modes, 15 pts/decade, `0.005..0.5 h/Mpc`, `epsrel = 1e-3`)
+A **virtual environment** is a folder with its own Python packages. It uses the
+Python of the conda environment, but pip installs only into the folder. The packages
+of Cocoa therefore stay as they are. Deleting the folder removes the installation.
 
-| Device | 1-loop (`"1"`) | Quadratic (`"quad"`) | 2-loop (`"2"`) | Total `cudeft` |
-|---|---:|---:|---:|---:|
-| **AMD EPYC 7452 (~15 cores, CPU-only)** | `0.061 s` | `0.062 s` | `5.703 s` | **`5.83 s`** |
-| **NVIDIA RTX 3090 (`sm_86`, GPU)** | `0.006 s` | `0.007 s` | `0.287 s` | **`0.30 s`** |
+**Step :four:** Create a virtual environment in the folder `cudeft_venv` of your
+home folder.
 
-*Measured after the built-in warmup call in `matter_power.py` (mean of 2 runs). CPU and GPU 2-loop boost tables agree to `3.3e-5` max relative difference across all 31 modes (`1.1e-4` median / `1.1e-3` max on $P_\text{2-loop}$).*
-
-### Comparison to Original `cudeft` (`epsrel = 1e-3`)
-
-| Benchmark | Original `cudeft` (RTX 3090) | New CPU-only (EPYC ~15 cores) | New GPU (RTX 3090) | Speedup (CPU / GPU) |
-|---|---:|---:|---:|---:|
-| $\Lambda$CDM 20 $k$-modes (`1-loop + quad + 2-loop`) | `76.0 s` | **`3.32 s`** | **`0.23 s`** | **`23×`** / **`333×`** |
-| $\Lambda$CDM 80 $k$-modes (`1-loop + quad + 2-loop`) | `356.6 s` | **`7.62 s`** | **`0.47 s`** | **`47×`** / **`765×`** |
-| 1-loop bispectrum (10 triangles) | `71.2 s` | **`5.53 s`** | **`0.15 s`** | **`13×`** / **`482×`** |
-| **Full 15-case suite** | **`505.5 s`** | **`17.59 s`** | **`1.04 s`** | **`29×`** / **`485×`** |
-
-## Quick Python Usage
-
-```python
-import numpy as np
-import cudeft
-
-size = 100
-step = (np.log(1e4) - np.log(1e-5)) / size
-logk = np.log(1e-5) + np.arange(size) * step
-logp = -2.2 * logk
-logk_eval = np.log(np.array([0.01, 0.1, 1.0, 10.0]))
-
-# Uses CUDA GPU when installed with CUDEFT_GPU=ON and available, else OpenMP CPU
-p1 = cudeft.p_mm(logk_eval, logp, logk, 50.0, "1")
-pq = cudeft.p_mm(logk_eval, logp, logk, 50.0, "quad")
-p2 = cudeft.p_mm(logk_eval, logp, logk, 50.0, "2", epsrel=1e-2, epsabs=1e-3, epsabs_scale=False)
-
-# Explicitly select device="cpu" or device="gpu"
-p1_cpu = cudeft.p_mm(logk_eval, logp, logk, 50.0, "1", device="cpu")
+```bash
+python -m venv "${HOME}/cudeft_venv"
 ```
 
-## Folder Structure
+**Step :five:** Activate it. In a new terminal, this step alone makes the package
+available again.
 
-Mirrors `bias_2L` (CosmoLike-style pure C99 engine + Armadillo/CARMA/`spdlog` C++ wrapper):
+```bash
+source "${HOME}/cudeft_venv/bin/activate"
+```
 
-- `source/`:
-  - Pure C99 numerical engine (`structs.h/.c`, `spt_kernels.h`, `batch.h/.c`, `batch_gpu.h`) and `log.c/` error logger.
-  - C++ Armadillo/CARMA/`spdlog` wrapper (`loops_wrapper.hpp/.cpp`) and thin `pybind11` module (`interface.cpp`).
-  - `source/cuda/`: Optional NVIDIA CUDA backend (`cuda_batch.cu`, `batch_stages.h`, `structs_cuda.h`).
-- `python/`:
-  - `python/cmake/FindCudeftDeps.cmake`: CMake dependency lookup (`Armadillo`, `CARMA`, `spdlog`, `OpenMP`, `pybind11`).
-  - `python/cudeft/`: Python package wrapper (`p_mm`, `b_mmm`, `has_gpu`, `set_log_level_debug`).
-  - `python/examples/`: Main CAMB + LSST Y1 boost example (`matter_power.py`, `camb_spectrum.py`).
-- `tests/`: Automated `pytest` suite.
+**Step :six:** Upgrade pip. A new virtual environment can contain an old pip.
+
+```bash
+python -m pip install --upgrade pip
+```
+
+**Step :seven:** Build and install the package, with CAMB and matplotlib for the
+examples. For the GPU code, put `CUDEFT_GPU=ON` in front of the command.
+
+```bash
+python -m pip install ".[examples]"
+```
+
+The package uses the OpenMP library of the conda environment `cocoa`, so keep that
+environment installed.
+
+## :interrobang: FAQ: What does pip do during the build? <a name="build"></a>
+
+`python -m pip install .` runs four steps:
+
+1. pip creates a temporary Python environment with the build tools that
+   `pyproject.toml` names: scikit-build-core, pybind11 and NumPy. It adds CMake and
+   Ninja if the computer has no recent version.
+2. CMake finds the compilers and the libraries of Table 5. It downloads CARMA and
+   SIMDe if they are missing.
+3. The compilers compile the code of `source/` into one Python module, `_cudeft`,
+   and with `CUDEFT_GPU=ON` the GPU code of `source/cuda/` into it.
+4. pip copies the package and NumPy into the active environment.
+
+pybind11 connects Python to C++, and scikit-build-core connects pip to CMake. Ninja
+starts the compilers, several at a time.
+
+**Step :one:** On a shared computer, limit the number of compiler jobs before you
+start pip. Here the limit is two.
+
+```bash
+export CMAKE_BUILD_PARALLEL_LEVEL=2
+```
+
+**Step :two:** Add `-v` to see the messages of CMake and of the compilers. Ninja
+prints one line for each file that it compiles.
+
+```bash
+python -m pip install -v .
+```
+
+## :interrobang: FAQ: Why is OpenMP not found on a Mac? <a name="openmp"></a>
+
+A possible cause: CMake took the compiler of Apple, which has no OpenMP library.
+CMake then stops with
+
+```text
+Could NOT find OpenMP_C (missing: OpenMP_C_FLAGS OpenMP_C_LIB_NAMES)
+```
+
+The output of `python -m pip install -v .` names the compiler in the line
+`The C compiler identification is ...`. The compiler of Apple appears as
+`AppleClang`, a compiler of conda as `Clang`.
+
+The compilers of conda come with OpenMP. Activate the conda environment of the
+[Installation](#install) (`conda activate cudeft`, created with `llvm-openmp`) or
+of Cocoa (`conda activate cocoa`), and run pip again.
+
+## :interrobang: FAQ: Why are Armadillo or spdlog not found? <a name="libraries"></a>
+
+A possible cause: `CMAKE_PREFIX_PATH` does not name the folder of the library. CMake
+then stops with a message that starts with `Could not find ARMADILLO_INCLUDE_DIR`
+or with `Could not find a package configuration file provided by "spdlog"`.
+
+CMake looks for the libraries in the folders of `CMAKE_PREFIX_PATH`, in the active
+conda environment and in `${ROOTDIR}/.local`. With Cocoa, set `ROOTDIR` and
+`CMAKE_PREFIX_PATH` as in the appendix
+[FAQ: How can users install cudeft with the libraries of Cocoa?](#install_cocoa).
+For a library in another folder, add the folder that contains `include/armadillo`
+or `lib/cmake/spdlog`:
+
+```bash
+export CMAKE_PREFIX_PATH="/path/to/the/library:${CMAKE_PREFIX_PATH}"
+```
+
+## :interrobang: FAQ: Why are CARMA or SIMDe not found? <a name="headers"></a>
+
+A possible cause: the build could not download them, for example on a computer
+without internet access. CMake then stops with a message that starts with
+`The headers of CARMA (carma.h) or SIMDe (simde/x86/avx2.h) were not found`.
+
+Run pip on a computer with internet access, or add the folders of the headers to
+`CMAKE_PREFIX_PATH`: the folder whose `include/` contains `carma.h`, and the folder
+whose `include/` contains `simde/`.
+
+## :interrobang: FAQ: Why is nvcc not found? <a name="nvcc"></a>
+
+A possible cause: the CUDA toolkit is installed, but its folder `bin` is not in
+`PATH`. CMake then stops with a message that starts with
+`CUDEFT_GPU=ON needs the NVIDIA CUDA toolkit`.
+
+Give the full path of `nvcc` in the variable `CUDACXX`. The path below is a common
+place; on a cluster, `module load cuda` often sets `PATH` instead.
+
+```bash
+export CUDACXX=/usr/local/cuda/bin/nvcc
+```
+
+# Appendices about running <a name="appendix_run"></a>
+
+## :interrobang: FAQ: What does a ValueError of p_mm or b_mmm mean? <a name="valueerror"></a>
+
+The C code checks every number of a request. When a check fails, it writes one line
+to the standard error stream (stderr), and Python raises a `ValueError`. In a
+terminal, the line appears just above the traceback. It starts with the date and the
+time, the word `error` (which the exception calls "ERROR"), and the place in the C
+code, and it ends with the reason.
+
+For example, `lambda_=1e-6` gives the reason
+
+```text
+cudeft: lambda = 1e-06 must be larger than 0.0001 h/Mpc
+```
+
+and the exception
+
+```text
+ValueError: cudeft: the calculation stopped. The line "ERROR" above, on stderr, gives the reason
+```
+
+Correct the argument that the line names. Common reasons are a cutoff below
+$`10^{-4}`$ h/Mpc, `epsrel` and `epsabs` both zero, and `device="gpu"` in an
+installation without GPU code. An unknown term, or arrays of unequal lengths, raise
+a `ValueError` in Python itself, with the reason in the message.
+
+## :interrobang: FAQ: How many threads does a calculation use? <a name="threads"></a>
+
+On the processor, a call uses all cores, unless `OMP_NUM_THREADS` sets another
+number of threads. Set the variable before Python starts, as in Section
+[Accuracy, threads and the GPU](#accuracy). The results have the same digits for any
+number of threads.
+
+Several programs on the same computer share its cores. Give each one a part of the
+cores with `OMP_NUM_THREADS`, so that their threads do not compete for the same
+cores. In a container or a job with a limit on its cores, set `OMP_NUM_THREADS` to
+that limit: OpenMP may start one thread for each core of the machine, and more
+threads than cores slow the calculation.
+
+## :interrobang: FAQ: How can users get the loops at another redshift? <a name="redshift"></a>
+
+Pass the linear spectrum of that redshift, or rescale the results at $`z = 0`$ with
+the linear growth factor $`D(z)`$: one loop and quad grow as $`D^4`$, two loops as
+$`D^6`$, the tree-level bispectrum as $`D^4`$ and the one-loop bispectrum as $`D^6`$.
+The main example rescales, so it calls the package once for all redshifts. The
+rescaling is exact for a growth factor that does not depend on $`k`$; with massive
+neutrinos it is an approximation.
+
+# Appendices about the repository <a name="appendix_repository"></a>
+
+## :interrobang: FAQ: What do the folders of the repository contain? <a name="folders"></a>
+
+**Table 7.** The folders and the build files.
+
+| Folder or file | Content |
+| --- | --- |
+| `python/cudeft/` | the Python package |
+| [python/examples/](python/examples/README.md) | the main example and its CAMB helper |
+| [source/](source/README.md) | the C code, its GPU version ([cuda/](source/cuda/README.md)) and the C++ connection to Python |
+| `python/cmake/` | how the build finds the libraries |
+| [tests/](tests/README.md) | the tests; `tests/data/reference.txt` holds their reference values |
+| `pyproject.toml`, `CMakeLists.txt` | the instructions of the build for pip and for CMake |
