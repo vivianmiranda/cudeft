@@ -29,7 +29,7 @@ vector p_mm_cpp(
     const vector& log_plin,
     const vector& log_klin,
     const double lambda,
-    const std::string& term,
+    int term,
     const double epsrel,
     const double epsabs,
     const bool epsabs_scale,
@@ -39,14 +39,9 @@ vector p_mm_cpp(
   static constexpr std::string_view fname = "p_mm_cpp";
   debug("{}: begins (nk={}, term={}, device={})", fname, logk_eval.n_elem, term, device);
 
-  const int term_code = cudeft_parse_pmm_term(term.c_str());
-  if (term_code < 0) {
-    throw std::invalid_argument("cudeft: unknown p_mm term '" + term +
-                                "' (expected '1', '2', or 'quad')");
-  }
 
   cudeft_pmm_request req;
-  req.term      = term_code;
+  req.term      = term;
   req.lambda    = lambda;
   req.nrows     = static_cast<int>(log_klin.n_elem);
   req.log_klin  = log_klin.memptr();
@@ -62,13 +57,13 @@ vector p_mm_cpp(
 
   vector results(logk_eval.n_elem, arma::fill::zeros);
 
-  int status = 0;
+  int status = CUDEFT_OK;
   {
     const pybind11::gil_scoped_release other_threads_can_run;
     status = cudeft_pmm_batch(&req, &opt, device.c_str(), results.memptr());
   }
 
-  if (0 != status) {
+  if (CUDEFT_OK != status) {
     throw std::invalid_argument(
         "cudeft: the calculation stopped. The line \"ERROR\" above, on stderr, gives the reason");
   }
@@ -83,7 +78,7 @@ vector b_mmm_cpp(
     const vector& log_plin,
     const vector& log_klin,
     const double lambda,
-    const std::string& term,
+    int term,
     const double epsrel,
     const double epsabs,
     const bool epsabs_scale,
@@ -93,15 +88,9 @@ vector b_mmm_cpp(
   static constexpr std::string_view fname = "b_mmm_cpp";
   debug("{}: begins (ntri={}, term={}, device={})", fname, logk1_eval.n_elem, term, device);
 
-  const int term_code = cudeft_parse_bispec_term(term.c_str());
-  if (term_code < 0) {
-    throw std::invalid_argument(
-        "cudeft: unknown b_mmm term '" + term +
-        "' (expected '0', '1', 'soundspeed', 'quad1', 'quad2', or 'quad3')");
-  }
 
   cudeft_bispec_request req;
-  req.term          = term_code;
+  req.term          = term;
   req.lambda        = lambda;
   req.nrows         = static_cast<int>(log_klin.n_elem);
   req.log_klin      = log_klin.memptr();
@@ -119,13 +108,13 @@ vector b_mmm_cpp(
 
   vector results(logk1_eval.n_elem, arma::fill::zeros);
 
-  int status = 0;
+  int status = CUDEFT_OK;
   {
     const pybind11::gil_scoped_release other_threads_can_run;
     status = cudeft_bispec_batch(&req, &opt, device.c_str(), results.memptr());
   }
 
-  if (0 != status) {
+  if (CUDEFT_OK != status) {
     throw std::invalid_argument(
         "cudeft: the calculation stopped. The line \"ERROR\" above, on stderr, gives the reason");
   }

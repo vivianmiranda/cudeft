@@ -1,30 +1,15 @@
-/* ---------------------------------------------------------------------------
- * batch.c: pure C99 + OpenMP numerical engine of cudeft
- *
- * Mirrors bias_2L/source/batch.c:
- *   - Multi-k scale-invariant bucketing (ratio <= 4x, <= 64 modes/bucket)
- *   - 16-replicate generalized golden-ratio R_d Kronecker lattice QMC
- *   - 64-cell damped VEGAS importance grid adaptation (Lepage alpha = 1.5)
- *   - Exact 8-FMA Horner P(k) lookup (< 3e-15 error)
- *   - Smooth mu_m remap + exact antithetic pairing for 1-loop and quad
- *   - Symmetric folded-square (min/max) radial map for 2-loop
- *   - Exact 4x angular symmetry for 1-loop bispectrum
- *   - Dispatches to source/cuda/cuda_batch.cu via batch_gpu.h when GPU enabled
- * --------------------------------------------------------------------------- */
-
+// ---------------------------------------------------------------------------
+// batch.c: the loop integrals on the processor, and the parts of the
+// calculation that the GPU shares (batch.h)
+// ---------------------------------------------------------------------------
 #include "batch.h"
 #include "batch_gpu.h"
 #include "log.c/src/log.h"
 
 #include <math.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#ifdef _OPENMP
-#include <omp.h>
-#endif
 
 #define REAL double
 #define SPT(x) cudeft_##x
@@ -32,624 +17,215 @@
 #define LOG(x) log(x)
 #include "spt_kernels.h"
 
-#define CUDEFT_BUCKET_DLNK 1.3862943611198906  // ln 4: range of ln k in one bucket
+#define NADAPT_POINTS 2048ULL             // points of a replicate in one
+                                          // adaptation round
+#define BUCKET_DLNK 1.3862943611198906    // ln 4: range of ln k in one bucket
+#define MIN_WEIGHT_P2 1.0e-30             // floors of 1/(allowed error)^2
+#define MIN_WEIGHT_ERROR2 1.0e-60
+#define MAX_HORNER 0.10                   // |u| up to which exp(u) is a
+                                          // polynomial
+#define NO_ERROR_EXCESS 8.0               // excess if no error is allowed
 
+// Steps of the lattice in units of 2^-64: 1/g, 1/g^2, ... with g the
+// generalized golden ratio of each dimension
 static const uint64_t ALPHA_2D[2] = {
-  0xC13FA9A902A6328FULL, 0x91E10DA5C79E7B1DULL
+  0xC13FA9A902A6328FULL,
+  0x91E10DA5C79E7B1DULL
 };
 static const uint64_t ALPHA_3D[3] = {
-  0xD1B54A32D192ED03ULL, 0xABC98388FB8FAC03ULL, 0x8CB92BA72F3D8DD7ULL
+  0xD1B54A32D192ED03ULL,
+  0xABC98388FB8FAC03ULL,
+  0x8CB92BA72F3D8DD7ULL
 };
 static const uint64_t ALPHA_5D[5] = {
-  0xE19B01AA9D42C633ULL, 0xC6D1D6C8ED0C9631ULL, 0xAF36D01EF7518DBBULL,
-  0x9A69443F36F710E7ULL, 0x881403B9339BD42DULL
+  0xE19B01AA9D42C633ULL,
+  0xC6D1D6C8ED0C9631ULL,
+  0xAF36D01EF7518DBBULL,
+  0x9A69443F36F710E7ULL,
+  0x881403B9339BD42DULL
 };
 
-static inline uint64_t splitmix64(uint64_t *state)
+// What add_samples adds up: the integrals of one bucket of wavenumbers, or
+// the bispectrum of one triangle
+typedef struct
 {
-  uint64_t z = (*state += 0x9E3779B97F4A7C15ULL);
-  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  int term;                        // CUDEFT_PMM_*, or 0 for the bispectrum
+  int ndim;                        // number of integration variables
+  int n;                           // number of integrals
+  const cudeft_spectrum* spec;
+  const cudeft_lattice* lattice;
+  const cudeft_grid* grid;
+  const cudeft_bucket* bucket;     // power spectrum only
+  const cudeft_triangle* triangle; // bispectrum only
+  const cudeft_sides* sides;       // bispectrum only
+  double lnq_lo;                   // bispectrum: smallest ln q
+  double lnq_range;                // bispectrum: range of ln q
+} integrand;
+
+typedef struct
+{
+  double sum[CUDEFT_MAX_BATCH_K];                         // of each integral
+  int64_t hits[CUDEFT_MAX_BATCH_K];                       // nonzero samples
+  double cells[CUDEFT_MAX_NDIM][CUDEFT_GRID_NCELLS];      // weight of each cell
+} sample_sums;
+
+// ============================================================================
+// [SECTION] LATTICE AND IMPORTANCE GRID
+// ============================================================================
+
+static uint64_t splitmix64(uint64_t* state)
+{
+  *state += 0x9E3779B97F4A7C15ULL;
+  uint64_t z = *state;
+  z = (z ^ (z >> 30))*0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27))*0x94D049BB133111EBULL;
   return z ^ (z >> 31);
 }
 
-void cudeft_make_lattice(cudeft_lattice *lat, int ndim, uint64_t seed, uint64_t round)
+void cudeft_make_lattice(
+    cudeft_lattice* lattice,
+    const int ndim,
+    const uint64_t seed,
+    const uint64_t round
+  )
 {
-  memset(lat, 0, sizeof(*lat));
-  lat->ndim = ndim;
-  for (int d = 0; d < ndim; d++) {
-    if (ndim == 2)      lat->alpha[d] = ALPHA_2D[d];
-    else if (ndim == 3) lat->alpha[d] = ALPHA_3D[d];
-    else                lat->alpha[d] = ALPHA_5D[d];
+  const uint64_t* alpha = ALPHA_5D;
+  if (2 == ndim) {
+    alpha = ALPHA_2D;
+  } else if (3 == ndim) {
+    alpha = ALPHA_3D;
   }
-  uint64_t st = seed * 0xD1342543DE82EF95ULL + round;
-  for (int r = 0; r < CUDEFT_NREP; r++) {
-    for (int d = 0; d < ndim; d++) {
-      lat->shift[r][d] = splitmix64(&st);
+
+  memset(lattice, 0, sizeof(*lattice));
+  lattice->ndim = ndim;
+  for (int d=0; d<ndim; d++) {
+    lattice->alpha[d] = alpha[d];
+  }
+
+  uint64_t state = seed*0xD1342543DE82EF95ULL + round;
+  for (int r=0; r<CUDEFT_NREP; r++) {
+    for (int d=0; d<ndim; d++) {
+      lattice->shift[r][d] = splitmix64(&state);
     }
   }
 }
 
-void cudeft_make_uniform_grid(cudeft_grid *g)
+void cudeft_make_uniform_grid(cudeft_grid* grid)
 {
-  for (int d = 0; d < CUDEFT_MAX_NDIM; d++) {
-    for (int c = 0; c <= CUDEFT_GRID_NCELLS; c++) {
-      g->edge[d][c] = (double)c / (double)CUDEFT_GRID_NCELLS;
+  for (int d=0; d<CUDEFT_MAX_NDIM; d++) {
+    for (int c=0; c<=CUDEFT_GRID_NCELLS; c++) {
+      grid->edge[d][c] = (double) c/(double) CUDEFT_GRID_NCELLS;
     }
   }
 }
 
-void cudeft_refine_axis(double edge[CUDEFT_GRID_NCELLS + 1],
-                        const double cells[CUDEFT_GRID_NCELLS])
+void cudeft_refine_axis(
+    double edge[CUDEFT_GRID_NCELLS + 1],
+    const double cells[CUDEFT_GRID_NCELLS]
+  )
 {
+  const int n = CUDEFT_GRID_NCELLS;
+
+  // --- 1. SMOOTH THE WEIGHTS ---
   double smooth[CUDEFT_GRID_NCELLS];
-  smooth[0] = 0.5 * (cells[0] + cells[1]);
-  for (int i = 1; i < CUDEFT_GRID_NCELLS - 1; i++) {
-    smooth[i] = (cells[i - 1] + cells[i] + cells[i + 1]) * (1.0 / 3.0);
+  smooth[0] = 0.5*(cells[0] + cells[1]);
+  for (int i=1; i<n-1; i++) {
+    smooth[i] = (cells[i - 1] + cells[i] + cells[i + 1])*(1.0/3.0);
   }
-  smooth[CUDEFT_GRID_NCELLS - 1] =
-      0.5 * (cells[CUDEFT_GRID_NCELLS - 2] + cells[CUDEFT_GRID_NCELLS - 1]);
+  smooth[n - 1] = 0.5*(cells[n - 2] + cells[n - 1]);
 
   double total = 0.0;
-  for (int i = 0; i < CUDEFT_GRID_NCELLS; i++) total += smooth[i];
-  if (!(total > 0.0)) return;
-
-  double r[CUDEFT_GRID_NCELLS];
-  double r_sum = 0.0;
-  const double inv_tot = 1.0 / total;
-  for (int i = 0; i < CUDEFT_GRID_NCELLS; i++) {
-    const double frac = smooth[i] * inv_tot;
-    if (frac > 0.0 && frac < 1.0) {
-      r[i] = pow((1.0 - frac) / (-log(frac)), 1.5);
-    } else if (frac >= 1.0) {
-      r[i] = 1.0;
-    } else {
-      r[i] = 0.0;
-    }
-    r_sum += r[i];
+  for (int i=0; i<n; i++) {
+    total += smooth[i];
   }
-  if (!(r_sum > 0.0)) return;
+  if (!(total > 0.0)) {
+    return;
+  }
 
-  const double rc = r_sum / (double)CUDEFT_GRID_NCELLS;
+  // --- 2. DAMP THEM ---
+  double damped[CUDEFT_GRID_NCELLS];
+  double damped_total = 0.0;
+  const double inverse = 1.0/total;
+  for (int i=0; i<n; i++) {
+    const double fraction = smooth[i]*inverse;
+    damped[i] = 0.0;
+    if (fraction >= 1.0) {
+      damped[i] = 1.0;
+    } else if (fraction > 0.0) {
+      damped[i] = pow((1.0 - fraction)/(-log(fraction)), 1.5);
+    }
+    damped_total += damped[i];
+  }
+  if (!(damped_total > 0.0)) {
+    return;
+  }
+
+  // --- 3. MOVE THE EDGES TO EQUAL SHARES ---
+  const double share = damped_total/(double) n;
   double new_edge[CUDEFT_GRID_NCELLS + 1];
   new_edge[0] = 0.0;
-  new_edge[CUDEFT_GRID_NCELLS] = 1.0;
+  new_edge[n] = 1.0;
 
   int k = 0;
-  double dr = 0.0;
-  for (int i = 1; i < CUDEFT_GRID_NCELLS; i++) {
-    while (rc > dr && k < CUDEFT_GRID_NCELLS) dr += r[k++];
-    const double xo = edge[k - 1];
-    const double xn = edge[k];
-    dr -= rc;
-    new_edge[i] = xn - (xn - xo) * (dr / r[k - 1]);
+  double rest = 0.0;
+  for (int i=1; i<n; i++) {
+    while (share > rest && k < n) {
+      rest += damped[k];
+      k++;
+    }
+    const double low  = edge[k - 1];
+    const double high = edge[k];
+    rest -= share;
+    new_edge[i] = high - (high - low)*(rest/damped[k - 1]);
   }
-  for (int i = 1; i < CUDEFT_GRID_NCELLS; i++) {
+  for (int i=1; i<n; i++) {
     if (new_edge[i] > new_edge[i - 1] && new_edge[i] < 1.0) {
       edge[i] = new_edge[i];
     }
   }
 }
 
-/* Exact-FP64 P(k) lookup via 8-FMA Horner polynomial (< 3e-15 error for |u| <= 0.10) */
-static inline double eval_P_fast(const cudeft_spectrum *spec, double logk)
+// ============================================================================
+// [SECTION] BUCKETS OF WAVENUMBERS, ROUNDS AND ERRORS
+// ============================================================================
+
+typedef struct
 {
-  const double rel = logk - spec->logk0;
-  int idx = (int)floor(rel * spec->inv_dk);
-  if (idx < 0) idx = 0;
-  if (idx > spec->max_idx) idx = spec->max_idx;
-  const double u = (rel - (double)idx * spec->dk) * spec->slope[idx];
-  if (fabs(u) <= 0.10) {
-    double e = fma(u, 1.0 / 40320.0, 1.0 / 5040.0);
-    e = fma(u, e, 1.0 / 720.0);
-    e = fma(u, e, 1.0 / 120.0);
-    e = fma(u, e, 1.0 / 24.0);
-    e = fma(u, e, 1.0 / 6.0);
-    e = fma(u, e, 0.5);
-    e = fma(u, e, 1.0);
-    e = fma(u, e, 1.0);
-    return spec->p_val[idx] * e;
-  }
-  return spec->p_val[idx] * exp(u);
-}
-
-static inline void map_lattice_point(
-    const cudeft_lattice *lat, const cudeft_grid *grid, int ndim,
-    int r, uint64_t idx, double *x, int *cell, double *grid_jac)
-{
-  double gj = 1.0;
-  for (int d = 0; d < ndim; d++) {
-    const uint64_t pos = lat->shift[r][d] + idx * lat->alpha[d];
-    const double u = ((double)(pos >> 12) + 0.5) * (1.0 / 4503599627370496.0);
-    const double s = u * (double)CUDEFT_GRID_NCELLS;
-    int c = (int)s;
-    if (c >= CUDEFT_GRID_NCELLS) c = CUDEFT_GRID_NCELLS - 1;
-    const double e0 = grid->edge[d][c];
-    const double width = grid->edge[d][c + 1] - e0;
-    x[d] = fma(s - (double)c, width, e0);
-    cell[d] = c;
-    gj *= width * (double)CUDEFT_GRID_NCELLS;
-  }
-  *grid_jac = gj;
-}
-
-static void eval_1loop_batch_cpu(
-    int is_quad,
-    const cudeft_spectrum *spec,
-    const cudeft_bucket *bk,
-    const cudeft_grid *grid,
-    const cudeft_lattice *lat,
-    uint64_t i_start, uint64_t n_pts,
-    double *sums_out, unsigned int *hit_out, double *cells_out, int do_adapt)
-{
-  const int nk = bk->nk;
-  memset(sums_out, 0, (size_t)(CUDEFT_NREP * nk) * sizeof(double));
-  if (hit_out) memset(hit_out, 0, (size_t)nk * sizeof(unsigned int));
-  if (do_adapt && cells_out) memset(cells_out, 0, (size_t)(2 * CUDEFT_GRID_NCELLS) * sizeof(double));
-
-  const double half_pref_1l = 0.5 / (2.0 * CUDEFT_PI * CUDEFT_PI);
-  const int64_t total = (int64_t)CUDEFT_NREP * (int64_t)n_pts;
-
-  #pragma omp parallel
-  {
-    double loc_sums[CUDEFT_NREP * CUDEFT_MAX_BATCH_K];
-    unsigned int loc_hit[CUDEFT_MAX_BATCH_K];
-    double loc_cells[2 * CUDEFT_GRID_NCELLS];
-    memset(loc_sums, 0, (size_t)(CUDEFT_NREP * nk) * sizeof(double));
-    memset(loc_hit, 0, (size_t)nk * sizeof(unsigned int));
-    if (do_adapt) memset(loc_cells, 0, sizeof(loc_cells));
-
-    #pragma omp for schedule(static)
-    for (int64_t flat = 0; flat < total; flat++) {
-      const int r = (int)(flat / (int64_t)n_pts);
-      const uint64_t off = (uint64_t)(flat % (int64_t)n_pts);
-      const uint64_t gidx = i_start + off;
-
-      const uint64_t pos0 = lat->shift[r][0] + gidx * lat->alpha[0];
-      const double u0 = ((double)(pos0 >> 12) + 0.5) * (1.0 / 4503599627370496.0);
-      const double s0 = u0 * (double)CUDEFT_GRID_NCELLS;
-      int c0 = (int)s0;
-      if (c0 >= CUDEFT_GRID_NCELLS) c0 = CUDEFT_GRID_NCELLS - 1;
-      const double e0_0 = grid->edge[0][c0];
-      const double w0 = grid->edge[0][c0 + 1] - e0_0;
-      const double x0 = fma(s0 - (double)c0, w0, e0_0);
-
-      const uint64_t pos1 = lat->shift[r][1] + gidx * lat->alpha[1];
-      const double u1a = ((double)(pos1 >> 12) + 0.5) * (1.0 / 4503599627370496.0);
-      const double s1a = u1a * (double)CUDEFT_GRID_NCELLS;
-      int c1a = (int)s1a;
-      if (c1a >= CUDEFT_GRID_NCELLS) c1a = CUDEFT_GRID_NCELLS - 1;
-      const double e1a = grid->edge[1][c1a];
-      const double w1a = grid->edge[1][c1a + 1] - e1a;
-      const double mu_a = fma(s1a - (double)c1a, w1a, e1a);
-
-      const double u1b = 1.0 - u1a;
-      const double s1b = u1b * (double)CUDEFT_GRID_NCELLS;
-      int c1b = (int)s1b;
-      if (c1b >= CUDEFT_GRID_NCELLS) c1b = CUDEFT_GRID_NCELLS - 1;
-      const double e1b = grid->edge[1][c1b];
-      const double w1b = grid->edge[1][c1b + 1] - e1b;
-      const double mu_b = fma(s1b - (double)c1b, w1b, e1b);
-
-      const double lnr = fma(bk->L, x0, bk->lnr_lo);
-      const double rv = exp(lnr);
-      const double r2 = rv * rv;
-
-      cudeft_one_loop a = cudeft_kernels_one_loop(is_quad, rv, r2, mu_a);
-      const double j1a = w1a * (double)CUDEFT_GRID_NCELLS;
-      a.closed *= j1a;
-      a.minus  *= j1a;
-      a.plus   *= j1a;
-
-      cudeft_one_loop b = cudeft_kernels_one_loop(is_quad, rv, r2, mu_b);
-      const double j1b = w1b * (double)CUDEFT_GRID_NCELLS;
-      b.closed *= j1b;
-      b.minus  *= j1b;
-      b.plus   *= j1b;
-
-      const double jac_r = half_pref_1l * bk->L * (w0 * (double)CUDEFT_GRID_NCELLS) * (r2 * rv);
-
-      double adapt_e = 0.0;
-      double *rsum = loc_sums + r * nk;
-      for (int ak = 0; ak < nk; ak++) {
-        const double lk = bk->logk[ak];
-        const double lnq = lk + lnr;
-        if (lnq >= bk->log_qmin && lnq <= bk->log_cutoff) {
-          const double P_q = eval_P_fast(spec, lnq);
-          double inner = is_quad ? 0.0 : ((a.closed + b.closed) * bk->P_k[ak]);
-          inner += a.minus * eval_P_fast(spec, lk + a.ln_minus) + a.plus * eval_P_fast(spec, lk + a.ln_plus);
-          inner += b.minus * eval_P_fast(spec, lk + b.ln_minus) + b.plus * eval_P_fast(spec, lk + b.ln_plus);
-          const double val = jac_r * bk->k3[ak] * P_q * inner;
-          rsum[ak] += val;
-          if (r == 0 && val != 0.0) loc_hit[ak]++;
-          if (do_adapt) adapt_e += val * val * bk->adapt_w[ak];
-        }
-      }
-      if (do_adapt && adapt_e > 0.0) {
-        loc_cells[c0] += adapt_e;
-        loc_cells[CUDEFT_GRID_NCELLS + c1a] += adapt_e;
-      }
-    }
-
-    #pragma omp critical
-    {
-      for (int i = 0; i < CUDEFT_NREP * nk; i++) sums_out[i] += loc_sums[i];
-      if (hit_out) {
-        for (int ak = 0; ak < nk; ak++) hit_out[ak] += loc_hit[ak];
-      }
-      if (do_adapt && cells_out) {
-        for (int i = 0; i < 2 * CUDEFT_GRID_NCELLS; i++) cells_out[i] += loc_cells[i];
-      }
-    }
-  }
-}
-
-static void eval_2loop_batch_cpu(
-    const cudeft_spectrum *spec,
-    const cudeft_bucket *bk,
-    const cudeft_grid *grid,
-    const cudeft_lattice *lat,
-    uint64_t i_start, uint64_t n_pts,
-    double *sums_out, unsigned int *hit_out, double *cells_out, int do_adapt)
-{
-  const int nk = bk->nk;
-  memset(sums_out, 0, (size_t)(CUDEFT_NREP * nk) * sizeof(double));
-  if (hit_out) memset(hit_out, 0, (size_t)nk * sizeof(unsigned int));
-  if (do_adapt && cells_out) memset(cells_out, 0, (size_t)(5 * CUDEFT_GRID_NCELLS) * sizeof(double));
-
-  const double pref_2l_half = 0.5 / (4.0 * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI * CUDEFT_PI);
-  const int64_t total = (int64_t)CUDEFT_NREP * (int64_t)n_pts;
-
-  #pragma omp parallel
-  {
-    double loc_sums[CUDEFT_NREP * CUDEFT_MAX_BATCH_K];
-    unsigned int loc_hit[CUDEFT_MAX_BATCH_K];
-    double loc_cells[5 * CUDEFT_GRID_NCELLS];
-    memset(loc_sums, 0, (size_t)(CUDEFT_NREP * nk) * sizeof(double));
-    memset(loc_hit, 0, (size_t)nk * sizeof(unsigned int));
-    if (do_adapt) memset(loc_cells, 0, sizeof(loc_cells));
-
-    #pragma omp for schedule(static)
-    for (int64_t flat = 0; flat < total; flat++) {
-      const int r = (int)(flat / (int64_t)n_pts);
-      const uint64_t off = (uint64_t)(flat % (int64_t)n_pts);
-
-      double x[5], gjac;
-      int cell[5];
-      map_lattice_point(lat, grid, 5, r, i_start + off, x, cell, &gjac);
-      const double ua = fma(bk->L, x[0], bk->lnr_lo);
-      const double ub = fma(bk->L, x[1], bk->lnr_lo);
-      const double lnr1 = (ua < ub) ? ua : ub;
-      const double lnr2 = (ua < ub) ? ub : ua;
-      if (bk->logk[nk - 1] + lnr1 < bk->log_qmin || bk->logk[0] + lnr2 > bk->log_cutoff) {
-        continue;
-      }
-
-      const double mu1 = x[2];
-      const double mu2 = fma(2.0, x[3], -1.0);
-      const double cphi = cos(CUDEFT_PI * x[4]);
-      const double s1sq = 1.0 - mu1 * mu1;
-      const double s2sq = 1.0 - mu2 * mu2;
-      const double s1 = sqrt(s1sq > 0.0 ? s1sq : 0.0);
-      const double s2 = sqrt(s2sq > 0.0 ? s2sq : 0.0);
-      const double r1 = exp(lnr1);
-      const double r2 = exp(lnr2);
-      const double A = r1 * mu1;
-      const double B = r2 * mu2;
-      const double C = r1 * r2 * fma(s1 * s2, cphi, mu1 * mu2);
-
-      const cudeft_two_loops ker = cudeft_kernels_two_loops(r1, r2, A, B, C);
-      const double jac_r = pref_2l_half * (bk->L * bk->L) * gjac * (r1 * r1 * r1) * (r2 * r2 * r2);
-
-      double adapt_e = 0.0;
-      double *rsum = loc_sums + r * nk;
-      for (int ak = 0; ak < nk; ak++) {
-        const double lk = bk->logk[ak];
-        const double lnq1 = lk + lnr1;
-        const double lnq2 = lk + lnr2;
-        if (lnq1 >= bk->log_qmin && lnq2 <= bk->log_cutoff) {
-          const double P12 = eval_P_fast(spec, lnq1) * eval_P_fast(spec, lnq2);
-          double inner = ker.closed * bk->P_k[ak];
-          for (int j = 0; j < 4; j++) {
-            if (ker.has_P42[j]) {
-              inner += ker.P42[j] * eval_P_fast(spec, lk + ker.ln_P42[j]);
-            }
-          }
-          for (int j = 0; j < 4; j++) {
-            if (ker.has_P33[j]) {
-              inner += ker.P33[j] * eval_P_fast(spec, lk + ker.ln_P33[j]);
-            }
-          }
-          const double val = jac_r * bk->k6[ak] * P12 * inner;
-          rsum[ak] += val;
-          if (r == 0 && val != 0.0) loc_hit[ak]++;
-          if (do_adapt) adapt_e += val * val * bk->adapt_w[ak];
-        }
-      }
-      if (do_adapt && adapt_e > 0.0) {
-        for (int d = 0; d < 5; d++) loc_cells[d * CUDEFT_GRID_NCELLS + cell[d]] += adapt_e;
-      }
-    }
-
-    #pragma omp critical
-    {
-      for (int i = 0; i < CUDEFT_NREP * nk; i++) sums_out[i] += loc_sums[i];
-      if (hit_out) {
-        for (int ak = 0; ak < nk; ak++) hit_out[ak] += loc_hit[ak];
-      }
-      if (do_adapt && cells_out) {
-        for (int i = 0; i < 5 * CUDEFT_GRID_NCELLS; i++) cells_out[i] += loc_cells[i];
-      }
-    }
-  }
-}
-
-static double bispectrum_integrand(
-    const cudeft_spectrum *spec, const cudeft_triangle *t, const cudeft_sides *sides,
-    double u, double mu, double cphi, double L)
-{
-  const double q   = exp(u);
-  const double q2  = q * q;
-  const double st2 = 1.0 - mu * mu;
-  const double st  = sqrt(st2 > 0.0 ? st2 : 0.0);
-  const double qx  = q * st * cphi;
-  const double qz  = q * mu;
-
-  const double k2[3] = {t->k1_2, t->k2_2, t->k3_2};
-  cudeft_loop_point x;
-  x.q2     = q2;
-  x.dot[0] = t->k1 * qz;
-  x.dot[1] = t->k2x * qx + t->k2z * qz;
-  x.dot[2] = -x.dot[0] - x.dot[1];
-  for (int i = 0; i < 3; i++) {
-    x.minus2[i]  = k2[i] + q2 - 2.0 * x.dot[i];
-    x.plus2[i]   = k2[i] + q2 + 2.0 * x.dot[i];
-    x.P_minus[i] = (x.minus2[i] > 0.0) ? eval_P_fast(spec, 0.5 * log(x.minus2[i])) : 0.0;
-    x.P_plus[i]  = (x.plus2[i] > 0.0) ? eval_P_fast(spec, 0.5 * log(x.plus2[i])) : 0.0;
-  }
-  const cudeft_loop_point y = cudeft_opposite_point(&x);
-  const double P_q = eval_P_fast(spec, u);
-
-  double acc = cudeft_bispectrum_closed(sides, &x);
-  acc += cudeft_bispectrum_open(sides, &x);
-  acc += cudeft_bispectrum_open(sides, &y);
-  return (L / (4.0 * CUDEFT_PI * CUDEFT_PI)) * (q2 * q) * P_q * acc;
-}
-
-static cudeft_sides triangle_sides(const cudeft_triangle *t)
-{
-  cudeft_sides s;
-  s.k1_2  = t->k1_2;
-  s.k2_2  = t->k2_2;
-  s.k3_2  = t->k3_2;
-  s.k1dk2 = t->k1dk2;
-  s.k1dk3 = t->k1dk3;
-  s.k2dk3 = t->k2dk3;
-  s.P1    = t->P1;
-  s.P2    = t->P2;
-  s.P3    = t->P3;
-  s.P1P2  = t->P1P2;
-  s.P1P3  = t->P1P3;
-  s.P2P3  = t->P2P3;
-  s.c1    = t->B321_c1;
-  s.c2    = t->B321_c2;
-  s.c3    = t->B321_c3;
-  return s;
-}
-
-void cudeft_fill_bucket(cudeft_bucket *bk,
-                        const double *logk_b, const double *Pk_b,
-                        const int *active, int n_act,
-                        const double *adapt_w_all,
-                        double log_qmin, double log_cut)
-{
-  memset(bk, 0, sizeof(*bk));
-  bk->nk = n_act;
-  double lk_min = logk_b[active[0]];
-  double lk_max = lk_min;
-  for (int a = 0; a < n_act; a++) {
-    const int id = active[a];
-    const double lk = logk_b[id];
-    const double k = exp(lk);
-    const double k3 = k * k * k;
-    bk->logk[a] = lk;
-    bk->k3[a]   = k3;
-    bk->k6[a]   = k3 * k3;
-    bk->P_k[a]  = Pk_b[id];
-    const double p2 = Pk_b[id] * Pk_b[id];
-    bk->adapt_w[a] = adapt_w_all ? adapt_w_all[id] : (1.0 / (p2 > 1e-30 ? p2 : 1e-30));
-    if (lk < lk_min) lk_min = lk;
-    if (lk > lk_max) lk_max = lk;
-  }
-  bk->log_qmin   = log_qmin;
-  bk->log_cutoff = log_cut;
-  bk->lnr_lo     = log_qmin - lk_max;
-  bk->lnr_hi     = log_cut  - lk_min;
-  bk->L          = bk->lnr_hi - bk->lnr_lo;
-}
-
-double cudeft_replicate_error(const double *sums, int stride, uint64_t npoints, double *value)
-{
-  double mean = 0.0;
-  for (int r = 0; r < CUDEFT_NREP; r++) {
-    mean += sums[r * stride];
-  }
-  mean /= (double)CUDEFT_NREP;
-  double var = 0.0;
-  for (int r = 0; r < CUDEFT_NREP; r++) {
-    const double d = sums[r * stride] - mean;
-    var += d * d;
-  }
-  *value = mean / (double)npoints;
-  return sqrt(var / (double)(CUDEFT_NREP * (CUDEFT_NREP - 1))) / (double)npoints;
-}
-
-double cudeft_allowed_error(double value, double epsrel, double epsabs)
-{
-  const double relative = epsrel * fabs(value);
-  return (relative > epsabs) ? relative : epsabs;
-}
-
-uint64_t cudeft_next_goal(uint64_t done, double max_excess, uint64_t max_points)
-{
-  uint64_t factor = 2ULL;
-  if (max_excess > 4.0) {
-    factor = 8ULL;
-  } else if (max_excess > 2.0) {
-    factor = 4ULL;
-  }
-  const uint64_t goal = done * factor;
-  return (goal > max_points) ? max_points : goal;
-}
-
-static void run_pmm_bucket_cpu(
-    const cudeft_spectrum *spec,
-    const double *logk_b, const double *Pk_b, const double *epsabs_b, int nk_all,
-    double lambda, int term, const cudeft_options *opt,
-    double *res_b)
-{
-  const int is_2loop = (term == CUDEFT_PMM_2LOOP);
-  const int is_quad  = (term == CUDEFT_PMM_QUAD);
-  const double log_qmin = CUDEFT_LOG_QMIN;
-  const double log_cut  = log(lambda);
-  const double epsrel   = opt->epsrel;
-  const uint64_t seed   = 20261224ULL;
-
-  int active[CUDEFT_MAX_BATCH_K];
-  int next_active[CUDEFT_MAX_BATCH_K];
-  double adapt_w[CUDEFT_MAX_BATCH_K];
-  double total_sums[CUDEFT_NREP * CUDEFT_MAX_BATCH_K];
-  double round_sums[CUDEFT_NREP * CUDEFT_MAX_BATCH_K];
-  unsigned int hit[CUDEFT_MAX_BATCH_K];
-
-  for (int i = 0; i < nk_all; i++) {
-    active[i] = i;
-    res_b[i] = 0.0;
-    const double p2 = Pk_b[i] * Pk_b[i];
-    adapt_w[i] = 1.0 / (p2 > 1e-30 ? p2 : 1e-30);
-  }
-  memset(total_sums, 0, sizeof(total_sums));
-
-  const int ndim = is_2loop ? 5 : 2;
-  cudeft_grid grid;
-  cudeft_make_uniform_grid(&grid);
-  double cells[5 * CUDEFT_GRID_NCELLS];
-  cudeft_bucket bk;
-  cudeft_fill_bucket(&bk, logk_b, Pk_b, active, nk_all, adapt_w, log_qmin, log_cut);
-
-  const int n_ad_rounds = is_2loop ? 4 : 3;
-  const uint64_t n_adapt = 2048ULL;
-  for (int ad = 0; ad < n_ad_rounds; ad++) {
-    cudeft_lattice lat;
-    cudeft_make_lattice(&lat, ndim, seed, (uint64_t)(ad + 1));
-    if (is_2loop) {
-      eval_2loop_batch_cpu(spec, &bk, &grid, &lat, 0ULL, n_adapt, round_sums, NULL, cells, 1);
-      double c01[CUDEFT_GRID_NCELLS];
-      for (int c = 0; c < CUDEFT_GRID_NCELLS; c++) {
-        c01[c] = 0.5 * (cells[c] + cells[CUDEFT_GRID_NCELLS + c]);
-      }
-      cudeft_refine_axis(grid.edge[0], c01);
-      for (int c = 0; c <= CUDEFT_GRID_NCELLS; c++) grid.edge[1][c] = grid.edge[0][c];
-      for (int d = 2; d < 5; d++) cudeft_refine_axis(grid.edge[d], cells + d * CUDEFT_GRID_NCELLS);
-    } else {
-      eval_1loop_batch_cpu(is_quad, spec, &bk, &grid, &lat, 0ULL, n_adapt, round_sums, NULL, cells, 1);
-      for (int d = 0; d < 2; d++) cudeft_refine_axis(grid.edge[d], cells + d * CUDEFT_GRID_NCELLS);
-    }
-
-    for (int i = 0; i < nk_all; i++) {
-      double val = 0.0;
-      cudeft_replicate_error(round_sums + i, nk_all, n_adapt, &val);
-      const double allow = cudeft_allowed_error(val, epsrel, epsabs_b[i]);
-      const double a2 = allow * allow;
-      adapt_w[i] = 1.0 / (a2 > 1e-60 ? a2 : 1e-60);
-    }
-    cudeft_fill_bucket(&bk, logk_b, Pk_b, active, nk_all, adapt_w, log_qmin, log_cut);
-  }
-
-  cudeft_lattice lat0;
-  cudeft_make_lattice(&lat0, ndim, seed, 0ULL);
-  int n_act = nk_all;
-  uint64_t done = 0;
-  uint64_t goal = is_2loop ? 16384ULL : 4096ULL;
-  uint64_t max_per_rep;
-  if (is_2loop) {
-    const uint64_t s = (uint64_t)opt->n_calls * 32ULL / CUDEFT_NREP;
-    max_per_rep = (s > 65536ULL) ? s : 65536ULL;
-  } else {
-    const uint64_t s = (uint64_t)opt->n_calls * 64ULL / CUDEFT_NREP;
-    max_per_rep = (s > 1048576ULL) ? s : 1048576ULL;
-  }
-
-  while (n_act > 0 && done < max_per_rep) {
-    const uint64_t n_new = goal - done;
-    cudeft_fill_bucket(&bk, logk_b, Pk_b, active, n_act, NULL, log_qmin, log_cut);
-    if (is_2loop) {
-      eval_2loop_batch_cpu(spec, &bk, &grid, &lat0, done, n_new, round_sums, hit, NULL, 0);
-    } else {
-      eval_1loop_batch_cpu(is_quad, spec, &bk, &grid, &lat0, done, n_new, round_sums, hit, NULL, 0);
-    }
-
-    for (int a = 0; a < n_act; a++) {
-      const int id = active[a];
-      for (int r = 0; r < CUDEFT_NREP; r++) {
-        total_sums[r * nk_all + id] += round_sums[r * n_act + a];
-      }
-    }
-    done = goal;
-
-    double max_excess = 0.0;
-    int n_next = 0;
-    for (int a = 0; a < n_act; a++) {
-      const int id = active[a];
-      double val = 0.0;
-      const double err = cudeft_replicate_error(total_sums + id, nk_all, done, &val);
-      res_b[id] = val;
-      const double allow = cudeft_allowed_error(val, epsrel, epsabs_b[id]);
-      const int ok = (err <= allow) && (err > 0.0 || hit[a] > 0u);
-      if (!ok) {
-        next_active[n_next++] = id;
-        const double ex = (allow > 0.0) ? (err / allow) : 8.0;
-        if (ex > max_excess) max_excess = ex;
-      }
-    }
-    memcpy(active, next_active, (size_t)n_next * sizeof(int));
-    n_act = n_next;
-    if (n_act == 0) break;
-    goal = cudeft_next_goal(done, max_excess, max_per_rep);
-  }
-}
-
-typedef struct {
-  int idx;
+  int index;
   double logk;
 } sort_pair;
 
-static int cmp_sort_pair(const void *pa, const void *pb)
+static int compare_logk(const void* a, const void* b)
 {
-  const double a = ((const sort_pair *)pa)->logk;
-  const double b = ((const sort_pair *)pb)->logk;
-  return (a < b) ? -1 : ((a > b) ? 1 : 0);
+  const double x = ((const sort_pair*) a)->logk;
+  const double y = ((const sort_pair*) b)->logk;
+  return (x > y) - (x < y);
 }
 
-int cudeft_make_buckets(const double *logk, int nk, int *order, int *first)
+int cudeft_make_buckets(
+    const double* logk,
+    const int nk,
+    int* order,
+    int* first
+  )
 {
-  sort_pair *sorted = (sort_pair *)malloc((size_t)nk * sizeof(sort_pair));
+  sort_pair* sorted = (sort_pair*) malloc((size_t) nk*sizeof(sort_pair));
   if (NULL == sorted) {
-    log_error("cudeft: out of memory sorting %d wavenumbers", nk);
+    log_error("cudeft: no memory to sort %d wavenumbers", nk);
     return -1;
   }
-  for (int i = 0; i < nk; i++) {
-    sorted[i].idx = i;
-    sorted[i].logk = logk[i];
+  for (int i=0; i<nk; i++) {
+    sorted[i].index = i;
+    sorted[i].logk  = logk[i];
   }
-  qsort(sorted, (size_t)nk, sizeof(sort_pair), cmp_sort_pair);
+  qsort(sorted, (size_t) nk, sizeof(sort_pair), compare_logk);
 
   int nbuckets = 0;
-  for (int i = 0; i < nk; i++) {
-    order[i] = sorted[i].idx;
+  for (int i=0; i<nk; i++) {
+    order[i] = sorted[i].index;
     if (0 == nbuckets ||
         i - first[nbuckets - 1] >= CUDEFT_MAX_BATCH_K ||
-        sorted[i].logk - sorted[first[nbuckets - 1]].logk > CUDEFT_BUCKET_DLNK) {
+        sorted[i].logk - sorted[first[nbuckets - 1]].logk > BUCKET_DLNK) {
       first[nbuckets] = i;
       nbuckets++;
     }
@@ -659,228 +235,766 @@ int cudeft_make_buckets(const double *logk, int nk, int *order, int *first)
   return nbuckets;
 }
 
-static int resolve_device(const char *device, int *use_gpu_out)
+void cudeft_fill_bucket(
+    cudeft_bucket* bucket,
+    const double* logk,
+    const double* P_k,
+    const int* active,
+    const int nactive,
+    const double* adapt_w,
+    const double log_qmin,
+    const double log_cutoff
+  )
 {
-  if (!device || strcmp(device, "auto") == 0) {
-    *use_gpu_out = cudeft_gpu_available() ? 1 : 0;
-    return 0;
-  }
-  if (strcmp(device, "cpu") == 0) {
-    *use_gpu_out = 0;
-    return 0;
-  }
-  if (strcmp(device, "gpu") == 0) {
-    if (!cudeft_gpu_available()) {
-      log_error("cudeft: device='gpu' requested, but CUDA is unavailable or not compiled in");
-      return -1;
+  memset(bucket, 0, sizeof(*bucket));
+  bucket->nk = nactive;
+  double lnk_min = logk[active[0]];
+  double lnk_max = lnk_min;
+  for (int a=0; a<nactive; a++) {
+    const int i     = active[a];
+    const double k  = exp(logk[i]);
+    const double k3 = k*k*k;
+    const double P2 = P_k[i]*P_k[i];
+    bucket->logk[a] = logk[i];
+    bucket->k3[a]   = k3;
+    bucket->k6[a]   = k3*k3;
+    bucket->P_k[a]  = P_k[i];
+    if (NULL != adapt_w) {
+      bucket->adapt_w[a] = adapt_w[i];
+    } else {
+      bucket->adapt_w[a] = 1.0/((P2 > MIN_WEIGHT_P2) ? P2 : MIN_WEIGHT_P2);
     }
-    *use_gpu_out = 1;
-    return 0;
+    lnk_min = (logk[i] < lnk_min) ? logk[i] : lnk_min;
+    lnk_max = (logk[i] > lnk_max) ? logk[i] : lnk_max;
   }
-  log_error("cudeft: device must be 'auto', 'cpu', or 'gpu' (got '%s')", device);
-  return -1;
+  bucket->log_qmin   = log_qmin;
+  bucket->log_cutoff = log_cutoff;
+  bucket->lnr_lo     = log_qmin - lnk_max;
+  bucket->lnr_hi     = log_cutoff - lnk_min;
+  bucket->L          = bucket->lnr_hi - bucket->lnr_lo;
 }
+
+cudeft_rounds cudeft_make_rounds(const int ndim, const int n_calls)
+{
+  // [2, 3, 5 variables]: one loop, bispectrum, two loops
+  static const int nadapt[3]            = {3, 4, 4};
+  static const uint64_t first_goal[3]   = {4096ULL, 8192ULL, 16384ULL};
+  static const uint64_t factor[3]       = {64ULL, 64ULL, 32ULL};
+  static const uint64_t least_cap[3]    = {1048576ULL, 2097152ULL, 65536ULL};
+  static const uint64_t seed[3]         = {20261224ULL, 20261225ULL, 20261224ULL};
+  const int i = (2 == ndim) ? 0 : ((3 == ndim) ? 1 : 2);
+
+  cudeft_rounds rounds;
+  rounds.nadapt     = nadapt[i];
+  rounds.npoints    = NADAPT_POINTS;
+  rounds.first_goal = first_goal[i];
+  rounds.seed       = seed[i];
+  rounds.max_points = (uint64_t) n_calls*factor[i]/CUDEFT_NREP;
+  if (rounds.max_points < least_cap[i]) {
+    rounds.max_points = least_cap[i];
+  }
+  return rounds;
+}
+
+uint64_t cudeft_next_goal(
+    const uint64_t done,
+    const double max_excess,
+    const uint64_t max_points
+  )
+{
+  uint64_t factor = 2ULL;
+  if (max_excess > 4.0) {
+    factor = 8ULL;
+  } else if (max_excess > 2.0) {
+    factor = 4ULL;
+  }
+  const uint64_t goal = done*factor;
+  return (goal > max_points) ? max_points : goal;
+}
+
+double cudeft_replicate_error(
+    const double* sums,
+    const int stride,
+    const uint64_t npoints,
+    double* value
+  )
+{
+  double mean = 0.0;
+  for (int r=0; r<CUDEFT_NREP; r++) {
+    mean += sums[r*stride];
+  }
+  mean /= (double) CUDEFT_NREP;
+
+  double variance = 0.0;
+  for (int r=0; r<CUDEFT_NREP; r++) {
+    const double difference = sums[r*stride] - mean;
+    variance += difference*difference;
+  }
+  *value = mean/(double) npoints;
+  return sqrt(variance/(double) (CUDEFT_NREP*(CUDEFT_NREP - 1)))/(double) npoints;
+}
+
+double cudeft_allowed_error(
+    const double value,
+    const double epsrel,
+    const double epsabs
+  )
+{
+  const double relative = epsrel*fabs(value);
+  return (relative > epsabs) ? relative : epsabs;
+}
+
+double cudeft_adapt_weight(const double allowed)
+{
+  const double allowed2 = allowed*allowed;
+  return 1.0/((allowed2 > MIN_WEIGHT_ERROR2) ? allowed2 : MIN_WEIGHT_ERROR2);
+}
+
+// ============================================================================
+// [SECTION] SAMPLES
+// ============================================================================
+
+static inline double linear_spectrum(
+    const cudeft_spectrum* spec,
+    const double logk
+  )
+{
+  const double x = logk - spec->logk0;
+  int i = (int) floor(x*spec->inv_dk);
+  i = (i < 0) ? 0 : i;
+  i = (i > spec->max_idx) ? spec->max_idx : i;
+  const double u = (x - (double) i*spec->dk)*spec->slope[i];
+  if (fabs(u) > MAX_HORNER) {
+    return spec->p_val[i]*exp(u);
+  }
+  double e = fma(u, 1.0/40320.0, 1.0/5040.0);
+  e = fma(u, e, 1.0/720.0);
+  e = fma(u, e, 1.0/120.0);
+  e = fma(u, e, 1.0/24.0);
+  e = fma(u, e, 1.0/6.0);
+  e = fma(u, e, 0.5);
+  e = fma(u, e, 1.0);
+  e = fma(u, e, 1.0);
+  return spec->p_val[i]*e;
+}
+
+static inline double lattice_point(
+    const cudeft_lattice* lattice,
+    const int r,
+    const uint64_t i,
+    const int d
+  )
+{
+  const uint64_t position = lattice->shift[r][d] + i*lattice->alpha[d];
+  return ((double) (position >> 12) + 0.5)*(1.0/4503599627370496.0);  // 2^-52
+}
+
+// The variable of the point u through the importance grid of one axis
+static inline double map_axis(
+    const double edge[CUDEFT_GRID_NCELLS + 1],
+    const double u,
+    int* cell,
+    double* jacobian
+  )
+{
+  const double s = u*(double) CUDEFT_GRID_NCELLS;
+  int c = (int) s;
+  c = (c >= CUDEFT_GRID_NCELLS) ? CUDEFT_GRID_NCELLS - 1 : c;
+  const double width = edge[c + 1] - edge[c];
+  *cell     = c;
+  *jacobian = width*(double) CUDEFT_GRID_NCELLS;
+  return fma(s - (double) c, width, edge[c]);
+}
+
+static inline double map_point(
+    const integrand* f,
+    const int r,
+    const uint64_t i,
+    double x[CUDEFT_MAX_NDIM],
+    int cell[CUDEFT_MAX_NDIM]
+  )
+{
+  double jacobian = 1.0;
+  for (int d=0; d<f->ndim; d++) {
+    double factor = 1.0;
+    x[d] = map_axis(f->grid->edge[d], lattice_point(f->lattice, r, i, d),
+                    &cell[d], &factor);
+    jacobian *= factor;
+  }
+  return jacobian;
+}
+
+static inline void add_cells(
+    const integrand* f,
+    const int cell[CUDEFT_MAX_NDIM],
+    const double weight,
+    sample_sums* out
+  )
+{
+  for (int d=0; d<f->ndim; d++) {
+    out->cells[d][cell[d]] += weight;
+  }
+}
+
+// P22, P13 and quad: variables ln r and mu, each point with its mirror 1 - mu
+static void add_samples_one_loop(
+    const integrand* f,
+    const int r,
+    const uint64_t begin,
+    const uint64_t end,
+    const int do_adapt,
+    sample_sums* out
+  )
+{
+  const cudeft_bucket* bucket = f->bucket;
+  const cudeft_spectrum* spec = f->spec;
+  const int is_quad  = (CUDEFT_PMM_QUAD == f->term);
+  const double front = 0.5/(2.0*CUDEFT_PI*CUDEFT_PI);
+
+  for (uint64_t i=begin; i<end; i++) {
+    int cell[CUDEFT_MAX_NDIM] = {0};
+    int mirror_cell = 0;
+    double J_r = 0.0;
+    double J_a = 0.0;
+    double J_b = 0.0;
+    const double x    = map_axis(f->grid->edge[0], lattice_point(f->lattice, r, i, 0),
+                                 &cell[0], &J_r);
+    const double u    = lattice_point(f->lattice, r, i, 1);
+    const double mu_a = map_axis(f->grid->edge[1], u, &cell[1], &J_a);
+    const double mu_b = map_axis(f->grid->edge[1], 1.0 - u, &mirror_cell, &J_b);
+
+    const double lnr = fma(bucket->L, x, bucket->lnr_lo);
+    const double q   = exp(lnr);
+    const double q2  = q*q;
+    cudeft_one_loop a = cudeft_kernels_one_loop(is_quad, q, q2, mu_a);
+    cudeft_one_loop b = cudeft_kernels_one_loop(is_quad, q, q2, mu_b);
+    a.closed *= J_a;
+    a.minus  *= J_a;
+    a.plus   *= J_a;
+    b.closed *= J_b;
+    b.minus  *= J_b;
+    b.plus   *= J_b;
+    const double J = front*bucket->L*J_r*(q2*q);
+
+    double weight = 0.0;
+    for (int j=0; j<bucket->nk; j++) {
+      const double lnk = bucket->logk[j];
+      const double lnq = lnk + lnr;
+      if (lnq < bucket->log_qmin || lnq > bucket->log_cutoff) {
+        continue;
+      }
+      const double P_q = linear_spectrum(spec, lnq);
+      double inner = is_quad ? 0.0 : ((a.closed + b.closed)*bucket->P_k[j]);
+      inner += a.minus*linear_spectrum(spec, lnk + a.ln_minus)
+             + a.plus*linear_spectrum(spec, lnk + a.ln_plus);
+      inner += b.minus*linear_spectrum(spec, lnk + b.ln_minus)
+             + b.plus*linear_spectrum(spec, lnk + b.ln_plus);
+      const double value = J*bucket->k3[j]*P_q*inner;
+      out->sum[j]  += value;
+      out->hits[j] += (0.0 != value);
+      weight       += value*value*bucket->adapt_w[j];
+    }
+    if (do_adapt && weight > 0.0) {
+      add_cells(f, cell, weight, out);
+    }
+  }
+}
+
+// P51, P42, P33a and P33b: variables ln r of both momenta, their cosines
+// with k, and the angle phi between them around k
+static void add_samples_two_loops(
+    const integrand* f,
+    const int r,
+    const uint64_t begin,
+    const uint64_t end,
+    const int do_adapt,
+    sample_sums* out
+  )
+{
+  const cudeft_bucket* bucket = f->bucket;
+  const cudeft_spectrum* spec = f->spec;
+  const double front = 0.5/(4.0*CUDEFT_PI*CUDEFT_PI*CUDEFT_PI*CUDEFT_PI);
+
+  for (uint64_t i=begin; i<end; i++) {
+    double x[CUDEFT_MAX_NDIM];
+    int cell[CUDEFT_MAX_NDIM];
+    const double jacobian = map_point(f, r, i, x, cell);
+    const double lnr_a = fma(bucket->L, x[0], bucket->lnr_lo);
+    const double lnr_b = fma(bucket->L, x[1], bucket->lnr_lo);
+    const double lnr1  = (lnr_a < lnr_b) ? lnr_a : lnr_b;
+    const double lnr2  = (lnr_a < lnr_b) ? lnr_b : lnr_a;
+    if (bucket->logk[bucket->nk - 1] + lnr1 < bucket->log_qmin ||
+        bucket->logk[0] + lnr2 > bucket->log_cutoff) {
+      continue;
+    }
+
+    const double mu1  = x[2];
+    const double mu2  = fma(2.0, x[3], -1.0);
+    const double cphi = cos(CUDEFT_PI*x[4]);
+    const double s1_2 = 1.0 - mu1*mu1;
+    const double s2_2 = 1.0 - mu2*mu2;
+    const double s1   = sqrt((s1_2 > 0.0) ? s1_2 : 0.0);
+    const double s2   = sqrt((s2_2 > 0.0) ? s2_2 : 0.0);
+    const double r1   = exp(lnr1);
+    const double r2   = exp(lnr2);
+    const cudeft_two_loops kernel = cudeft_kernels_two_loops(r1, r2, r1*mu1, r2*mu2,
+                                      r1*r2*fma(s1*s2, cphi, mu1*mu2));
+    const double J = front*(bucket->L*bucket->L)*jacobian*(r1*r1*r1)*(r2*r2*r2);
+
+    double weight = 0.0;
+    for (int j=0; j<bucket->nk; j++) {
+      const double lnk  = bucket->logk[j];
+      const double lnq1 = lnk + lnr1;
+      const double lnq2 = lnk + lnr2;
+      if (lnq1 < bucket->log_qmin || lnq2 > bucket->log_cutoff) {
+        continue;
+      }
+      const double P12 = linear_spectrum(spec, lnq1)*linear_spectrum(spec, lnq2);
+      double inner = kernel.closed*bucket->P_k[j];
+      for (int e=0; e<4; e++) {
+        if (kernel.has_P42[e]) {
+          inner += kernel.P42[e]*linear_spectrum(spec, lnk + kernel.ln_P42[e]);
+        }
+      }
+      for (int e=0; e<4; e++) {
+        if (kernel.has_P33[e]) {
+          inner += kernel.P33[e]*linear_spectrum(spec, lnk + kernel.ln_P33[e]);
+        }
+      }
+      const double value = J*bucket->k6[j]*P12*inner;
+      out->sum[j]  += value;
+      out->hits[j] += (0.0 != value);
+      weight       += value*value*bucket->adapt_w[j];
+    }
+    if (do_adapt && weight > 0.0) {
+      add_cells(f, cell, weight, out);
+    }
+  }
+}
+
+// The one-loop bispectrum: variables ln q, the cosine of q with k1, and the
+// angle of q around k1. Each sample counts q and -q.
+static void add_samples_bispectrum(
+    const integrand* f,
+    const int r,
+    const uint64_t begin,
+    const uint64_t end,
+    const int do_adapt,
+    sample_sums* out
+  )
+{
+  const cudeft_triangle* t = f->triangle;
+  const double k2[3] = {t->k1_2, t->k2_2, t->k3_2};
+  const double front = f->lnq_range/(4.0*CUDEFT_PI*CUDEFT_PI);
+
+  for (uint64_t i=begin; i<end; i++) {
+    double x[CUDEFT_MAX_NDIM];
+    int cell[CUDEFT_MAX_NDIM];
+    const double jacobian = map_point(f, r, i, x, cell);
+    const double lnq  = fma(f->lnq_range, x[0], f->lnq_lo);
+    const double mu   = x[1];
+    const double cphi = cos(CUDEFT_PI*x[2]);
+    const double q    = exp(lnq);
+    const double q2   = q*q;
+    const double s_2  = 1.0 - mu*mu;
+    const double s    = sqrt((s_2 > 0.0) ? s_2 : 0.0);
+    const double qx   = q*s*cphi;
+    const double qz   = q*mu;
+
+    cudeft_loop_point plus;
+    plus.q2     = q2;
+    plus.dot[0] = t->k1*qz;
+    plus.dot[1] = t->k2x*qx + t->k2z*qz;
+    plus.dot[2] = -plus.dot[0] - plus.dot[1];
+    for (int j=0; j<3; j++) {
+      plus.minus2[j]  = k2[j] + q2 - 2.0*plus.dot[j];
+      plus.plus2[j]   = k2[j] + q2 + 2.0*plus.dot[j];
+      plus.P_minus[j] = 0.0;
+      plus.P_plus[j]  = 0.0;
+      if (plus.minus2[j] > 0.0) {
+        plus.P_minus[j] = linear_spectrum(f->spec, 0.5*log(plus.minus2[j]));
+      }
+      if (plus.plus2[j] > 0.0) {
+        plus.P_plus[j] = linear_spectrum(f->spec, 0.5*log(plus.plus2[j]));
+      }
+    }
+    const cudeft_loop_point minus = cudeft_opposite_point(&plus);
+    const double P_q = linear_spectrum(f->spec, lnq);
+
+    double inner = cudeft_bispectrum_closed(f->sides, &plus);
+    inner += cudeft_bispectrum_open(f->sides, &plus);
+    inner += cudeft_bispectrum_open(f->sides, &minus);
+    const double value = jacobian*(front*(q2*q)*P_q*inner);
+    out->sum[0]  += value;
+    out->hits[0] += (0.0 != value);
+    if (do_adapt) {
+      add_cells(f, cell, value*value, out);
+    }
+  }
+}
+
+static void add_samples(
+    const integrand* f,
+    const int r,            // replicate
+    const uint64_t begin,   // first sample
+    const uint64_t end,     // one after the last sample
+    const int do_adapt,     // 1 to fill out->cells
+    sample_sums* out        // input and output
+  )
+{
+  if (NULL != f->triangle) {
+    add_samples_bispectrum(f, r, begin, end, do_adapt, out);
+  } else if (CUDEFT_PMM_2LOOP == f->term) {
+    add_samples_two_loops(f, r, begin, end, do_adapt, out);
+  } else {
+    add_samples_one_loop(f, r, begin, end, do_adapt, out);
+  }
+}
+
+// ============================================================================
+// [SECTION] THE INTEGRATION
+// ============================================================================
+
+// Add the samples first ... last - 1 of every replicate
+static int add_round(
+    const integrand* f,
+    const uint64_t first,
+    const uint64_t last,
+    const int do_adapt,
+    double* sums,                                        // [CUDEFT_NREP][n]
+    int64_t hits[CUDEFT_MAX_BATCH_K],
+    double cells[CUDEFT_MAX_NDIM][CUDEFT_GRID_NCELLS]
+  )
+{
+  const int n = f->n;
+  for (int i=0; i<CUDEFT_NREP*n; i++) {
+    sums[i] = 0.0;
+  }
+  memset(hits, 0, CUDEFT_MAX_BATCH_K*sizeof(int64_t));
+  memset(cells, 0, sizeof(double)*CUDEFT_MAX_NDIM*CUDEFT_GRID_NCELLS);
+
+  #pragma omp parallel
+  {
+    sample_sums mine;
+    memset(&mine, 0, sizeof(mine));
+    double mine_of_replicate[CUDEFT_NREP*CUDEFT_MAX_BATCH_K] = {0.0};
+    #pragma omp for schedule(static)
+    for (int r=0; r<CUDEFT_NREP; r++) {
+      memset(mine.sum, 0, sizeof(mine.sum));
+      add_samples(f, r, first, last, do_adapt, &mine);
+      for (int j=0; j<n; j++) {
+        mine_of_replicate[r*n + j] = mine.sum[j];
+      }
+    }
+    #pragma omp critical
+    {
+      for (int i=0; i<CUDEFT_NREP*n; i++) {
+        sums[i] += mine_of_replicate[i];
+      }
+      for (int j=0; j<n; j++) {
+        hits[j] += mine.hits[j];
+      }
+      for (int d=0; d<CUDEFT_MAX_NDIM; d++) {
+        for (int c=0; c<CUDEFT_GRID_NCELLS; c++) {
+          cells[d][c] += mine.cells[d][c];
+        }
+      }
+    }
+  }
+  return CUDEFT_OK;
+}
+
+// All integrals of f to the requested error. logk and P_k are those of a
+// bucket, or NULL for the bispectrum.
+static int integrate(
+    integrand* f,
+    const cudeft_rounds* rounds,
+    const double* logk,          // [f->n]
+    const double* P_k,           // [f->n]
+    const double log_cutoff,
+    const double epsrel,
+    const double* epsabs,        // [f->n]
+    double* result               // output [f->n]
+  )
+{
+  const int n = f->n;
+  int active[CUDEFT_MAX_BATCH_K];
+  double weight[CUDEFT_MAX_BATCH_K];
+  double sums[CUDEFT_NREP*CUDEFT_MAX_BATCH_K];
+  double total[CUDEFT_NREP*CUDEFT_MAX_BATCH_K] = {0.0};
+  int64_t hits[CUDEFT_MAX_BATCH_K];
+  double cells[CUDEFT_MAX_NDIM][CUDEFT_GRID_NCELLS];
+  cudeft_bucket bucket;
+  cudeft_grid grid;
+  cudeft_lattice lattice;
+
+  cudeft_make_uniform_grid(&grid);
+  f->grid    = &grid;
+  f->lattice = &lattice;
+  f->bucket  = &bucket;
+  for (int i=0; i<n; i++) {
+    active[i] = i;
+    result[i] = 0.0;
+  }
+  if (NULL != logk) {
+    cudeft_fill_bucket(&bucket, logk, P_k, active, n, NULL, CUDEFT_LOG_QMIN,
+                       log_cutoff);
+  }
+
+  // --- 1. ADAPT THE IMPORTANCE GRID ---
+  for (int a=0; a<rounds->nadapt; a++) {
+    cudeft_make_lattice(&lattice, f->ndim, rounds->seed, (uint64_t) (a + 1));
+    if (CUDEFT_OK != add_round(f, 0ULL, rounds->npoints, 1, sums, hits, cells)) {
+      return CUDEFT_ERROR;
+    }
+
+    int d = 0;
+    if (CUDEFT_PMM_2LOOP == f->term) {
+      // The two radial variables are alike and share one axis of the grid.
+      for (int c=0; c<CUDEFT_GRID_NCELLS; c++) {
+        cells[0][c] = 0.5*(cells[0][c] + cells[1][c]);
+      }
+      cudeft_refine_axis(grid.edge[0], cells[0]);
+      memcpy(grid.edge[1], grid.edge[0], sizeof(grid.edge[0]));
+      d = 2;
+    }
+    for (; d<f->ndim; d++) {
+      cudeft_refine_axis(grid.edge[d], cells[d]);
+    }
+
+    if (NULL != logk) {
+      for (int i=0; i<n; i++) {
+        double value = 0.0;
+        cudeft_replicate_error(sums + i, n, rounds->npoints, &value);
+        weight[i] = cudeft_adapt_weight(cudeft_allowed_error(value, epsrel, epsabs[i]));
+      }
+      cudeft_fill_bucket(&bucket, logk, P_k, active, n, weight, CUDEFT_LOG_QMIN,
+                         log_cutoff);
+    }
+  }
+
+  // --- 2. ADD SAMPLES UNTIL EVERY ERROR IS ALLOWED ---
+  cudeft_make_lattice(&lattice, f->ndim, rounds->seed, 0ULL);
+  int nactive   = n;
+  uint64_t done = 0;
+  uint64_t goal = rounds->first_goal;
+  while (nactive > 0 && done < rounds->max_points) {
+    f->n = nactive;
+    if (NULL != logk) {
+      cudeft_fill_bucket(&bucket, logk, P_k, active, nactive, NULL, CUDEFT_LOG_QMIN,
+                         log_cutoff);
+    }
+    if (CUDEFT_OK != add_round(f, done, goal, 0, sums, hits, cells)) {
+      return CUDEFT_ERROR;
+    }
+    done = goal;
+
+    double max_excess = 0.0;
+    int nnext = 0;
+    for (int a=0; a<nactive; a++) {
+      const int i = active[a];
+      for (int r=0; r<CUDEFT_NREP; r++) {
+        total[r*n + i] += sums[r*nactive + a];
+      }
+      const double error   = cudeft_replicate_error(total + i, n, done, &result[i]);
+      const double allowed = cudeft_allowed_error(result[i], epsrel, epsabs[i]);
+      if (error <= allowed && (error > 0.0 || hits[a] > 0)) {
+        continue;
+      }
+      const double excess = (allowed > 0.0) ? error/allowed : NO_ERROR_EXCESS;
+      max_excess    = (excess > max_excess) ? excess : max_excess;
+      active[nnext] = i;
+      nnext++;
+    }
+    nactive = nnext;
+    goal    = cudeft_next_goal(done, max_excess, rounds->max_points);
+  }
+  f->n = n;
+  return CUDEFT_OK;
+}
+
+// ============================================================================
+// [SECTION] THE REQUESTS
+// ============================================================================
 
 int cudeft_has_batch_gpu(void)
 {
   return cudeft_gpu_available();
 }
 
-int cudeft_pmm_batch(const cudeft_pmm_request *req,
-                     const cudeft_options *opt,
-                     const char *device,
-                     double *results_out)
+static int choose_device(const char* device, int* use_gpu)
 {
-  if (cudeft_check_pmm_request(req, opt) != 0) return -1;
-  if (req->nk == 0) return 0;
-  if (!results_out) {
-    log_error("cudeft: null results_out pointer");
-    return -1;
+  *use_gpu = 0;
+  if (NULL == device || 0 == strcmp(device, "auto")) {
+    *use_gpu = cudeft_gpu_available();
+    return CUDEFT_OK;
   }
-
-  int use_gpu = 0;
-  if (resolve_device(device, &use_gpu) != 0) return -1;
-
-
-  if (use_gpu) {
-    return cudeft_gpu_pmm_batch(req, opt, results_out);
+  if (0 == strcmp(device, "cpu")) {
+    return CUDEFT_OK;
   }
-
-  cudeft_spectrum spec;
-  if (cudeft_spectrum_init(&spec, req->log_klin, req->log_plin, req->nrows) != 0) {
-    return -1;
-  }
-
-  int *order = (int *)malloc((size_t)req->nk * sizeof(int));
-  int *first = (int *)malloc(((size_t)req->nk + 1) * sizeof(int));
-  int nbuckets = -1;
-  if (NULL == order || NULL == first) {
-    log_error("cudeft: out of memory for %d wavenumbers", req->nk);
-  } else {
-    nbuckets = cudeft_make_buckets(req->logk_eval, req->nk, order, first);
-  }
-
-  for (int b = 0; b < nbuckets; b++) {
-    double logk_b[CUDEFT_MAX_BATCH_K];
-    double Pk_b[CUDEFT_MAX_BATCH_K];
-    double epsabs_b[CUDEFT_MAX_BATCH_K];
-    double res_b[CUDEFT_MAX_BATCH_K];
-    const int nb = first[b + 1] - first[b];
-    for (int j = 0; j < nb; j++) {
-      logk_b[j]   = req->logk_eval[order[first[b] + j]];
-      Pk_b[j]     = eval_P_fast(&spec, logk_b[j]);
-      epsabs_b[j] = opt->epsabs_scale ? (opt->epsabs * Pk_b[j]) : opt->epsabs;
+  if (0 == strcmp(device, "gpu")) {
+    if (0 == cudeft_gpu_available()) {
+      log_error("cudeft: device = 'gpu', but there is no GPU, or the package "
+        "was installed without CUDEFT_GPU=ON");
+      return CUDEFT_ERROR;
     }
-    run_pmm_bucket_cpu(&spec, logk_b, Pk_b, epsabs_b, nb,
-                       req->lambda, req->term, opt, res_b);
-    for (int j = 0; j < nb; j++) {
-      results_out[order[first[b] + j]] = res_b[j];
-    }
+    *use_gpu = 1;
+    return CUDEFT_OK;
   }
-
-  free(order);
-  free(first);
-  cudeft_spectrum_free(&spec);
-  return (nbuckets < 0) ? -1 : 0;
+  log_error("cudeft: device = '%s' is not 'auto', 'cpu' or 'gpu'", device);
+  return CUDEFT_ERROR;
 }
 
-int cudeft_bispec_batch(const cudeft_bispec_request *req,
-                        const cudeft_options *opt,
-                        const char *device,
-                        double *results_out)
+static int pmm_buckets(
+    const cudeft_pmm_request* request,
+    const cudeft_options* options,
+    const cudeft_spectrum* spec,
+    const int* order,
+    const int* first,
+    const int nbuckets,
+    double* results
+  )
 {
-  if (cudeft_check_bispec_request(req, opt) != 0) return -1;
-  if (req->ntri == 0) return 0;
-  if (!results_out) {
-    log_error("cudeft: null results_out pointer");
-    return -1;
+  const int ndim = (CUDEFT_PMM_2LOOP == request->term) ? 5 : 2;
+  const cudeft_rounds rounds = cudeft_make_rounds(ndim, options->n_calls);
+  for (int b=0; b<nbuckets; b++) {
+    double logk[CUDEFT_MAX_BATCH_K];
+    double P_k[CUDEFT_MAX_BATCH_K];
+    double epsabs[CUDEFT_MAX_BATCH_K];
+    double result[CUDEFT_MAX_BATCH_K];
+    integrand f;
+    memset(&f, 0, sizeof(f));
+    f.term = request->term;
+    f.ndim = ndim;
+    f.n    = first[b + 1] - first[b];
+    f.spec = spec;
+    for (int j=0; j<f.n; j++) {
+      logk[j]   = request->logk_eval[order[first[b] + j]];
+      P_k[j]    = linear_spectrum(spec, logk[j]);
+      epsabs[j] = options->epsabs_scale ? options->epsabs*P_k[j] : options->epsabs;
+    }
+    if (CUDEFT_OK != integrate(&f, &rounds, logk, P_k, log(request->lambda),
+                               options->epsrel, epsabs, result)) {
+      return CUDEFT_ERROR;
+    }
+    for (int j=0; j<f.n; j++) {
+      results[order[first[b] + j]] = result[j];
+    }
+  }
+  return CUDEFT_OK;
+}
+
+int cudeft_pmm_batch(
+    const cudeft_pmm_request* request,
+    const cudeft_options* options,
+    const char* device,
+    double* results
+  )
+{
+  if (CUDEFT_OK != cudeft_check_pmm_request(request, options)) {
+    return CUDEFT_ERROR;
+  }
+  if (0 == request->nk) {
+    return CUDEFT_OK;
+  }
+  int use_gpu = 0;
+  if (CUDEFT_OK != choose_device(device, &use_gpu)) {
+    return CUDEFT_ERROR;
+  }
+  if (use_gpu) {
+    return cudeft_gpu_pmm_batch(request, options, results);
   }
 
-
-  /* Tree-level and counterterm bispectrum terms are algebraic (host-direct) */
-  if (req->term != CUDEFT_BISPEC_1LOOP) {
-    cudeft_spectrum spec;
-    if (cudeft_spectrum_init(&spec, req->log_klin, req->log_plin, req->nrows) != 0) {
-      return -1;
-    }
-    for (int i = 0; i < req->ntri; i++) {
-      const cudeft_triangle t = cudeft_make_triangle(
-          &spec, req->logk1_eval[i], req->logk2_eval[i], req->k2_theta_eval[i]);
-      results_out[i] = cudeft_eval_bispec_tree(&t, req->term);
+  int status = CUDEFT_ERROR;
+  cudeft_spectrum spec;
+  int* order = (int*) malloc((size_t) request->nk*sizeof(int));
+  int* first = (int*) malloc(((size_t) request->nk + 1)*sizeof(int));
+  if (NULL == order || NULL == first) {
+    log_error("cudeft: no memory for %d wavenumbers", request->nk);
+  } else if (CUDEFT_OK == cudeft_spectrum_init(&spec, request->log_klin,
+                                               request->log_plin, request->nrows)) {
+    const int nbuckets = cudeft_make_buckets(request->logk_eval, request->nk,
+                                             order, first);
+    if (nbuckets > 0) {
+      status = pmm_buckets(request, options, &spec, order, first, nbuckets, results);
     }
     cudeft_spectrum_free(&spec);
-    return 0;
   }
+  free(order);
+  free(first);
+  return status;
+}
 
-  int use_gpu = 0;
-  if (resolve_device(device, &use_gpu) != 0) return -1;
+static int bispectrum_one_loop(
+    const cudeft_bispec_request* request,
+    const cudeft_options* options,
+    const cudeft_spectrum* spec,
+    double* results
+  )
+{
+  const cudeft_rounds rounds = cudeft_make_rounds(3, options->n_calls);
+  for (int i=0; i<request->ntri; i++) {
+    const cudeft_triangle t = cudeft_make_triangle(spec, request->logk1_eval[i],
+      request->logk2_eval[i], request->k2_theta_eval[i]);
+    const cudeft_sides sides = {t.k1_2, t.k2_2, t.k3_2, t.k1dk2, t.k1dk3, t.k2dk3,
+      t.P1, t.P2, t.P3, t.P1P2, t.P1P3, t.P2P3, t.B321_c1, t.B321_c2, t.B321_c3};
+    const double tree   = cudeft_eval_bispec_tree(&t, CUDEFT_BISPEC_0LOOP);
+    const double epsabs = options->epsabs_scale ? options->epsabs*fabs(tree)
+                                                : options->epsabs;
+    integrand f;
+    memset(&f, 0, sizeof(f));
+    f.ndim      = 3;
+    f.n         = 1;
+    f.spec      = spec;
+    f.triangle  = &t;
+    f.sides     = &sides;
+    f.lnq_lo    = CUDEFT_LOG_QMIN;
+    f.lnq_range = log(request->lambda) - CUDEFT_LOG_QMIN;
+    if (CUDEFT_OK != integrate(&f, &rounds, NULL, NULL, 0.0, options->epsrel,
+                               &epsabs, &results[i])) {
+      return CUDEFT_ERROR;
+    }
+  }
+  return CUDEFT_OK;
+}
 
+int cudeft_bispec_batch(
+    const cudeft_bispec_request* request,
+    const cudeft_options* options,
+    const char* device,
+    double* results
+  )
+{
+  if (CUDEFT_OK != cudeft_check_bispec_request(request, options)) {
+    return CUDEFT_ERROR;
+  }
+  if (0 == request->ntri) {
+    return CUDEFT_OK;
+  }
+  int use_gpu = 0;  // the tree-level terms need no integral and no GPU
+  if (CUDEFT_BISPEC_1LOOP == request->term &&
+      CUDEFT_OK != choose_device(device, &use_gpu)) {
+    return CUDEFT_ERROR;
+  }
   if (use_gpu) {
-    return cudeft_gpu_bispec_1loop_batch(req, opt, results_out);
+    return cudeft_gpu_bispec_1loop_batch(request, options, results);
   }
 
   cudeft_spectrum spec;
-  if (cudeft_spectrum_init(&spec, req->log_klin, req->log_plin, req->nrows) != 0) {
-    return -1;
+  if (CUDEFT_OK != cudeft_spectrum_init(&spec, request->log_klin, request->log_plin,
+                                        request->nrows)) {
+    return CUDEFT_ERROR;
   }
-
-  const double xl = CUDEFT_LOG_QMIN;
-  const double L  = log(req->lambda) - xl;
-  const uint64_t seed = 20261225ULL;
-  const uint64_t s_max = (uint64_t)opt->n_calls * 64ULL / CUDEFT_NREP;
-  const uint64_t max_per_rep = (s_max > 2097152ULL) ? s_max : 2097152ULL;
-
-  for (int ti = 0; ti < req->ntri; ti++) {
-    const cudeft_triangle tr = cudeft_make_triangle(
-        &spec, req->logk1_eval[ti], req->logk2_eval[ti], req->k2_theta_eval[ti]);
-    const cudeft_sides sides = triangle_sides(&tr);
-    const double b0 = cudeft_eval_bispec_tree(&tr, CUDEFT_BISPEC_0LOOP);
-    const double epsabs_i = opt->epsabs_scale ? (opt->epsabs * fabs(b0)) : opt->epsabs;
-
-    cudeft_grid grid;
-    cudeft_make_uniform_grid(&grid);
-    const uint64_t n_adapt = 2048ULL;
-
-    for (int ad = 0; ad < 4; ad++) {
-      cudeft_lattice lat;
-      cudeft_make_lattice(&lat, 3, seed, (uint64_t)(ad + 1));
-      double cells[3 * CUDEFT_GRID_NCELLS];
-      memset(cells, 0, sizeof(cells));
-      const int64_t total = (int64_t)CUDEFT_NREP * (int64_t)n_adapt;
-
-      #pragma omp parallel
-      {
-        double lc[3 * CUDEFT_GRID_NCELLS];
-        memset(lc, 0, sizeof(lc));
-        #pragma omp for schedule(static)
-        for (int64_t flat = 0; flat < total; flat++) {
-          const int r = (int)(flat / (int64_t)n_adapt);
-          const uint64_t off = (uint64_t)(flat % (int64_t)n_adapt);
-          double x[3], gjac;
-          int cell[3];
-          map_lattice_point(&lat, &grid, 3, r, off, x, cell, &gjac);
-          const double val = gjac * bispectrum_integrand(
-              &spec, &tr, &sides, fma(L, x[0], xl), x[1], cos(CUDEFT_PI * x[2]), L);
-          const double v2 = val * val;
-          lc[cell[0]] += v2;
-          lc[CUDEFT_GRID_NCELLS + cell[1]] += v2;
-          lc[2 * CUDEFT_GRID_NCELLS + cell[2]] += v2;
-        }
-        #pragma omp critical
-        {
-          for (int i = 0; i < 3 * CUDEFT_GRID_NCELLS; i++) cells[i] += lc[i];
-        }
-      }
-      for (int d = 0; d < 3; d++) cudeft_refine_axis(grid.edge[d], cells + d * CUDEFT_GRID_NCELLS);
-    }
-
-    cudeft_lattice lat0;
-    cudeft_make_lattice(&lat0, 3, seed, 0ULL);
-    double total_sums[CUDEFT_NREP];
-    memset(total_sums, 0, sizeof(total_sums));
-    uint64_t done = 0;
-    uint64_t goal = 8192ULL;
-
-    while (done < max_per_rep) {
-      const uint64_t n_new = goal - done;
-      double rsums[CUDEFT_NREP];
-      memset(rsums, 0, sizeof(rsums));
-      const int64_t total = (int64_t)CUDEFT_NREP * (int64_t)n_new;
-
-      #pragma omp parallel
-      {
-        double ls[CUDEFT_NREP];
-        memset(ls, 0, sizeof(ls));
-        #pragma omp for schedule(static)
-        for (int64_t flat = 0; flat < total; flat++) {
-          const int r = (int)(flat / (int64_t)n_new);
-          const uint64_t off = (uint64_t)(flat % (int64_t)n_new);
-          double x[3], gjac;
-          int cell[3];
-          map_lattice_point(&lat0, &grid, 3, r, done + off, x, cell, &gjac);
-          ls[r] += gjac * bispectrum_integrand(
-              &spec, &tr, &sides, fma(L, x[0], xl), x[1], cos(CUDEFT_PI * x[2]), L);
-        }
-        #pragma omp critical
-        {
-          for (int r = 0; r < CUDEFT_NREP; r++) rsums[r] += ls[r];
-        }
-      }
-      for (int r = 0; r < CUDEFT_NREP; r++) total_sums[r] += rsums[r];
-      done = goal;
-
-      double val = 0.0;
-      const double err = cudeft_replicate_error(total_sums, 1, done, &val);
-      results_out[ti] = val;
-      const double allow = cudeft_allowed_error(val, opt->epsrel, epsabs_i);
-      if (err <= allow) {
-        break;
-      }
-      const double ex = (allow > 0.0) ? (err / allow) : 8.0;
-      goal = cudeft_next_goal(done, ex, max_per_rep);
+  int status = CUDEFT_OK;
+  if (CUDEFT_BISPEC_1LOOP == request->term) {
+    status = bispectrum_one_loop(request, options, &spec, results);
+  } else {
+    for (int i=0; i<request->ntri; i++) {
+      const cudeft_triangle t = cudeft_make_triangle(&spec, request->logk1_eval[i],
+        request->logk2_eval[i], request->k2_theta_eval[i]);
+      results[i] = cudeft_eval_bispec_tree(&t, request->term);
     }
   }
-
   cudeft_spectrum_free(&spec);
-  return 0;
+  return status;
 }

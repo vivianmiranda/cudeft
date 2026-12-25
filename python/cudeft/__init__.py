@@ -17,6 +17,10 @@ from . import _cudeft
 __all__ = ["p_mm", "b_mmm", "has_gpu", "set_log_level_debug"]
 __version__ = "0.2.0"
 
+# The numbers of the terms, CUDEFT_PMM_* and CUDEFT_BISPEC_* of source/structs.h
+_PMM_TERMS = {"1": 1, "2": 2, "quad": 3}
+_BISPEC_TERMS = {"0": 0, "1": 1, "soundspeed": 2, "quad1": 3, "quad2": 4, "quad3": 5}
+
 
 def has_gpu() -> bool:
     """Return True if cudeft was compiled with CUDA and a CUDA GPU is available."""
@@ -33,6 +37,13 @@ def _as_1d_f64(values, name: str) -> np.ndarray:
     if 1 != array.ndim:
         raise ValueError(f"cudeft: {name} must be 1D (got shape {array.shape})")
     return array
+
+
+def _term_number(term, terms: dict, name: str) -> int:
+    if str(term) not in terms:
+        raise ValueError(f"cudeft: unknown {name} term {term!r}. The terms are: "
+                         + ", ".join(terms))
+    return terms[str(term)]
 
 
 def _linear_spectrum(log_plin, log_klin):
@@ -63,7 +74,7 @@ def p_mm(
         log_plin=logp,
         log_klin=logk,
         lambda_=float(lambda_),
-        term=str(term),
+        term=_term_number(term, _PMM_TERMS, "p_mm"),
         epsrel=float(epsrel),
         epsabs=float(epsabs),
         epsabs_scale=bool(epsabs_scale),
@@ -105,7 +116,7 @@ def b_mmm(
         log_plin=logp,
         log_klin=logk,
         lambda_=float(lambda_),
-        term=str(term),
+        term=_term_number(term, _BISPEC_TERMS, "b_mmm"),
         epsrel=float(epsrel),
         epsabs=float(epsabs),
         epsabs_scale=bool(epsabs_scale),
