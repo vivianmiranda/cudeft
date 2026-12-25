@@ -212,9 +212,12 @@ cudeft_triangle cudeft_make_triangle(
   t.P1P3 = exp(lnP1 + lnP3);
   t.P2P3 = exp(lnP2 + lnP3);
 
-  t.F2_12 = pair_double(t.k1_2, t.k2_2, t.k1dk2).f;
-  t.F2_13 = pair_double(t.k1_2, t.k3_2, t.k1dk3).f;
-  t.F2_23 = pair_double(t.k2_2, t.k3_2, t.k2dk3).f;
+  const group_double k1 = length_double(t.k1_2);
+  const group_double k2 = length_double(t.k2_2);
+  const group_double k3 = length_double(t.k3_2);
+  t.F2_12 = pair_double(k3, k1, k2, t.k1dk2).f;
+  t.F2_13 = pair_double(k2, k1, k3, t.k1dk3).f;
+  t.F2_23 = pair_double(k1, k2, k3, t.k2dk3).f;
 
   const double w12 = t.F2_12*t.P1P2;
   const double w13 = t.F2_13*t.P1P3;
