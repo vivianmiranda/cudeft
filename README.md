@@ -48,14 +48,14 @@ python matter_power.py --device gpu # force NVIDIA CUDA GPU
 
 | Device | 1-loop (`"1"`) | Quadratic (`"quad"`) | 2-loop (`"2"`) | Total `cudeft` |
 |---|---:|---:|---:|---:|
-| **AMD EPYC 7452 (16 threads, CPU-only)** | `0.061 s` | `0.062 s` | `5.703 s` | **`5.83 s`** |
+| **AMD EPYC 7452 (~15 cores, CPU-only)** | `0.061 s` | `0.062 s` | `5.703 s` | **`5.83 s`** |
 | **NVIDIA RTX 3090 (`sm_86`, GPU)** | `0.006 s` | `0.007 s` | `0.287 s` | **`0.30 s`** |
 
 *Measured after the built-in warmup call in `matter_power.py` (mean of 2 runs). CPU and GPU 2-loop boost tables agree to `3.3e-5` max relative difference across all 31 modes (`1.1e-4` median / `1.1e-3` max on $P_\text{2-loop}$).*
 
 ### Comparison to Original `cudeft` (`epsrel = 1e-3`)
 
-| Benchmark | Original `cudeft` (RTX 3090) | New CPU-only (EPYC 16T) | New GPU (RTX 3090) | Speedup (CPU / GPU) |
+| Benchmark | Original `cudeft` (RTX 3090) | New CPU-only (EPYC ~15 cores) | New GPU (RTX 3090) | Speedup (CPU / GPU) |
 |---|---:|---:|---:|---:|
 | $\Lambda$CDM 20 $k$-modes (`1-loop + quad + 2-loop`) | `76.0 s` | **`3.32 s`** | **`0.23 s`** | **`23×`** / **`333×`** |
 | $\Lambda$CDM 80 $k$-modes (`1-loop + quad + 2-loop`) | `356.6 s` | **`7.62 s`** | **`0.47 s`** | **`47×`** / **`765×`** |
