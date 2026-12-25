@@ -455,7 +455,7 @@ before this map ([The importance grid](#grid)).
 **One loop: two variables** (`fill_one_loop` of [batch.c](batch.c)).
 
 ```math
-\ln r = \lambda_{\mathrm{lo}} + L\, x_0 , \qquad \mu = x_1 \text{ and its mirror } \mu = 1 - x_1 .
+\ln r = \lambda_{\mathrm{lo}} + L\, x_0 , \qquad \mu = x_1 ,
 \tag{23}
 ```
 
@@ -467,11 +467,13 @@ integrand does not depend on it. With $`d^3q = k^3 r^3\, d\ln r\, d\mu\, d\phi`$
 \tag{24}
 ```
 
-Each point is evaluated twice, at $`x_1`$ and at its mirror $`1 - x_1`$. The two
-values are two samples of the same integral over $`\mu \in [0, 1]`$, so their sum
-counts twice, and `front` of `fill_one_loop` carries a factor $`1/2`$ for it. Where
-the integrand rises along $`\mu`$, one value of the pair lies above the mean and
-the other below, so the sum of the pair scatters less than two independent
+**The mirror point.** Each point is evaluated twice: at its lattice coordinate
+$`u_1`$ and at the mirror $`1 - u_1`$, and the importance grid maps each of them to
+a cosine $`x_1`$. On a uniform grid the two cosines are $`\mu`$ and $`1 - \mu`$. The
+two values are two samples of the same integral over $`\mu \in [0, 1]`$, so their
+sum counts twice, and `front` of `fill_one_loop` carries a factor $`1/2`$ for it.
+Where the integrand rises along $`\mu`$, one value of the pair lies above the mean
+and the other below, so the sum of the pair scatters less than two independent
 samples.
 
 **Example.** For $`P_{13}`$, the kernel of a branch point is
@@ -578,8 +580,8 @@ at the smallest $`k`$ (`cudeft_fill_bucket`):
 
 At one wavenumber, a sample whose shorter loop momentum is below $`q_{\min}`$, or
 whose longer loop momentum is above $`\Lambda`$, adds zero (the mask `inside` of
-`add_block`). A sample that adds zero at every wavenumber of the bucket is
-skipped before its kernels are computed.
+`add_block`). At two loops, a sample that adds zero at every wavenumber of the
+bucket is skipped before its kernels are computed.
 
 **Why at most $`\ln 4`$.** A wider bucket shares the kernels among more
 wavenumbers. But its range of $`\ln r`$ grows, so more samples fall outside the
@@ -712,7 +714,8 @@ $`P(k)`$ for the power spectrum, or times $`|B_{\text{tree}}|`$ for the bispectr
 The absolute part keeps an integral that crosses zero from asking for
 endless samples. An integral is finished when $`\sigma \le \sigma_{\mathrm{allowed}}`$.
 On the processor, an integral whose value and error are both zero stays active:
-it has had no sample in its range yet.
+either no sample has fallen in its range yet, or its integrand was zero at every
+sample so far.
 
 ## Rounds <a name="rounds"></a>
 
@@ -905,7 +908,9 @@ is
 
 The last sum takes one easy sample in 64, so its average is the sum of
 $`J(f_{64} - f_{32})`$ over all easy samples. Equation (36) therefore has the
-average of the 64-bit sum, and only the error grows a little.
+average of the 64-bit sum, and only the error grows a little. The argument needs
+a multiple of 64 points in a round. The goals of the rounds are multiples of 64;
+only a last round cut at a cap that is not a multiple of 64 has a small bias.
 
 **When.** On the processor, only two loops use 32 bits, and only if
 $`\Lambda/k_{\max} \le 250`$ for the bucket (`MAX_CUTOFF_F32`). With a larger ratio

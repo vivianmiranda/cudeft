@@ -1405,15 +1405,22 @@ static inline int needs_64_bits(
 // and the variables of the cube give 2 (for mu2) and pi (for phi):
 // 1/(4 pi^4) in all.
 //
-// The 0.5 of front. Sorting maps both halves of the square (x0, x1) onto
-// the triangle r1 < r2, so the triangle gets twice the density of samples.
-// The entries count both roles of the two momenta, and front halves the
-// result. The factors of the terms then follow (spt_kernels.h):
+// The sorted pair. The integrand of a sample is symmetric in the two loop
+// momenta: the closed terms by themselves, and the open terms because their
+// entries put each momentum in each role. Sorting (r_a, r_b) therefore
+// changes nothing in the integral. It only makes r1 the shorter momentum,
+// which the regions and the choice of the precision use.
+//
+// The 0.5 of front. Each entry of P42 and P33b is the same integral over
+// all momenta, after a change of sign or an exchange of the two momenta, so
+// the 4 entries give 4 times one entry. The kernels carry factors that the
+// 0.5 halves (spt_kernels.h; source/README.md, section The variables of the
+// samples, Table 2):
 //   - 60 x 0.5 = 30 for P51, and 18 x 0.5 = 9 for P33a;
-//   - 24 for each of the 4 entries of P42, with the region |s| > |a|:
-//     48 = 2 x 24;
-//   - 9 for each of the 4 entries of P33b, with the region "u longest":
-//     18 = 3 x 6.
+//   - P42: 24 for each of the 4 entries, 4 x 12 = 48, which is the 2 x 24
+//     of the textbook factor on the region |k - q1| > q1;
+//   - P33b: 9 for each of the 4 entries, 4 x 4.5 = 18, which is the 3 x 6
+//     on the region where the open momentum is the longest.
 //
 // The precision of a sample (source/README.md, section The mixed 32-bit
 // and 64-bit calculation):

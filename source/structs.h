@@ -586,6 +586,7 @@ int cudeft_check_pmm_request(
     const cudeft_options* options       // accuracy and samples
   );
 
+// The checks of a bispectrum request: the family block above.
 int cudeft_check_bispec_request(
     const cudeft_bispec_request* request,  // what to compute
     const cudeft_options* options          // accuracy and samples

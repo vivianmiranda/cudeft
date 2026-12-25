@@ -506,6 +506,7 @@ static double quad2_shape(
   return 0.5*(a2 + b2) + 2.0*ab + 0.5*(ab*ab)*(1.0/a2 + 1.0/b2);
 }
 
+// The shape of quad3: the family block above quad2_shape.
 static double quad3_shape(
     const double a2,            // a^2
     const double b2,            // b^2

@@ -138,6 +138,7 @@ static inline int cudeft_gpu_available(void)
   return 0;
 }
 
+// Refuses the power spectrum: the family block above.
 static inline int cudeft_gpu_pmm_batch(
     const cudeft_pmm_request* request,  // not used
     const cudeft_options* options,      // not used
@@ -152,6 +153,7 @@ static inline int cudeft_gpu_pmm_batch(
   return CUDEFT_ERROR;
 }
 
+// Refuses the bispectrum: the family block above.
 static inline int cudeft_gpu_bispec_1loop_batch(
     const cudeft_bispec_request* request,  // not used
     const cudeft_options* options,         // not used
