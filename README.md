@@ -88,9 +88,9 @@ p1_cpu = cudeft.p_mm(logk_eval, logp, logk, 50.0, "1", device="cpu")
 Mirrors `bias_2L` (CosmoLike-style pure C99 engine + Armadillo/CARMA/`spdlog` C++ wrapper):
 
 - `source/`:
-  - Pure C99 numerical engine (`structs.h/.c`, `spt_fast.h`, `batch.h/.c`, `batch_gpu.h`) and `log.c/` error logger.
+  - Pure C99 numerical engine (`structs.h/.c`, `spt_kernels.h`, `batch.h/.c`, `batch_gpu.h`) and `log.c/` error logger.
   - C++ Armadillo/CARMA/`spdlog` wrapper (`loops_wrapper.hpp/.cpp`) and thin `pybind11` module (`interface.cpp`).
-  - `source/cuda/`: Optional NVIDIA CUDA backend (`cuda_batch.cu`, `qmc_batched.cuh`, `spt_fast.cuh`, etc.).
+  - `source/cuda/`: Optional NVIDIA CUDA backend (`cuda_batch.cu`, `batch_stages.h`, `structs_cuda.h`).
 - `python/`:
   - `python/cmake/FindCudeftDeps.cmake`: CMake dependency lookup (`Armadillo`, `CARMA`, `spdlog`, `OpenMP`, `pybind11`).
   - `python/cudeft/`: Python package wrapper (`p_mm`, `b_mmm`, `has_gpu`, `set_log_level_debug`).

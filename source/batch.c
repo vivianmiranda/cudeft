@@ -285,7 +285,12 @@ cudeft_rounds cudeft_make_rounds(const int ndim, const int n_calls)
   static const uint64_t factor[3] = {64ULL, 64ULL, 32ULL};
   static const uint64_t least_cap[3] = {1048576ULL, 2097152ULL, 65536ULL};
   static const uint64_t seed[3] = {20261224ULL, 20261225ULL, 20261224ULL};
-  const int i = (2 == ndim) ? 0 : ((3 == ndim) ? 1 : 2);
+  int i = 0;
+  if (3 == ndim) {
+    i = 1;
+  } else if (5 == ndim) {
+    i = 2;
+  }
 
   cudeft_rounds rounds;
   rounds.nadapt     = nadapt[i];
