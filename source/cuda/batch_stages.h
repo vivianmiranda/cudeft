@@ -6,20 +6,57 @@
 //
 //   REAL       double or float
 //   STAGE(x)   the name of x in this precision, x_double or x_float
-//   MATH(x)    the function x in this precision, x or the fast __xf
+//   MATH(x)    the function x of math.h in this precision, x or xf
+//   FAST(x)    the same, but the faster and less exact __xf in 32 bits
 // ---------------------------------------------------------------------------
 
 #define SPT(x) STAGE(x)
 #define KERNEL static __device__ __forceinline__
 #define RC(x) ((REAL) (x))
 #define IF_LARGER(a, b, x, y) (((a) > (b)) ? (x) : (y))
-#define LOG(x) MATH(log)(x)
-#include "spt_kernels.h"
+#define LOG(x) FAST(log)(x)
+#include "../spt_kernels.h"
 #undef SPT
 #undef KERNEL
 #undef RC
 #undef IF_LARGER
 #undef LOG
+
+// The loop momenta of a sample of two loops, in units of k: r1 <= r2
+typedef struct
+{
+  REAL lnr1;  // ln r1
+  REAL lnr2;
+  REAL r1;
+  REAL r2;
+  REAL A;     // k.r1
+  REAL B;     // k.r2
+  REAL C;     // r1.r2
+} STAGE(momenta);
+
+static __device__ __forceinline__ STAGE(momenta) STAGE(place_momenta)(
+    const REAL lnr_lo,         // smallest ln r
+    const REAL lnr_range,
+    const REAL* x,             // ln r of both, their cosines with k [4]
+    const REAL cphi            // cosine of the angle between them around k
+  )
+{
+  const REAL lnr_a = MATH(fma)(lnr_range, x[0], lnr_lo);
+  const REAL lnr_b = MATH(fma)(lnr_range, x[1], lnr_lo);
+  const REAL mu1   = x[2];
+  const REAL mu2   = MATH(fma)((REAL) 2.0, x[3], (REAL) -1.0);
+  const REAL s1    = MATH(sqrt)(MATH(fmax)((REAL) 0.0, (REAL) 1.0 - mu1*mu1));
+  const REAL s2    = MATH(sqrt)(MATH(fmax)((REAL) 0.0, (REAL) 1.0 - mu2*mu2));
+  STAGE(momenta) p;
+  p.lnr1 = MATH(fmin)(lnr_a, lnr_b);
+  p.lnr2 = MATH(fmax)(lnr_a, lnr_b);
+  p.r1   = FAST(exp)(p.lnr1);
+  p.r2   = FAST(exp)(p.lnr2);
+  p.A    = p.r1*mu1;
+  p.B    = p.r2*mu2;
+  p.C    = p.r1*p.r2*MATH(fma)(s1*s2, cphi, mu1*mu2);
+  return p;
+}
 
 static __device__ __forceinline__ STAGE(sides) STAGE(make_sides)(
     const STAGE(triangle)& t
@@ -59,14 +96,14 @@ static __device__ __forceinline__ STAGE(loop_point) STAGE(place_loop_point)(
 }
 
 // The sum of all diagrams at q and -q
-static __device__ __forceinline__ REAL STAGE(bispectrum_inner)(
+static __device__ __forceinline__ REAL STAGE(sum_diagrams)(
     const STAGE(sides)& sides,
     const STAGE(loop_point)& point
   )
 {
   const STAGE(loop_point) opposite = STAGE(opposite_point)(&point);
-  REAL inner = STAGE(bispectrum_closed)(&sides, &point);
-  inner += STAGE(bispectrum_open)(&sides, &point);
-  inner += STAGE(bispectrum_open)(&sides, &opposite);
-  return inner;
+  REAL sum = STAGE(bispectrum_closed)(&sides, &point);
+  sum += STAGE(bispectrum_open)(&sides, &point);
+  sum += STAGE(bispectrum_open)(&sides, &opposite);
+  return sum;
 }

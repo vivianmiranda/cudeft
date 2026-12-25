@@ -1,41 +1,69 @@
-#ifndef __CUDEFT_STRUCTS_CUDA_H
-#define __CUDEFT_STRUCTS_CUDA_H
-#include <cuda_runtime.h>
-#include "structs.h"
-
 // ---------------------------------------------------------------------------
 // structs_cuda.h: the constants and structs of the CUDA code
 // ---------------------------------------------------------------------------
+#ifndef CUDEFT_STRUCTS_CUDA_H
+#define CUDEFT_STRUCTS_CUDA_H
 
-#define THREADS_PER_BLOCK 128  // threads of every block
-#define WARPS_PER_BLOCK (THREADS_PER_BLOCK/32)
-#define CORRECTION_STEP 64     // one sample in 64 corrects the 32-bit sums
-#define MAX_HARD 2097152u      // length of the list of the hard samples
-#define MAX_HORNER 0.10        // |u| up to which linear_spectrum_double
-                               // computes exp(u) with a polynomial
-#define MAX_TRIANGLES 512      // triangles in one launch, which has a block for
-                               // each replicate and at most 65535 in this axis
+#include <cuda_runtime.h>
+#include "../structs.h"
 
-#define WORKERS_PER_GPU 2      // streams that work on buckets at the same time
+// --- SIZES ---
+#define THREADS_PER_BLOCK 128          // threads of every block
+#define WARP 32                        // threads that run together
+#define WARPS_PER_BLOCK (THREADS_PER_BLOCK/WARP)
+#define WHOLE_WARP 0xffffffffu         // mask of all threads of a warp
+#define WORKERS_PER_GPU 2              // streams that work on buckets at the
+                                       // same time
+#define MAX_TRIANGLES 512              // triangles in one launch, which has a
+                                       // block for each replicate and at most
+                                       // 65535 of them on this axis
+#define MAX_HARD 2097152u              // length of the list of hard samples
 
 // --- SAMPLES IN ONE THREAD ---
 #define FEW_SAMPLES 4
 #define MANY_SAMPLES 16
 #define MANY_POINTS_ONE_LOOP 32768ULL  // points of a replicate from which a
-#define MANY_POINTS 65536ULL           // thread adds MANY_SAMPLES: one loop, and
-                                       // two loops and bispectrum
+#define MANY_POINTS 65536ULL           // thread adds MANY_SAMPLES: one loop,
+                                       // and two loops and bispectrum
 #define MANY_CORRECTIONS 1024ULL       // points from which it adds FEW_SAMPLES
                                        // corrections instead of 1
-#define SOME_HARD 8192u                // listed samples from which it adds 4
-#define MANY_HARD 65536u               // or 8 of them instead of 1
+#define SOME_HARD 8192u                // listed samples from which it adds 4,
+#define MANY_HARD 65536u               // and from which 8, instead of 1
 
 // --- 32 BITS OR 64 BITS ---
 #define SLOW_DOUBLE_RATIO 8            // a GPU with at least this ratio of
                                        // 32-bit to 64-bit speed mixes them
+#define CORRECTION_STEP 64             // one sample in 64 corrects the 32-bit
+                                       // sums
 #define MAX_LN_CUTOFF_MIXED 5.521460917862246  // ln 250: largest ln(cutoff/k)
                                                // of a bucket for the mixed sum
 #define MAX_HARD_PERCENT 55ULL         // largest percentage of hard samples in
                                        // the first round for the mixed sum
+#define SAMPLE_OUTSIDE 0               // no active integral uses the sample
+#define SAMPLE_HARD 1                  // it needs 64 bits
+#define SAMPLE_EASY 2                  // 32 bits are enough
+#define HARD_R_SHIFT 56                // an item of the list of hard samples:
+#define HARD_SLOT_SHIFT 40             // the number of the sample in the lower
+                                       // bits, and above them the replicate or
+                                       // the slot of the bispectrum
+
+// Hard samples of two loops, r1 <= r2 in units of k
+#define HARD_MIN_R1 0.012f             // shorter r1
+#define HARD_MAX_R2 45.0f              // longer r2
+#define HARD_MAX_RATIO 100.0f          // larger r2/r1
+#define HARD_MIN_NORM2 3e-5f           // a smaller squared sum of momenta, in
+                                       // units of max(1, r2^2)
+
+// Hard samples of the bispectrum
+#define HARD_MIN_Q 0.015f              // smaller q/(shortest side)
+#define HARD_MAX_Q 45.0f               // larger q/(longest side)
+#define HARD_MIN_SIDE2 5e-5f           // a smaller |k_i +- q|^2, in units of
+                                       // the larger of q^2 and the longest side
+
+// --- NUMBERS ---
+#define PI_FLOAT 3.14159265358979323846f
+#define MAX_HORNER 0.10                // |u| up to which exp(u) is a polynomial
+#define RANGE_MARGIN 1e-4f             // margin of ln q in 32 bits
 #define MIN_SPECTRUM 1e-300            // floor of P(k) in ln P(k)
 #define NO_ERROR_EXCESS 8.0            // excess if no error is allowed
 
@@ -172,4 +200,4 @@ typedef struct
   spectrum_float spec_float;
 } gpu_state;
 
-#endif // __CUDEFT_STRUCTS_CUDA_H
+#endif // CUDEFT_STRUCTS_CUDA_H
