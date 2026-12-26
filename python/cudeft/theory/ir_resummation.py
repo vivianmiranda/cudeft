@@ -1,27 +1,58 @@
-"""Real-space IR resummation, EFT power assembly, splines and UV completion.
+"""No-wiggle spectrum, IR resummation, counterterms and UV completion.
 
-This module collects the cosmology- and survey-independent building blocks
-shared by the ``cudeft_pk`` Cobaya Theory block and the Roman cosmic-shear
-two-loop EFT example (arXiv:2603.13031):
+How to read this module
+-----------------------
+This module holds the steps of the effective field theory (EFT) of the
+matter power spectrum that come after the loop integrals of cudeft.p_mm.
+EFTPowerProducer of cudeft_pk/model.py calls them, and so does the Roman
+example (python/examples/roman_eft/roman_eft_pca.py). They depend on no
+survey. The page python/cudeft/theory/README.md, called the theory README
+below, explains each step with equations. Read the sections in order:
 
-  1. Real-space BAO wiggle/no-wiggle decomposition using an Eisenstein-Hu
-     smooth broadband reference and a Discrete Sine Transform (DST-I) notch
-     filter, plus isotropic IR displacement dispersion Sigma^2(z).
-  2. Real-space IR resummation of the linear spectrum and the one-loop,
-     two-loop and quadratic counterterm spectra following the Senatore &
-     Zaldarriaga / Garny et al. real-space scheme.
-  3. One-loop and two-loop EFT matter power spectrum assembly in the
-     orthogonalized counterterm basis of arXiv:2603.13031 Eqs. (1)-(3):
-       - 1-loop: c = {c_s1_sq}
-       - 2-loop: c = {c_bar_s_sq, c_s1_sq, c_quad, c_bar_4, c_bar_stoch}
-  4. Partition-of-unity cubic B-spline redshift basis (n_B = 9 on z in [0, 4]
-     by default) and exact closed-form regularized least-squares calibration
-     of the dark-matter-only background counterterms c_EE2(z) (Eq. 4 of
-     arXiv:2603.13031).
-  5. Continuity-matched UV completion above k_UV / D(z).
+  1. eh_nowiggle, nowiggle_spectrum, ir_damping_sigma2, ir_damping_factor
+     and ir_resum_piece: the no-wiggle spectrum and IR resummation (theory
+     README, section IR resummation).
+  2. bspline_basis: the functions of redshift of the counterterms (section
+     Counterterm modes and parameter names).
+  3. counterterm_templates, assemble_eft_pk and fit_background_counterterms:
+     the EFT spectrum and the fit of its coefficients (sections The EFT
+     matter power spectrum and counterterms, and The background
+     counterterms).
+  4. apply_uv_completion: the spectrum above the scale where the EFT is not
+     trusted (section The UV completion).
 
-Units: wavenumbers k in h/Mpc, power spectra P in (Mpc/h)^3, distances in
-Mpc/h, counterterms dimensionless at pivot k_NL = 1 h/Mpc.
+The EFT spectrum, its counterterms, the background fit and the UV
+completion follow arXiv:2603.13031, for the matter power spectrum in real
+space, that is, without the distortions of redshift space. The scheme of
+IR resummation differs from that of the paper (theory README, section IR
+resummation).
+
+The terms
+---------
+  - EFT. The effective field theory of large-scale structure adds
+    counterterms to the loops of perturbation theory.
+  - Counterterm. A known shape in k, such as k^2 P_lin(k), times a free
+    coefficient. The loops include momenta up to the cutoff, where
+    perturbation theory fails. The counterterms remove the effect of these
+    momenta, and they describe the effect of small-scale physics on large
+    scales. An analysis fits their coefficients to data.
+  - IR and UV. Infrared (IR) means small k, or large scales. Ultraviolet
+    (UV) means large k, or small scales.
+  - BAO and the no-wiggle spectrum. The baryon acoustic oscillations (BAO)
+    are wiggles of P_lin(k) with a period of about 2 pi/(105 Mpc/h) in k.
+    The no-wiggle spectrum P_nw(k) has the broad shape of P_lin(k) without
+    the wiggles.
+  - IR resummation. Flows of matter on large scales damp the wiggles by
+    about exp(-k^2 Sigma^2). A loop expansion of fixed order holds only the
+    first terms of the series of this exponential. IR resummation keeps the
+    whole exponential, for the wiggles only.
+  - UV completion. Above k_UV/D(z) another nonlinear spectrum replaces the
+    EFT, with a factor that makes the two meet.
+  - B-spline. A polynomial of z on each interval between two knots, nonzero
+    on a few neighboring intervals only (bspline_basis).
+
+Units: k in h/Mpc, P in (Mpc/h)^3, distances in Mpc/h. The coefficients of
+the counterterms are pure numbers, with the pivot k_NL = 1 h/Mpc.
 """
 
 from __future__ import annotations
@@ -29,14 +60,24 @@ from __future__ import annotations
 import numpy as np
 
 
-# Names of the five 2-loop counterterms in the basis of arXiv:2603.13031
-# Sec. II.B:
-#   c_bar_s_sq  = c_{s,1}^2 + c_{s,2}^2
-#   c_s1_sq     = c_{s,1}^2   (multiplies k^2 P_{1,SPT})
-#   c_quad      = c_quad      (multiplies k^2 P_quad, where cudeft "quad" is 2 P_quad)
-#   c_bar_4     = c_{s,1}^4 - 2 c_4
-#   c_bar_stoch = 10^-3 c_stoch  (so c_stoch [in (Mpc/h)^3] = 10^3 c_bar_stoch,
-#                                 putting all five counterterms at O(0.01-0.1))
+# The names of the counterterm coefficients, in the order of the vector c of
+# the theory README (section The EFT matter power spectrum and
+# counterterms). counterterm_templates returns the shapes in this order.
+#   c_s1_sq     = c_{s,1}^2, the square of the effective sound speed of the
+#                 matter fluid. It multiplies k^2 P_lin at one loop, and
+#                 k^2 P_1loop at two loops.
+#   c_bar_s_sq  = c_{s,1}^2 + c_{s,2}^2. Both coefficients multiply
+#                 k^2 P_lin at two loops, so the data see only their sum.
+#   c_quad      = c_quad. It multiplies k^2 P_quad. The term "quad" of
+#                 cudeft.p_mm is 2 P_quad.
+#   c_bar_4     = (c_{s,1}^2)^2 - 2 c_4. It multiplies k^4 P_lin.
+#   c_bar_stoch = the coefficient of the shape k^4 alone. The code uses
+#                 c_stoch = 10^3 c_bar_stoch (Mpc/h)^3, so c_bar_stoch is
+#                 c_stoch in units of 10^3 (Mpc/h)^3 (T_4 of
+#                 counterterm_templates). The text of arXiv:2603.13031
+#                 writes the opposite relation, c_bar_stoch = 10^3 c_stoch.
+# c_{s,2}^2, c_4, c_quad and c_stoch are the coefficients of the two-loop
+# counterterms of arXiv:2603.13031.
 COUNTERTERM_NAMES_1LOOP = ("c_s1_sq",)
 COUNTERTERM_NAMES_2LOOP = (
     "c_bar_s_sq",
@@ -46,22 +87,38 @@ COUNTERTERM_NAMES_2LOOP = (
     "c_bar_stoch",
 )
 
-# Pivot non-linear scale of Eqs. (2)-(3) in arXiv:2603.13031 [h/Mpc].
+# The pivot k_NL of the counterterms [h/Mpc]. It makes the coefficients pure
+# numbers. It is not the scale where perturbation theory fails.
 DEFAULT_K_NL = 1.0
 
-# Default real-space IR-resummation separation scale [h/Mpc] and BAO scale [Mpc/h].
-DEFAULT_IR_KS = 0.20
-DEFAULT_R_BAO_H = 105.0
+# The defaults of the damping scale Sigma^2 (ir_damping_sigma2).
+DEFAULT_IR_KS = 0.20     # k_s [h/Mpc]: Sigma^2 integrates over q < k_s
+DEFAULT_R_BAO_H = 105.0  # r_BAO [Mpc/h], the scale of the BAO peak
 
-# Default cubic B-spline knot domain matching arXiv:2603.13031 Sec. II.B
-# (n_B = 9 basis functions covering z = 0.0 to 4.0 with Delta z = 0.5).
-DEFAULT_SPLINE_NB = 9
-DEFAULT_SPLINE_ZMIN = 0.0
-DEFAULT_SPLINE_ZMAX = 4.0
+# The default B-splines in redshift (bspline_basis): nine on [0, 4], the
+# n_B = 9 of arXiv:2603.13031. The paper places nine spline points 0.5
+# apart. The clamped knots of bspline_basis lie 2/3 apart instead: 2/3,
+# 4/3, 2, 8/3 and 10/3 inside [0, 4].
+DEFAULT_SPLINE_NB = 9      # number n_B of B-splines
+DEFAULT_SPLINE_ZMIN = 0.0  # first knot, z_min
+DEFAULT_SPLINE_ZMAX = 4.0  # last knot, z_max
 
 
 def _require_scipy():
-    """Import scipy helpers lazily so importing cudeft requires NumPy only."""
+    """Import the four functions of SciPy that this module uses.
+
+    The functions that need SciPy call this helper, so SciPy is imported
+    when they run, not at the import of the module: `import cudeft` and
+    `import cudeft.theory` need NumPy only.
+
+    Returns:
+      tuple (dst, idst, BSpline, CubicSpline) of scipy.fft and
+      scipy.interpolate.
+
+    Raises:
+      ModuleNotFoundError if SciPy is not installed. The message says how
+      to install it.
+    """
     try:
         from scipy.fft import dst, idst
         from scipy.interpolate import BSpline, CubicSpline
@@ -74,47 +131,64 @@ def _require_scipy():
 
 
 # ---------------------------------------------------------------------------
-# 1. Real-space BAO wiggle / no-wiggle decomposition and IR damping
+# 1. The no-wiggle spectrum and IR resummation
 # ---------------------------------------------------------------------------
 
 def eh_nowiggle(
     k_h: np.ndarray,      # wavenumbers [h/Mpc]
-    omegam: float,        # present total matter density fraction
-    omegab: float,        # present baryon density fraction
-    h: float,             # dimensionless Hubble parameter H0 / 100
-    ns: float,            # scalar spectral index
+    omegam: float,        # Omega_m, matter today
+    omegab: float,        # Omega_b, baryons today
+    h: float,             # H0/(100 km/s/Mpc)
+    ns: float,            # n_s, the primordial spectral index
 ) -> np.ndarray:
-    """Return the Eisenstein & Hu (1998) Eqs. (29)-(31) smooth matter spectrum.
+    """Return the smooth spectrum without wiggles of arXiv:astro-ph/9709112.
 
-    The amplitude is unnormalized; callers only use ratios P_lin / P_EH to
-    flatten the broadband before applying a Discrete Sine Transform notch.
+    The fit is that of the section Effective Shape of the paper. T_0(q) is
+    the transfer function of matter without baryons, and q = k Theta^2 /
+    Gamma_eff(k), with Theta = T_CMB/(2.7 K) and T_CMB = 2.7255 K. The
+    shape parameter Gamma_eff falls from Omega_m h at large scales to
+    alpha_Gamma Omega_m h below the sound horizon s, because the baryons
+    suppress the growth there. The result is k^n_s T_0(q)^2.
+
+    The amplitude has no normalization: nowiggle_spectrum uses only the
+    ratio P_lin/P_EH.
+
+    Units. q of the paper takes k in h/Mpc, as here. The fit of s gives Mpc,
+    and the paper writes 0.43 k s in Gamma_eff with k in 1/Mpc. The code
+    multiplies sound_h by k in h/Mpc, so its k*sound_h is (k s)/h with k in
+    1/Mpc.
 
     Arguments:
-      k_h    = positive wavenumber array [h/Mpc].
-      omegam = present total matter density fraction Omega_m.
-      omegab = present baryon density fraction Omega_b.
-      h      = H0 / (100 km/s/Mpc).
-      ns     = primordial scalar spectral index n_s.
+      k_h    = wavenumbers [h/Mpc], positive, any shape.
+      omegam = Omega_m, the density of matter today over the critical
+               density.
+      omegab = Omega_b, the same for the baryons.
+      h      = H0/(100 km/s/Mpc).
+      ns     = n_s, the spectral index of the primordial spectrum.
 
     Returns:
-      positive float64 array with the same shape as k_h.
+      P_EH(k) up to a constant factor, a float64 array of the shape of k_h.
     """
     k = np.asarray(k_h, dtype=np.float64)
-    omh2 = float(omegam) * float(h) * float(h)
-    fb = float(omegab) / float(omegam)
+    omh2 = float(omegam) * float(h) * float(h)  # Omega_m h^2
+    fb = float(omegab) / float(omegam)  # baryon fraction Omega_b/Omega_m
+    # alpha_Gamma: the suppression of Gamma_eff below the sound horizon
     alpha_g = (
         1.0
         - 0.328 * np.log(431.0 * omh2) * fb
         + 0.38 * np.log(22.3 * omh2) * fb * fb
     )
+    # s, the fit of the sound horizon, in Mpc
     sound_h = (
         44.5
         * np.log(9.83 / omh2)
         / np.sqrt(1.0 + 10.0 * ((float(omegab) * float(h) * float(h)) ** 0.75))
     )
+    # Gamma_eff(k), the shape parameter
     gamma_eff = float(omegam) * float(h) * (
         alpha_g + (1.0 - alpha_g) / (1.0 + (0.43 * k * sound_h) ** 4)
     )
+    # q, and T_0(q) = L_0/(L_0 + C_0 q^2)
     q0 = k * ((2.7255 / 2.7) ** 2) / gamma_eff
     l0 = np.log(2.0 * np.e + 1.8 * q0)
     c0 = 14.2 + 731.0 / (1.0 + 62.5 * q0)
@@ -123,38 +197,75 @@ def eh_nowiggle(
 
 
 def nowiggle_spectrum(
-    k_h: np.ndarray,                 # strictly increasing wavenumbers [h/Mpc]
-    pk_h: np.ndarray,                # linear matter power spectrum [(Mpc/h)^3]
-    omegam: float = 0.315,           # total matter density fraction for EH baseline
-    omegab: float = 0.049,           # baryon density fraction for EH baseline
-    h: float = 0.674,                # dimensionless Hubble parameter for EH baseline
-    ns: float = 0.965,               # scalar spectral index for EH baseline
-    r_lo: float = 60.0,              # lower BAO notch bound [Mpc/h]
-    r_hi: float = 220.0,             # upper BAO notch bound [Mpc/h]
-    n_dst: int = 1024,               # uniform DST grid length
+    k_h: np.ndarray,                 # increasing wavenumbers [h/Mpc] [nk]
+    pk_h: np.ndarray,                # P_lin [(Mpc/h)^3] [nk]
+    omegam: float = 0.315,           # Omega_m of P_EH
+    omegab: float = 0.049,           # Omega_b of P_EH
+    h: float = 0.674,                # H0/(100 km/s/Mpc) of P_EH
+    ns: float = 0.965,               # n_s of P_EH
+    r_lo: float = 60.0,              # first distance of the cut [Mpc/h]
+    r_hi: float = 220.0,             # last distance of the cut [Mpc/h]
+    n_dst: int = 1024,               # points of the sine transform
 ) -> np.ndarray:
-    """Remove BAO wiggles from P_lin(k) via DST-I filtering of ln(P / P_EH).
+    """Remove the BAO wiggles from P_lin(k): the no-wiggle spectrum P_nw(k).
 
-    The filter flattens the broadband by dividing by the Eisenstein-Hu
-    no-wiggle transfer function, subtracts the endpoint chord so the DST-I
-    boundary conditions are exact, replaces the BAO separation band
-    [r_lo, r_hi] Mpc/h in even/odd sine modes with cubic-spline interpolation,
-    and smoothly blends back to P_lin outside [0.003, 1.0] h/Mpc where BAO
-    oscillations are negligible.
+    The wiggles are oscillations in k with the period 2 pi/r_BAO, so a
+    transform from k to its conjugate distance r puts them near
+    r = r_BAO = 105 Mpc/h. The method removes the band [r_lo, r_hi] there
+    (theory README, section IR resummation). Its six steps, marked in the
+    code:
+
+      1. Flatten. Divide P_lin by P_EH of eh_nowiggle. The ratio is nearly
+         flat, apart from the wiggles.
+      2. Resample. A cubic spline in ln k puts ln(P_lin/P_EH) on N = n_dst
+         points evenly spaced in k (not in ln k), from k_lo to k_hi. The
+         straight line through the two end values is subtracted, so the
+         function is 0 at both ends.
+      3. Transform. The discrete sine transform of type I (DST-I) writes
+         the N values as a sum of sines of k. Coefficient n belongs to the
+         distance r_n = pi (n + 1)/((N + 1) dk) [Mpc/h], with dk the step of
+         the points. The wiggles give large coefficients near r_BAO.
+      4. Cut. The coefficients with r_lo <= r_n <= r_hi get the values of a
+         cubic spline in r through the coefficients outside the band,
+         separately for even and odd n.
+      5. Back. The inverse DST-I, plus the line and ln P_EH, gives ln P_nw
+         on the N points.
+      6. Join. On the rows from 0.003 to 1 h/Mpc,
+         P_nw = w P_interp + (1 - w) P_lin, with P_interp the result of step
+         5 at the rows and the weight
+           w = (1/4) [1 + tanh(ln(k/0.008)/0.25)]
+                     [1 - tanh(ln(k/0.65)/0.2)].
+         w is near 1 where the wiggles are, and small at both ends. Outside
+         these rows P_nw = P_lin.
+
+    P_EH divides P_lin in step 1 and multiplies the result in step 5. P_EH
+    therefore cancels, except in the band that step 4 changes, so its four
+    parameters need not be exact. The broad shape of P_nw is that of P_lin.
+
+    Edge cases:
+      - The transform covers k_lo = max(1e-4, 1.0001 k[0]) to
+        k_hi = min(1.2, 0.9999 k[-1]) h/Mpc. If k_hi <= 2 k_lo, the
+        function returns a copy of pk_h with its wiggles.
+      - Rows outside [max(0.003, k_lo), min(1, k_hi)] h/Mpc keep P_lin.
 
     Arguments:
-      k_h, pk_h             = 1D positive arrays of matching length.
-      omegam, omegab, h, ns = approximate cosmology for the smooth baseline
-                              (the broadband is restored from P_lin itself, so
-                              approximate values work accurately).
-      r_lo, r_hi            = conjugate-space BAO notch bounds [Mpc/h].
-      n_dst                 = uniform DST-I grid count.
+      k_h        = wavenumbers of the table, positive and strictly
+                   increasing [h/Mpc] [nk], with nk >= 8.
+      pk_h       = P_lin at k_h, positive [(Mpc/h)^3] [nk].
+      omegam, omegab, h, ns
+                 = the parameters of P_EH (eh_nowiggle).
+      r_lo, r_hi = the band of distances that the cut removes [Mpc/h].
+      n_dst      = the number N of points of the transform, evenly spaced
+                   in k.
 
     Returns:
-      1D float64 array of the smooth no-wiggle spectrum P_nw(k) [(Mpc/h)^3].
+      P_nw at k_h [(Mpc/h)^3], a new float64 array [nk].
 
     Raises:
-      ValueError if inputs are not positive 1D arrays of matching length.
+      ValueError if k_h and pk_h are not 1D arrays of the same length of at
+      least 8, if k_h is not positive and strictly increasing, or if pk_h is
+      not positive.
+      ModuleNotFoundError if SciPy is not installed.
     """
     dst, idst, _, CubicSpline = _require_scipy()
     k = np.asarray(k_h, dtype=np.float64)
@@ -164,16 +275,28 @@ def nowiggle_spectrum(
     if np.any(0.0 >= k) or np.any(0.0 >= np.diff(k)) or np.any(0.0 >= p):
         raise ValueError("k_h must be strictly increasing and positive, and pk_h positive.")
 
+    # The range of the transform: just inside the rows of the table, so that
+    # the spline of step 2 does not extrapolate, and at most 1.2 h/Mpc. A
+    # table too short for the cut keeps its wiggles.
     k_lo = max(1.0e-4, float(k[0]) * 1.0001)
     k_hi = min(1.2, float(k[-1]) * 0.9999)
     if k_hi <= k_lo * 2.0:
         return p.copy()
 
+    # The points of the transform: k_lin holds N points evenly spaced in k,
+    # as a series of sines needs, with the step dk [h/Mpc]. P_EH is needed
+    # at the rows (p_eh_tab) and at these points (p_eh_lin).
     k_lin = np.linspace(k_lo, k_hi, int(n_dst))
     dk = k_lin[1] - k_lin[0]
     p_eh_tab = eh_nowiggle(k, omegam, omegab, h, ns)
     p_eh_lin = eh_nowiggle(k_lin, omegam, omegab, h, ns)
 
+    # Step 1, flatten, and step 2, resample. ratio_log is ln(P_lin/P_EH) on
+    # k_lin. CubicSpline(x, y) of SciPy builds the cubic spline through the
+    # points (x, y), here in ln k through the rows, and a call of the spline
+    # evaluates it. The chord is the straight line in k through the two end
+    # values. After its subtraction the function is 0 at both ends, so its
+    # odd continuation, which a series of sines assumes, has no jump.
     ratio_log = CubicSpline(np.log(k), np.log(p / p_eh_tab))(np.log(k_lin))
     chord = (
         ratio_log[0]
@@ -181,8 +304,25 @@ def nowiggle_spectrum(
         * (k_lin - k_lin[0])
         / (k_lin[-1] - k_lin[0])
     )
+
+    # Step 3, transform. dst(x, type=1) of SciPy is the discrete sine
+    # transform of type I (DST-I) of N values:
+    #   y_n = 2 sum_j x_j sin(pi (n + 1)(j + 1)/(N + 1)),  n, j = 0 ... N-1.
+    # With k_j = k_lo + j dk, coefficient n holds the sine of k of frequency
+    # r_grid[n] = pi (n + 1)/((N + 1) dk), a distance in Mpc/h, because
+    # sin(r k) has the period 2 pi/r in k. Example: the table of cudeft_pk,
+    # 1e-4 to 25 h/Mpc, with N = 1024, gives dk = 1.17e-3 h/Mpc and
+    # r_grid[n] = 2.61 (n + 1) Mpc/h. The band from 60 to 220 Mpc/h then
+    # holds the coefficients n + 1 = 23 to 84.
     y_dst = dst(ratio_log - chord, type=1)
     r_grid = np.pi * np.arange(1, int(n_dst) + 1) / ((int(n_dst) + 1) * dk)
+
+    # Step 4, cut. The coefficients of even and odd n lie on two different
+    # smooth curves, because the end of the range at k_hi adds to them with
+    # a sign that alternates from one n to the next. Each set is therefore
+    # interpolated alone. One iteration: one parity; idx holds its indices.
+    # Its coefficients with r_lo <= r <= r_hi get the value of the cubic
+    # spline in r through its other coefficients.
     y_nw = y_dst.copy()
     for parity in (0, 1):
         idx = np.arange(parity, int(n_dst), 2)
@@ -190,7 +330,16 @@ def nowiggle_spectrum(
         keep = (r_p < float(r_lo)) | (r_p > float(r_hi))
         y_nw[idx[~keep]] = CubicSpline(r_p[keep], y_dst[idx[keep]])(r_p[~keep])
 
+    # Step 5, back. idst(y, type=1) inverts dst(x, type=1). Adding the chord
+    # and ln P_EH gives ln P_nw on k_lin.
     log_nw_lin = idst(y_nw, type=1) + chord + np.log(p_eh_lin)
+
+    # Step 6, join. On the rows from max(0.003, k_lo) to min(1, k_hi) h/Mpc,
+    # a cubic spline in k (not in ln k) of ln P_nw gives P_interp. The weight
+    # w = w_lo w_hi mixes it with P_lin:
+    #   - w_lo rises from 4e-4 at k = 0.003 h/Mpc, through 0.5 at 0.008, to 1;
+    #   - w_hi falls from 1, through 0.5 at 0.65 h/Mpc, to 0.013 at 1 h/Mpc.
+    # Outside these rows P_nw = P_lin.
     p_nw = p.copy()
     in_band = (k >= max(0.003, k_lo)) & (k <= min(1.0, k_hi))
     if np.any(in_band):
@@ -203,27 +352,59 @@ def nowiggle_spectrum(
 
 
 def ir_damping_sigma2(
-    k_h: np.ndarray,                 # wavenumber grid [h/Mpc]
-    pk_nw: np.ndarray,               # smooth no-wiggle linear spectrum at z=0 [(Mpc/h)^3]
-    r_bao_h: float = DEFAULT_R_BAO_H,  # BAO scale r_d * h [Mpc/h]
-    k_s: float = DEFAULT_IR_KS,        # IR separation scale [h/Mpc]
-    n_q: int = 192,                    # Gauss-Legendre quadrature nodes
+    k_h: np.ndarray,                 # increasing wavenumbers [h/Mpc] [nk]
+    pk_nw: np.ndarray,               # P_nw at z = 0 [(Mpc/h)^3] [nk]
+    r_bao_h: float = DEFAULT_R_BAO_H,  # r_BAO [Mpc/h]
+    k_s: float = DEFAULT_IR_KS,        # largest q of the integral [h/Mpc]
+    n_q: int = 192,                    # nodes of the quadrature
 ) -> float:
-    """Compute the isotropic real-space BAO damping variance Sigma^2(z=0).
+    """Compute Sigma^2(0), the damping scale of the BAO wiggles at z = 0.
 
-    Evaluates
-      Sigma^2 = (1 / (6 pi^2)) int_{q_min}^{k_s} dq P_nw(q) [1 - j_0(q r_BAO) + 2 j_2(q r_BAO)]
-    using Gauss-Legendre quadrature in ln q.
+    Sigma is the typical distance by which the flows of large scales move
+    matter. The integral
+
+      Sigma^2 = 1/(6 pi^2) int_{q_min}^{q_max} dq P_nw(q)
+                [1 - j_0(q r_BAO) + 2 j_2(q r_BAO)]
+
+    takes only the long flows, q < k_s (theory README, section IR
+    resummation). j_0 and j_2 are spherical Bessel functions. At redshift z
+    the scale is Sigma^2(z) = D(z)^2 Sigma^2(0).
+
+    The bracket. A flow much longer than r_BAO moves both points of a pair
+    at the distance r_BAO together, and so does not smear the BAO peak. For
+    x = q r_BAO << 1 the bracket is x^2/6 + 2 x^2/15 = 0.3 x^2, so such
+    flows add little.
+
+    Quadrature. numpy.polynomial.legendre.leggauss(n) gives the n nodes u_i
+    and weights w_i of Gauss-Legendre quadrature on [-1, 1]: sum_i w_i f(u_i)
+    is exact for a polynomial f of degree up to 2n - 1. The map
+    ln q = ln q_min + (u + 1) ln(q_max/q_min)/2 puts the nodes in ln q, and
+    dq = q d(ln q) gives the weights w_q [h/Mpc]. Between the rows, P_nw is
+    a cubic spline of ln P in ln k.
+
+    Small arguments. At x = 0, sin(x)/x divides by zero, and the closed
+    formula of j_2 subtracts terms of size 3/x^2 that nearly cancel. The
+    code uses the series there: j_0 = 1 - x^2/6 for x <= 1e-5, and
+    j_2 = x^2/15 - x^4/210 for x <= 1e-4. safe_x puts 1 in place of a small
+    x, so that the branch that np.where does not keep divides by no zero.
+    With q >= 1e-4 h/Mpc and r_BAO = 105 Mpc/h, x >= 0.0105, so the series
+    serve only a smaller r_BAO.
+
+    Edge cases: q_min = max(k_h[0], 1e-4) and q_max = min(k_s, k_h[-1]). If
+    q_max <= q_min the result is 0. The result is never below 0.
 
     Arguments:
-      k_h     = strictly increasing wavenumber grid [h/Mpc].
-      pk_nw   = smooth linear matter power spectrum at z = 0 [(Mpc/h)^3].
-      r_bao_h = BAO peak scale in Mpc/h (default 105 Mpc/h).
-      k_s     = UV cutoff of the soft displacement integral [h/Mpc] (default 0.20).
-      n_q     = number of Gauss-Legendre nodes.
+      k_h     = wavenumbers of the table, strictly increasing [h/Mpc] [nk].
+      pk_nw   = P_nw at z = 0, positive [(Mpc/h)^3] [nk].
+      r_bao_h = r_BAO, the scale of the BAO peak [Mpc/h].
+      k_s     = the largest q of the integral [h/Mpc].
+      n_q     = the number of nodes of the quadrature.
 
     Returns:
-      scalar float Sigma^2(0) in (Mpc/h)^2.
+      Sigma^2(0) [(Mpc/h)^2], a float.
+
+    Raises:
+      ModuleNotFoundError if SciPy is not installed.
     """
     _, _, _, CubicSpline = _require_scipy()
     k = np.asarray(k_h, dtype=np.float64)
@@ -233,6 +414,7 @@ def ir_damping_sigma2(
     if q_max <= q_min:
         return 0.0
 
+    # The nodes q [h/Mpc] [n_q], their weights w_q [h/Mpc] and P_nw(q).
     u, w = np.polynomial.legendre.leggauss(int(n_q))
     ln_ratio = np.log(q_max / q_min)
     lnq = 0.5 * ln_ratio * (u + 1.0) + np.log(q_min)
@@ -240,6 +422,7 @@ def ir_damping_sigma2(
     w_q = 0.5 * ln_ratio * q * w
     pq = np.exp(CubicSpline(np.log(k), np.log(p))(lnq))
 
+    # j_0(x) and j_2(x) at x = q r_BAO, with the series for small x.
     x = q * float(r_bao_h)
     safe_x = np.where(1.0e-5 < x, x, 1.0)
     j0 = np.where(1.0e-5 < x, np.sin(safe_x) / safe_x, 1.0 - x * x / 6.0)
@@ -255,11 +438,35 @@ def ir_damping_sigma2(
 
 
 def ir_damping_factor(
-    k_h: np.ndarray,      # wavenumbers [h/Mpc]
-    sigma2_z: np.ndarray, # Sigma^2(z) = D(z)^2 Sigma^2(0) [(Mpc/h)^2], scalar or [nz]
-    delta_order: int,     # N - L: 0 -> exp(-S), 1 -> exp(-S)(1+S), 2 -> exp(-S)(1+S+S^2/2)
+    k_h: np.ndarray,      # wavenumbers [h/Mpc] [nk]
+    sigma2_z: np.ndarray, # Sigma^2(z) [(Mpc/h)^2]: one number, or [nz]
+    delta_order: int,     # n = N - L: 0, 1 or 2
 ) -> np.ndarray:
-    """Return real-space IR damping factor exp(-k^2 Sigma^2) * sum_{m=0}^{N-L} S^m / m!."""
+    """Return D_n, the damping of the wiggles of a piece of loop order L.
+
+      D_n(k, z) = exp(-S) sum_{m=0}^{n} S^m/m!,   S = k^2 Sigma^2(z),
+
+    with n = N - L, where N is the loop order of the calculation (theory
+    README, section IR resummation). The loops up to order N already hold
+    the first terms of the series of the damping. The sum takes them out
+    of the exponential, so that the damping is not counted twice.
+
+    Example with S = 1: D_0 = 1/e = 0.368, D_1 = 2/e = 0.736 and
+    D_2 = 2.5/e = 0.920.
+
+    Arguments:
+      k_h         = wavenumbers [h/Mpc] [nk].
+      sigma2_z    = Sigma^2(z) [(Mpc/h)^2]: one number, or one per
+                    redshift [nz].
+      delta_order = n = N - L: 0, 1 or 2.
+
+    Returns:
+      D_n, float64: the shape of k_h for one number sigma2_z, [nz, nk] for
+      an array [nz].
+
+    Raises:
+      ValueError if delta_order is not 0, 1 or 2.
+    """
     k = np.asarray(k_h, dtype=np.float64)
     sig2 = np.asarray(sigma2_z, dtype=np.float64)
     if 0 == sig2.ndim:
@@ -277,16 +484,37 @@ def ir_damping_factor(
 
 
 def ir_resum_piece(
-    x_full: np.ndarray,     # full spectrum (linear or loop piece)
-    x_nw: np.ndarray,       # no-wiggle counterpart
-    k_h: np.ndarray,        # wavenumbers [h/Mpc]
-    sigma2_z: np.ndarray,   # Sigma^2(z) [(Mpc/h)^2], scalar or [nz]
-    loop_order: int,        # total EFT loop order N (1 or 2)
-    piece_order: int,       # loop order L of this piece (0, 1, or 2)
+    x_full: np.ndarray,     # the piece X [(Mpc/h)^3]
+    x_nw: np.ndarray,       # X_nw, the same piece from P_nw
+    k_h: np.ndarray,        # wavenumbers [h/Mpc] [nk]
+    sigma2_z: np.ndarray,   # Sigma^2(z) [(Mpc/h)^2]: one number, or [nz]
+    loop_order: int,        # N, the loop order of the calculation, 1 or 2
+    piece_order: int,       # L, the loop order of the piece, 0 to N
 ) -> np.ndarray:
-    """Apply real-space IR resummation to one perturbative piece of order L.
+    """IR-resum one piece X of loop order L: damp its wiggles only.
 
-    Computes X_nw + (X_full - X_nw) * damp(N - L, k^2 Sigma^2(z)).
+      X^IR = X_nw + (X - X_nw) D_{N-L}(k, z),
+
+    where X_nw is the same piece computed from the no-wiggle spectrum, so
+    X - X_nw holds the wiggles (theory README, section The EFT matter power
+    spectrum and counterterms). In cudeft_pk, P_lin has L = 0, the one-loop
+    term L = 1, and the two-loop term and P_quad L = 2.
+
+    Arguments:
+      x_full      = the piece X [(Mpc/h)^3]: [nk], or [nz, nk] for an array
+                    sigma2_z.
+      x_nw        = X_nw, the shape of x_full.
+      k_h         = wavenumbers [h/Mpc] [nk].
+      sigma2_z    = Sigma^2(z) [(Mpc/h)^2]: one number, or [nz].
+      loop_order  = N, 1 or 2.
+      piece_order = L, from 0 to N.
+
+    Returns:
+      X^IR [(Mpc/h)^3], float64: the shape of x_full and of D_{N-L}
+      broadcast together.
+
+    Raises:
+      ValueError if N - L is not 0, 1 or 2.
     """
     delta_order = int(loop_order) - int(piece_order)
     damp = ir_damping_factor(k_h, sigma2_z, delta_order)
@@ -294,31 +522,58 @@ def ir_resum_piece(
 
 
 # ---------------------------------------------------------------------------
-# 2. Cubic B-spline basis in redshift (arXiv:2603.13031 Sec. II.B)
+# 2. The B-splines in redshift
 # ---------------------------------------------------------------------------
 
 def bspline_basis(
-    z_eval: np.ndarray,              # redshifts where basis is evaluated [nz]
-    n_b: int = DEFAULT_SPLINE_NB,    # number of basis functions (default 9)
-    z_min: float = DEFAULT_SPLINE_ZMIN,  # lower domain bound (default 0.0)
-    z_max: float = DEFAULT_SPLINE_ZMAX,  # upper domain bound (default 4.0)
-    degree: int = 3,                 # polynomial degree (default 3 = cubic)
+    z_eval: np.ndarray,              # redshifts [nz]
+    n_b: int = DEFAULT_SPLINE_NB,    # number of B-splines
+    z_min: float = DEFAULT_SPLINE_ZMIN,  # first knot
+    z_max: float = DEFAULT_SPLINE_ZMAX,  # last knot
+    degree: int = 3,                 # degree p, 3 for cubic
 ) -> np.ndarray:
-    """Evaluate clamped partition-of-unity B-spline basis B_j(z), shape (nz, n_b).
+    """Evaluate the n_b B-splines B_j(z) of the counterterms.
 
-    For z > z_max, the basis decays smoothly to zero (clamped to 0 outside
-    [z_min, z_max], because counterterm deviations vanish at high redshift
-    where clustering is linear). Within [z_min, z_max], sum_j B_j(z) = 1.
+    A B-spline of degree p is a polynomial of degree p on each interval
+    between two neighboring knots, and it is nonzero on at most p + 1
+    neighboring intervals. A coefficient c_j of sum_j c_j B_j(z) therefore
+    changes the sum only near the redshifts of B_j (theory README, section
+    Counterterm modes and parameter names).
+
+    The knots are clamped: z_min and z_max appear p + 1 times each, with
+    n_b - p - 1 interior knots evenly spaced between them. The defaults,
+    n_b = 9 and p = 3 on [0, 4], have the interior knots 2/3, 4/3, 2, 8/3
+    and 10/3.
+
+    On [z_min, z_max], with both ends included:
+      - sum_j B_j(z) = 1, so equal coefficients give a constant;
+      - only B_1 is nonzero at z_min, and only B_{n_b} at z_max, both 1;
+      - example with the defaults, at the knot z = 2: B_4 = 1/6,
+        B_5 = 2/3 and B_6 = 1/6, and the others are 0.
+
+    Outside [z_min, z_max] the code sets every B_j to 0. The basis therefore
+    jumps at z_max: B_{n_b} is 1 at z_max and 0 just above it, so a sum
+    sum_j c_j B_j(z) drops from c_{n_b} to 0 there. The redshift grid of
+    cudeft_pk reaches zmax = 4.5 by default, so this jump at z = 4 lies
+    inside it.
 
     Arguments:
-      z_eval = 1D array of redshifts.
-      n_b    = number of basis functions (must be >= 1; default 9 for
-               Delta z = 0.5 on [0, 4]).
-      z_min, z_max = spline domain endpoints with z_min < z_max.
-      degree = spline degree (capped at n_b - 1 when n_b <= degree).
+      z_eval = redshifts, in any order [nz].
+      n_b    = number of B-splines, at least 1.
+      z_min, z_max
+             = first and last knot, finite, with z_min < z_max.
+      degree = degree p of the polynomials. A clamped basis of degree p
+               needs at least p + 1 functions, so the code uses
+               p = min(degree, n_b - 1).
 
     Returns:
-      float64 array of shape (len(z_eval), n_b).
+      B_j(z_eval[i]) at [i, j], a float64 array [nz, n_b]. With n_b = 1 the
+      single function is 1 on [z_min, z_max].
+
+    Raises:
+      ValueError if z_eval is not 1D, if n_b < 1, or if z_min and z_max are
+      not finite with z_min < z_max.
+      ModuleNotFoundError if SciPy is not installed.
     """
     _, _, BSpline, _ = _require_scipy()
     z = np.asarray(z_eval, dtype=np.float64)
@@ -330,6 +585,7 @@ def bspline_basis(
     if not np.isfinite(z_min) or not np.isfinite(z_max) or z_min >= z_max:
         raise ValueError("z_min and z_max must be finite with z_min < z_max.")
 
+    # The rows of the redshifts outside [z_min, z_max] stay 0.
     out = np.zeros((z.size, n_basis), dtype=np.float64)
     inside = (z >= float(z_min)) & (z <= float(z_max))
     if not np.any(inside):
@@ -339,6 +595,9 @@ def bspline_basis(
         out[inside, 0] = 1.0
         return out
 
+    # The knots: z_min p + 1 times, the n_int interior knots, z_max p + 1
+    # times. Example with the defaults: [0, 0, 0, 0, 2/3, 4/3, 2, 8/3, 10/3,
+    # 4, 4, 4, 4], 13 knots for 9 functions.
     p = min(int(degree), n_basis - 1)
     n_int = n_basis - p - 1
     inner = (
@@ -351,6 +610,11 @@ def bspline_basis(
         inner,
         np.full(p + 1, float(z_max), dtype=np.float64),
     ])
+
+    # One iteration: one function B_j, column j of out. BSpline(t, c, p) of
+    # SciPy is the spline sum_i c_i B_i(z) of the knots t, so the unit
+    # vector c = e_j gives B_j alone. extrapolate=False would give NaN
+    # outside [z_min, z_max], but only the redshifts inside reach it.
     for j in range(n_basis):
         coeff = np.zeros(n_basis, dtype=np.float64)
         coeff[j] = 1.0
@@ -359,44 +623,68 @@ def bspline_basis(
 
 
 # ---------------------------------------------------------------------------
-# 3. EFT counterterm design matrix and assembly (arXiv:2603.13031 Eqs. 1-4)
+# 3. The counterterms, the EFT spectrum and the background fit
 # ---------------------------------------------------------------------------
 
 def counterterm_templates(
     k_h: np.ndarray,                 # wavenumbers [h/Mpc] [nk]
-    p_lin: np.ndarray,               # linear spectrum (IR-resummed if enabled) [..., nk]
-    p_1loop: np.ndarray | None = None,  # 1-loop SPT spectrum [..., nk] (needed for 2-loop)
-    p_quad_cudeft: np.ndarray | None = None,  # cudeft "quad" term [..., nk] (needed for 2-loop)
+    p_lin: np.ndarray,               # P_L [(Mpc/h)^3] [..., nk]
+    p_1loop: np.ndarray | None = None,  # term "1", two loops only [..., nk]
+    p_quad_cudeft: np.ndarray | None = None,  # term "quad" [..., nk]
     loop_order: int = 2,             # 1 or 2
-    k_nl: float = DEFAULT_K_NL,      # pivot scale [h/Mpc]
+    k_nl: float = DEFAULT_K_NL,      # pivot k_NL [h/Mpc]
 ) -> np.ndarray:
-    """Return the signed counterterm response templates dP_EFT / dc_a.
+    """Return the shapes T_a = dP_EFT/dc_a of the counterterms.
 
-    Following arXiv:2603.13031 Eqs. (1)-(3) and Sec. II.B:
-      P_EFT = P_SPT - P_ct = P_SPT + sum_a c_a T_a(k, z),
-    so every template T_a carries the minus sign of Eq. (1):
-      - 1-loop (1 template):
-          T_0 = -2 pi^2 (k / k_NL)^2 P_L
-      - 2-loop (5 templates in the order COUNTERTERM_NAMES_2LOOP):
-          T_0 (c_bar_s_sq)  = -2 pi^2 (k / k_NL)^2 P_L
-          T_1 (c_s1_sq)     = -2 pi^2 (k / k_NL)^2 P_{1,SPT}
-          T_2 (c_quad)      = -2 pi^2 (k / k_NL)^2 * (0.5 * P_quad_cudeft)
-          T_3 (c_bar_4)     = -pi^4   (k / k_NL)^4 P_L
-          T_4 (c_bar_stoch) = -pi^4 * 10^3 * (k / k_NL)^4
+    P_EFT = P_SPT - P_ct is linear in the coefficients c_a, so
+    P_EFT = P_SPT + sum_a c_a T_a. Each shape T_a carries the minus sign of
+    P_ct: a positive coefficient lowers the power where the shape without
+    the sign, such as x^2 P_L, is positive (theory README, section The EFT
+    matter power spectrum and counterterms). With x = k/k_NL:
 
-    Note on P_quad: cudeft.p_mm(..., term="quad") returns
-      2 * int d^3q/(2 pi)^3 F_2(q, k-q) P(q) P(|k-q|),
-    whereas arXiv:2603.13031 defines P_quad without the factor of 2. The
-    factor 0.5 aligns c_quad directly with arXiv:2603.13031 Fig. 2.
+      one loop, one shape:
+        T_0 = -2 pi^2 x^2 P_L
+      two loops, five shapes, in the order of COUNTERTERM_NAMES_2LOOP:
+        T_0 (c_bar_s_sq)  = -2 pi^2 x^2 P_L
+        T_1 (c_s1_sq)     = -2 pi^2 x^2 P_1loop
+        T_2 (c_quad)      = -2 pi^2 x^2 P_quad, P_quad = p_quad_cudeft/2
+        T_3 (c_bar_4)     = -pi^4 x^4 P_L
+        T_4 (c_bar_stoch) = -pi^4 10^3 x^4
+
+    with 2 pi^2 = 19.74 and pi^4 = 97.41.
+
+    The factor 1/2 of quad. cudeft.p_mm(..., term="quad") returns
+    2 int d^3q/(2 pi)^3 F_2(q, k - q) P(q) P(|k - q|). P_quad of the theory
+    README is this integral without the factor 2.
+
+    The unit of T_4. P_EFT in (Mpc/h)^3 adds c_bar_stoch T_4, a pure
+    number, so the factor 10^3 of T_4 stands for 10^3 (Mpc/h)^3. The term is
+    pi^4 c_stoch x^4 with c_stoch = 10^3 c_bar_stoch (Mpc/h)^3.
+
+    Arguments:
+      k_h           = wavenumbers [h/Mpc] [nk].
+      p_lin         = P_L, the linear spectrum, IR-resummed if the caller
+                      resums [(Mpc/h)^3] [..., nk].
+      p_1loop       = the term "1" of cudeft.p_mm, the shape of p_lin. Two
+                      loops need it.
+      p_quad_cudeft = the term "quad" of cudeft.p_mm, with its factor 2, the
+                      shape of p_lin. Two loops need it.
+      loop_order    = 1 or 2.
+      k_nl          = the pivot k_NL [h/Mpc].
 
     Returns:
-      float64 array of shape (n_ct, *p_lin.shape), where n_ct is 1 (1-loop)
-      or 5 (2-loop).
+      the shapes T_a, float64 [n_ct, ..., nk]: the axis of a, then the shape
+      of p_lin. n_ct = 1 at one loop and 5 at two loops. T_a is in
+      (Mpc/h)^3, T_4 through its factor 10^3.
+
+    Raises:
+      ValueError if loop_order is not 1 or 2, or at two loops if p_1loop or
+      p_quad_cudeft is None.
     """
     k = np.asarray(k_h, dtype=np.float64)
     p_l = np.asarray(p_lin, dtype=np.float64)
-    k_ratio2 = (k / float(k_nl)) ** 2
-    k_ratio4 = k_ratio2 * k_ratio2
+    k_ratio2 = (k / float(k_nl)) ** 2  # x^2 [nk], broadcast on the last axis
+    k_ratio4 = k_ratio2 * k_ratio2     # x^4 [nk]
     two_pi2 = 2.0 * np.pi * np.pi
     pi4 = (np.pi ** 4)
 
@@ -404,6 +692,9 @@ def counterterm_templates(
         t0 = -two_pi2 * k_ratio2 * p_l
         return t0[None, ...]
 
+    # np.stack needs five arrays of one shape: p_1loop and p_quad_cudeft
+    # must have the shape of p_lin. np.broadcast_to gives T_4 that shape as
+    # a read-only view, and .copy() makes it a writable array of its own.
     if 2 == int(loop_order):
         if p_1loop is None or p_quad_cudeft is None:
             raise ValueError("2-loop counterterm templates require p_1loop and p_quad_cudeft.")
@@ -421,15 +712,48 @@ def counterterm_templates(
 
 def assemble_eft_pk(
     k_h: np.ndarray,                 # wavenumbers [h/Mpc] [nk]
-    p_lin: np.ndarray,               # linear spectrum [..., nk]
-    p_1loop: np.ndarray,             # 1-loop SPT spectrum [..., nk]
-    counterterms: np.ndarray,        # [n_ct] or [..., n_ct]
-    p_2loop: np.ndarray | None = None,      # 2-loop SPT spectrum [..., nk]
-    p_quad_cudeft: np.ndarray | None = None,  # cudeft "quad" term [..., nk]
+    p_lin: np.ndarray,               # P_L [(Mpc/h)^3] [..., nk]
+    p_1loop: np.ndarray,             # term "1" [(Mpc/h)^3] [..., nk]
+    counterterms: np.ndarray,        # c: [n_ct] or [..., n_ct]
+    p_2loop: np.ndarray | None = None,      # term "2" [..., nk]
+    p_quad_cudeft: np.ndarray | None = None,  # term "quad" [..., nk]
     loop_order: int = 2,             # 1 or 2
-    k_nl: float = DEFAULT_K_NL,      # pivot scale [h/Mpc]
+    k_nl: float = DEFAULT_K_NL,      # pivot k_NL [h/Mpc]
 ) -> np.ndarray:
-    """Assemble the EFT matter power spectrum P_EFT = P_SPT + sum_a c_a T_a."""
+    """Assemble the EFT spectrum P_EFT = P_SPT + sum_a c_a T_a(k, z).
+
+    P_SPT is the spectrum of standard perturbation theory: P_L + P_1loop at
+    one loop, and P_L + P_1loop + P_2loop at two loops. The T_a are the
+    shapes of counterterm_templates, which carry the minus sign of the
+    counterterms (theory README, section The EFT matter power spectrum and
+    counterterms).
+
+    The coefficients. A vector [n_ct] gives the same coefficients to every
+    row of p_lin. An array [..., n_ct] gives each row its own, for example
+    [nz, n_ct] for c(z); its leading axes must equal those of p_lin.
+
+    Arguments:
+      k_h           = wavenumbers [h/Mpc] [nk].
+      p_lin         = P_L, IR-resummed if the caller resums [(Mpc/h)^3]
+                      [..., nk].
+      p_1loop       = the term "1" of cudeft.p_mm, the shape of p_lin.
+      counterterms  = the coefficients c_a, in the order of
+                      COUNTERTERM_NAMES_1LOOP or COUNTERTERM_NAMES_2LOOP:
+                      [n_ct], or [..., n_ct].
+      p_2loop       = the term "2", the shape of p_lin. Two loops need it.
+      p_quad_cudeft = the term "quad", with its factor 2, the shape of
+                      p_lin. Two loops need it.
+      loop_order    = 1 or 2.
+      k_nl          = the pivot k_NL [h/Mpc].
+
+    Returns:
+      P_EFT [(Mpc/h)^3], float64, the shape of p_lin.
+
+    Raises:
+      ValueError if loop_order is not 1 or 2, if a term of two loops is
+      None, if a vector of coefficients does not have n_ct entries, or if
+      the shape of an array of coefficients does not match p_lin.
+    """
     p_l = np.asarray(p_lin, dtype=np.float64)
     p_1 = np.asarray(p_1loop, dtype=np.float64)
     c_arr = np.asarray(counterterms, dtype=np.float64)
@@ -447,6 +771,11 @@ def assemble_eft_pk(
     else:
         raise ValueError(f"loop_order must be 1 or 2 (got {loop_order!r}).")
 
+    # The sum over a of c_a T_a. templates has the shape [n_ct, ..., nk].
+    #   - One vector c [n_ct]: np.tensordot(c, T, axes=([0], [0])) sums the
+    #     products over the first axis of both, which gives [..., nk].
+    #   - An array c [..., n_ct]: np.einsum("...a,a...k->...k") sums
+    #     c[..., a] T[a, ..., k] over a at each leading index.
     n_ct = templates.shape[0]
     if 1 == c_arr.ndim:
         if n_ct != c_arr.size:
@@ -464,43 +793,76 @@ def assemble_eft_pk(
 
 def fit_background_counterterms(
     k_h: np.ndarray,                 # wavenumbers [h/Mpc] [nk]
-    d_z: np.ndarray,                 # linear growth factor D(z) [nz], D(0)=1
-    p_lin_zk: np.ndarray,            # linear spectrum (IR-resummed) [nz, nk]
-    p_1loop_zk: np.ndarray,          # 1-loop SPT spectrum [nz, nk]
-    p_ref_zk: np.ndarray,            # reference nonlinear spectrum (e.g. EE2) [nz, nk]
-    p_2loop_zk: np.ndarray | None = None,    # 2-loop SPT spectrum [nz, nk]
-    p_quad_zk: np.ndarray | None = None,     # cudeft "quad" term [nz, nk]
+    d_z: np.ndarray,                 # D(z), with D(0) = 1 [nz]
+    p_lin_zk: np.ndarray,            # P_L [(Mpc/h)^3] [nz, nk]
+    p_1loop_zk: np.ndarray,          # term "1" [(Mpc/h)^3] [nz, nk]
+    p_ref_zk: np.ndarray,            # reference spectrum [nz, nk]
+    p_2loop_zk: np.ndarray | None = None,    # term "2" [nz, nk]
+    p_quad_zk: np.ndarray | None = None,     # term "quad" [nz, nk]
     loop_order: int = 2,             # 1 or 2
-    k_c0: float | None = None,       # max k at z=0 [h/Mpc]: default 0.15 (1L) or 0.70 (2L)
-    k_min_fit: float = 0.01,         # minimum k included in fit [h/Mpc]
-    lam: float = 0.01,               # continuity penalty lambda of Eq. (4)
-    k_nl: float = DEFAULT_K_NL,      # pivot scale [h/Mpc]
+    k_c0: float | None = None,       # k_fit at z = 0 [h/Mpc]; None: default
+    k_min_fit: float = 0.01,         # smallest k of the fit [h/Mpc]
+    lam: float = 0.01,               # lambda, weight of the smoothness term
+    k_nl: float = DEFAULT_K_NL,      # pivot k_NL [h/Mpc]
 ) -> np.ndarray:
-    """Fit background counterterms c_EE2(z) via Eq. (4) of arXiv:2603.13031.
+    """Fit the background coefficients c_bg(z) to a reference spectrum.
 
-    Because P_EFT(k, z) is strictly linear in the orthogonalized counterterm
-    vector c(z), minimizing
-      chi^2_MPS(z_i) = sum_{k_min <= k_j <= k_c0/D(z_i)} [(P_EFT - P_ref) / P_ref]^2
-                       + lambda * |c(z_i) - c(z_{i-1})|^2
-    (with lambda = 0 at i = 0) reduces at every redshift to an exact,
-    deterministic n_ct x n_ct symmetric positive-definite linear system.
+    At each redshift z_i of the grid, the fit minimizes
+
+      chi^2_MPS(z_i) = sum_j [(P_EFT(k_j, z_i) - P_ref(k_j, z_i))/P_ref]^2
+                       + lam |c(z_i) - c(z_{i-1})|^2
+
+    over the wavenumbers k_min_fit <= k_j <= k_c0/D(z_i) (theory README,
+    section The background counterterms). MPS stands for matter power
+    spectrum; the name is that of arXiv:2603.13031. A chi-squared is a sum
+    of squared residuals, each divided by its error. Here each residual is
+    divided by P_ref instead, so all relative residuals weigh the same. The
+    second term ties each redshift to the one before it, so that c_bg(z)
+    changes smoothly. The first redshift has no such term.
+
+    A linear problem. P_EFT is linear in c (assemble_eft_pk), so each
+    redshift is a linear least-squares problem. np.linalg.lstsq solves it
+    with a singular value decomposition. It does not form the normal
+    equations, whose condition number is the square of that of the problem.
+
+    Edge cases:
+      - The limit k_c0/D(z_i) grows with z, because the scale where
+        perturbation theory fails grows with redshift.
+      - A redshift with fewer than n_ct wavenumbers in its range copies
+        the coefficients of the redshift before it. At the first redshift
+        they stay 0.
+      - lam <= 0 removes the second term at every redshift.
 
     Arguments:
-      k_h        = wavenumber grid [h/Mpc] [nk].
-      d_z        = linear growth factor D(z) [nz], ordered from lowest z to highest z.
-      p_lin_zk   = linear spectrum [nz, nk].
-      p_1loop_zk = 1-loop SPT spectrum [nz, nk].
-      p_ref_zk   = target nonlinear spectrum (e.g. EE2 or hydro) [nz, nk].
-      p_2loop_zk = 2-loop SPT spectrum [nz, nk] (required when loop_order == 2).
-      p_quad_zk  = cudeft "quad" spectrum [nz, nk] (required when loop_order == 2).
+      k_h        = wavenumbers of the spectra [h/Mpc] [nk].
+      d_z        = D(z_i), the growth factor with D(0) = 1 [nz]. The rows
+                   follow increasing z, because the second term ties row i
+                   to row i - 1.
+      p_lin_zk   = P_L(k, z), IR-resummed if the caller resums [(Mpc/h)^3]
+                   [nz, nk].
+      p_1loop_zk = the term "1" of cudeft.p_mm at each z [(Mpc/h)^3]
+                   [nz, nk].
+      p_ref_zk   = P_ref, the reference nonlinear spectrum, positive
+                   [(Mpc/h)^3] [nz, nk]. cudeft_pk passes the nonlinear
+                   spectrum of its provider.
+      p_2loop_zk = the term "2" [(Mpc/h)^3] [nz, nk]. Two loops need it.
+      p_quad_zk  = the term "quad", with its factor 2 [(Mpc/h)^3] [nz, nk].
+                   Two loops need it.
       loop_order = 1 or 2.
-      k_c0       = z = 0 fit cutoff [h/Mpc]; defaults to 0.15 (1-loop) or 0.70 (2-loop).
-      k_min_fit  = minimum wavenumber included in the fit [h/Mpc].
-      lam        = sequential smoothing regularization lambda (default 0.01).
-      k_nl       = pivot scale [h/Mpc].
+      k_c0       = k_fit, the limit of the fit at z = 0 [h/Mpc]. None gives
+                   0.15 at one loop and 0.70 at two loops, the choices of
+                   arXiv:2603.13031.
+      k_min_fit  = the smallest wavenumber of the fit [h/Mpc].
+      lam        = lambda, the weight of the second term.
+      k_nl       = the pivot k_NL [h/Mpc].
 
     Returns:
-      float64 array c_fit of shape (nz, n_ct), where n_ct = 1 or 5.
+      c_bg, float64 [nz, n_ct], in the order of COUNTERTERM_NAMES_1LOOP or
+      COUNTERTERM_NAMES_2LOOP.
+
+    Raises:
+      ValueError if loop_order is not 1 or 2, or at two loops if p_2loop_zk
+      or p_quad_zk is None.
     """
     k = np.asarray(k_h, dtype=np.float64)
     d = np.asarray(d_z, dtype=np.float64)
@@ -511,6 +873,8 @@ def fit_background_counterterms(
     if k_c0 is None:
         k_c0 = 0.15 if 1 == int(loop_order) else 0.70
 
+    # The spectrum without counterterms, P_SPT [nz, nk], and the shapes T_a
+    # [n_ct, nz, nk].
     if 1 == int(loop_order):
         p_spt = p_l + p_1
         templates = counterterm_templates(k, p_l, loop_order=1, k_nl=k_nl)
@@ -528,23 +892,32 @@ def fit_background_counterterms(
     c_fit = np.zeros((nz, n_ct), dtype=np.float64)
     eye = np.eye(n_ct, dtype=np.float64)
 
+    # One iteration: one redshift z_i. It reads row iz of the spectra and of
+    # the shapes, and writes row iz of c_fit. The rows go in order, because
+    # the second term of chi^2_MPS needs the result of row iz - 1.
     for iz in range(nz):
         k_max_z = float(k_c0) / float(d[iz])
         mask = (k >= float(k_min_fit)) & (k <= k_max_z)
         if np.count_nonzero(mask) < n_ct:
-            # Fall back to the previous redshift's solution if k grid ends early.
+            # Fewer wavenumbers than coefficients: keep the coefficients of
+            # the redshift before, or 0 at the first redshift.
             if 0 < iz:
                 c_fit[iz] = c_fit[iz - 1]
             continue
         inv_ref = 1.0 / p_ref[iz, mask]
-        # Design matrix A[j, a] = T_a(k_j, z_i) / P_ref(k_j, z_i).
-        # Solve via SVD/QR least squares rather than normal equations so the
-        # condition number of the k^2 / k^4 columns is never squared.
+        # The problem of one redshift, A c = b, on the n_fit wavenumbers of
+        # the mask:
+        #   A[j, a] = T_a(k_j, z_i)/P_ref(k_j, z_i)       [n_fit, n_ct]
+        #   b[j]    = (P_ref - P_SPT)(k_j, z_i)/P_ref    [n_fit]
+        # so |A c - b|^2 is the first term of chi^2_MPS.
         design = templates[:, iz, mask].T * inv_ref[:, None]
         rhs = (p_ref[iz, mask] - p_spt[iz, mask]) * inv_ref
         if 0 == iz or 0.0 >= float(lam):
             c_fit[iz] = np.linalg.lstsq(design, rhs, rcond=None)[0]
         else:
+            # The second term as n_ct more rows of the same problem:
+            # sqrt(lam) c = sqrt(lam) c(z_{i-1}). np.vstack puts sqrt(lam)
+            # times the identity under A.
             sqrt_lam = np.sqrt(float(lam))
             aug_a = np.vstack((design, sqrt_lam * eye))
             aug_b = np.concatenate((rhs, sqrt_lam * c_fit[iz - 1]))
@@ -553,30 +926,42 @@ def fit_background_counterterms(
 
 
 # ---------------------------------------------------------------------------
-# 4. Continuity-matched UV completion (arXiv:2603.13031 Sec. III.B)
+# 4. The UV completion
 # ---------------------------------------------------------------------------
 
 def apply_uv_completion(
-    k_h: np.ndarray,                 # strictly increasing wavenumbers [h/Mpc] [nk]
-    p_eft_zk: np.ndarray,            # EFT spectrum [nz, nk]
-    p_uv_zk: np.ndarray,             # UV completion spectrum (e.g. EE2 or HMCode) [nz, nk]
-    k_uv_z: np.ndarray,              # matching scale k_UV / D(z) at each redshift [nz]
+    k_h: np.ndarray,                 # increasing wavenumbers [h/Mpc] [nk]
+    p_eft_zk: np.ndarray,            # P_EFT [(Mpc/h)^3] [nz, nk]
+    p_uv_zk: np.ndarray,             # P_UV, positive [(Mpc/h)^3] [nz, nk]
+    k_uv_z: np.ndarray,              # k_m(z) = k_UV/D(z) [h/Mpc] [nz]
 ) -> np.ndarray:
-    """Attach continuity-matched UV completion above k_uv_z at each redshift.
+    """Replace P_EFT above k_UV/D(z) by A(z) P_UV, continuous at k_UV/D(z).
 
-    Implements Sec. III.B of arXiv:2603.13031:
-      P(k, z) = P_EFT(k, z)                       for k <= k_uv(z),
-      P(k, z) = A(z) * P_UV(k, z)                 for k >  k_uv(z),
-    with A(z) = P_EFT(k_uv(z), z) / P_UV(k_uv(z), z) interpolated at k_uv(z).
+    With the matching scale k_m(z) = k_UV/D(z) (theory README, section The
+    UV completion):
+
+      P(k, z) = P_EFT(k, z)       for k <= k_m(z),
+      P(k, z) = A(z) P_UV(k, z)   for k >  k_m(z),
+      A(z)    = P_EFT(k_m, z)/P_UV(k_m, z).
+
+    The factor A makes P continuous at k_m. Between the wavenumbers of the
+    table, P_EFT is interpolated linearly in ln k, and ln P_UV linearly in
+    ln k.
+
+    Edge cases, at each redshift:
+      - k_m >= k_h[-1]: the row keeps P_EFT;
+      - k_m <= k_h[0]: the whole row becomes A P_UV, with A at k_h[0].
 
     Arguments:
-      k_h      = strictly increasing wavenumbers [h/Mpc] [nk].
-      p_eft_zk = EFT matter power spectrum [nz, nk].
-      p_uv_zk  = UV reference matter power spectrum [nz, nk], strictly positive.
-      k_uv_z   = matching wavenumber at each redshift [h/Mpc] [nz].
+      k_h      = wavenumbers, strictly increasing [h/Mpc] [nk].
+      p_eft_zk = P_EFT [(Mpc/h)^3] [nz, nk].
+      p_uv_zk  = P_UV, the nonlinear spectrum that replaces P_EFT,
+                 positive because the code takes its logarithm [(Mpc/h)^3]
+                 [nz, nk].
+      k_uv_z   = k_m(z) = k_UV/D(z) at each redshift [h/Mpc] [nz].
 
     Returns:
-      float64 array of shape (nz, nk).
+      P [(Mpc/h)^3], a new float64 array [nz, nk].
     """
     k = np.asarray(k_h, dtype=np.float64)
     p_eft = np.asarray(p_eft_zk, dtype=np.float64)
@@ -586,6 +971,9 @@ def apply_uv_completion(
     nz = p_eft.shape[0]
     out = p_eft.copy()
 
+    # One iteration: one redshift. It reads row iz of P_EFT and P_UV and
+    # writes row iz of out. np.interp(x, xp, fp) interpolates linearly in
+    # the table (xp, fp), whose xp must increase.
     for iz in range(nz):
         km = float(k_match[iz])
         if km >= float(k[-1]):

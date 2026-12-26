@@ -9,8 +9,9 @@
 //
 // What the GPU shares with the processor. The GPU code calls the shared
 // functions of batch.h: it takes the same buckets, lattice and rounds, and
-// moves the importance grid with the same rules. source/cuda/README.md
-// describes the calculation on the GPU.
+// moves the importance grid with the same rules. source/README.md, section
+// The calculation on a GPU, lists what the GPU takes over, and
+// source/cuda/README.md describes the calculation on the GPU.
 //
 // Bits. The GPU adds the samples with atomicAdd. atomicAdd lets many GPU
 // threads add to one number without losing an addition, but the order of
@@ -30,10 +31,12 @@
 // triangle.
 //
 // Threads. The library keeps no global state, and each call has its own
-// memory and its own streams on the GPU. So several threads of the caller
+// memory and its own stream on the GPU. So several threads of the caller
 // may call these functions at the same time; the calls share the time and
 // the memory of the GPU. Every call uses GPU 0, the first one that CUDA shows
 // to the program (the environment variable CUDA_VISIBLE_DEVICES chooses it).
+// The CUDA call cudaSetDevice makes GPU 0 the current GPU of the calling
+// thread: the GPU of its later CUDA calls.
 // ---------------------------------------------------------------------------
 #ifndef CUDEFT_BATCH_GPU_H
 #define CUDEFT_BATCH_GPU_H
@@ -67,9 +70,9 @@ int cudeft_gpu_available(void);  // 1 if CUDA finds a GPU, else 0
 // GPU: the same term, buckets and rules as cudeft_pmm_batch on the
 // processor.
 //
-// Side effects: writes results. The GPU memory and streams exist only
-// during the call, and nothing is kept between calls. GPU 0 is the current
-// GPU of the calling thread afterwards (cudaSetDevice).
+// Side effects: writes results. The GPU memory and stream exist only during
+// the call, and nothing is kept between calls. GPU 0 is the current GPU of
+// the calling thread afterwards (cudaSetDevice).
 // Thread safety: several threads of the caller may call it at the same
 // time, because the calls share no memory.
 //

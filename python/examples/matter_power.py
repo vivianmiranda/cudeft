@@ -9,7 +9,8 @@ linear power spectrum:
 
   k        = wavenumber in h/Mpc, with h = H0/(100 km/s/Mpc).
   z        = redshift.
-  P_lin    = the linear power spectrum in (Mpc/h)^3, from CAMB
+  P_lin    = the linear power spectrum in (Mpc/h)^3, from CAMB, a program
+             that computes it from the cosmological parameters
              (camb_spectrum.py).
   P_1loop  = the one-loop correction, the term "1" of cudeft.p_mm: the
              integrals P22 + P13, with two factors P_lin.
@@ -17,8 +18,10 @@ linear power spectrum:
              three factors P_lin.
 
 The boost is the ratio B(k, z) = P(k, z)/P_lin(k, z). The likelihood code of
-a galaxy survey, such as one for LSST Y1, often tabulates a boost on a coarse
-grid of wavenumbers and interpolates it with splines. This example writes
+a galaxy survey, the program that compares a model with the data, often
+tabulates a boost on a coarse grid of wavenumbers and interpolates it with
+splines, smooth curves made of polynomial pieces. One such survey is LSST Y1,
+the first year of the Legacy Survey of Space and Time. This example writes
 such tables: 31 wavenumbers, 15 per decade from 0.005 to 0.5 h/Mpc, at the
 redshifts 0, 0.5, 1 and 2.
 
@@ -86,8 +89,8 @@ nonlinear spectrum that was adjusted to simulations.
 
 How to run
 ----------
-Install cudeft with the extra "examples" (CAMB and matplotlib), then run
-from this folder:
+Install cudeft with the extra "examples" (CAMB, matplotlib and SciPy), then
+run from this folder:
 
     cd python/examples
     python matter_power.py
@@ -110,8 +113,9 @@ from camb_spectrum import matter_spectra
 # The loops are computed once, at z = 0, and rescaled to every redshift of
 # REDSHIFTS. The wavenumbers run from K_MIN to K_MAX with POINTS_PER_DECADE
 # per factor 10 of k. The accuracy of the loops, epsrel, epsabs and n_calls,
-# is not set here: the defaults of cudeft.p_mm are those of an MCMC
-# (README.md, section How the default accuracy was chosen).
+# is not set here: the defaults of cudeft.p_mm are those of a Markov chain
+# Monte Carlo (MCMC), a sampler that computes the loops at thousands of
+# cosmologies (README.md, section How the default accuracy was chosen).
 REDSHIFTS = (0.0, 0.5, 1.0, 2.0)  # redshifts of the tables, via D(z)
 K_MIN = 0.005                     # smallest output wavenumber [h/Mpc]
 K_MAX = 0.5                       # largest output wavenumber [h/Mpc]
@@ -205,7 +209,9 @@ def main():
     # OpenMP and, on a GPU, creates the CUDA context and loads the GPU code.
     # This costs time once, which the times printed below should not
     # contain. One wavenumber at the low accuracy 1e-2 keeps the call short.
-    # Its result is not used: the name _ says so.
+    # n_calls=10000 does not shorten it: at one loop, n_calls changes the
+    # cap of the samples only above 262,144 (README.md, FAQ What are the
+    # known limits?). Its result is not used: the name _ says so.
     _ = cudeft.p_mm(
         logk_eval[:1],
         log_plin_z0,
@@ -217,11 +223,12 @@ def main():
         device=args.device,
     )
 
-    # One call for each term, all 31 wavenumbers at once: they share the
-    # samples of the loop momenta. P0_loop[term] is the term at z = 0 at
+    # One call for each term, all 31 wavenumbers at once: the wavenumbers of
+    # a bucket share the samples of the loop momenta (source/README.md,
+    # section Buckets of wavenumbers). P0_loop[term] is the term at z = 0 at
     # each k [(Mpc/h)^3].
     P0_loop = {}
-    cudeft_time = 0.0
+    cudeft_time = 0.0  # the time of the three calls together [s]
     for term in ("1", "quad", "2"):
         t0 = time.perf_counter()
         P0_loop[term] = cudeft.p_mm(
@@ -243,8 +250,8 @@ def main():
     #   - P_lin_z: CAMB's P_lin(k, z) at the 31 wavenumbers. np.interp
     #     interpolates ln P between the rows of CAMB's table, the rule of
     #     cudeft;
-    #   - P_hmc_z: HMCode2020 at the same wavenumbers, interpolated in P;
-    #     the 1200 rows are dense enough for both;
+    #   - P_hmc_z: HMCode2020 at the same wavenumbers, interpolated linearly
+    #     in P against k; the 1200 rows are dense enough for both;
     #   - the loop terms: one loop and quad scale as D(z)^4, two loops as
     #     D(z)^6 (the module docstring);
     #   - the boosts, which contain no counterterm. boost_2loop contains the
@@ -255,7 +262,7 @@ def main():
         "k[h/Mpc]  P_lin[(Mpc/h)^3]  P_1loop  P_quad  P_2loop  "
         "boost_1loop  boost_2loop  boost_hmcode"
     )
-    boosts = {}
+    boosts = {}  # z -> (boost_1loop, boost_2loop, boost_hmcode), for step 6
     for iz, z in enumerate(REDSHIFTS):
         dz = D[iz]
         P_lin_z = np.exp(np.interp(logk_eval, log_klin, np.log(spectra["linear"][iz])))
@@ -286,6 +293,10 @@ def main():
     # line and HMCode2020 as a thin dashed line. Only the first dashed line
     # gets a legend entry, which stands for all four. matplotlib is imported
     # here, so --no-plot runs without it.
+    #
+    # The legend and the title say "EFT", but the curves are the loops
+    # without counterterms (the module docstring, section What is left out:
+    # the counterterms).
     if not args.no_plot:
         import matplotlib.pyplot as plt
 

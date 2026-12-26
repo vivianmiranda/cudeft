@@ -5,14 +5,15 @@ Gaussian posterior of the five parameters As_1e9, ns, H0, omegab and omegam:
 the forecast of LSST Y1 (fisher_lsst_y1.txt) times wide priors from Planck
 and from big-bang nucleosynthesis (BBN). It also draws the cosmologies: from
 the 95% region of the posterior, and broad ones from the whole range of the
-priors of the LSST Y1 analysis. It needs NumPy only.
+priors of the LSST Y1 analysis. It needs NumPy only. README.md explains the
+region (section The cosmologies).
 """
 
 import os
 
 import numpy as np
 
-FOLDER = os.path.dirname(os.path.abspath(__file__))
+FOLDER = os.path.dirname(os.path.abspath(__file__))  # tests/settings
 
 NAMES = ("As_1e9", "ns", "H0", "omegab", "omegam")  # the order of every array
 
@@ -22,16 +23,18 @@ NAMES = ("As_1e9", "ns", "H0", "omegab", "omegam")  # the order of every array
 #     standard deviation is multiplied by 5, so the priors only remove
 #     values that Planck excludes by far.
 #   - BBN (arXiv:2401.15054): Omega_b h^2 = 0.02218 +- 0.00055.
-PLANCK_WIDENING = 5.0
+# The center of 10^9 A_s is exp(3.044)/10 = 2.10. Its standard deviation is
+# 10^9 A_s times that of ln(10^10 A_s), to first order.
+PLANCK_WIDENING = 5.0  # factor of the standard deviations of Planck
 PRIOR_AS_1E9 = (np.exp(3.044)/10.0, PLANCK_WIDENING*0.014*np.exp(3.044)/10.0)
-PRIOR_NS = (0.9649, PLANCK_WIDENING*0.0042)
-PRIOR_OMBH2 = (0.02218, 0.00055)
+PRIOR_NS = (0.9649, PLANCK_WIDENING*0.0042)  # n_s
+PRIOR_OMBH2 = (0.02218, 0.00055)  # Omega_b h^2, h = H0/(100 km/s/Mpc)
 
 # The 68% and 95% regions of a Gaussian of 5 variables: r^2, the squared
 # distance from the center in standard deviations, lies below these
 # quantiles of the chi-squared distribution with 5 degrees of freedom.
-R2_68 = 5.8876
-R2_95 = 11.0705
+R2_68 = 5.8876   # the 68% quantile
+R2_95 = 11.0705  # the 95% quantile
 
 SEED = 137        # of the random numbers of the cosmologies
 N_INSIDE_68 = 25  # cosmologies inside the 68% region
@@ -44,6 +47,11 @@ SIGMA8_BROAD = (0.6, 1.0)  # the broad cosmologies have sigma_8 in this range
 
 def read_forecast():
     """Read the forecast of LSST Y1 from fisher_lsst_y1.txt.
+
+    One row of the file for each parameter: its name, the center, the
+    lower and the upper end of the prior of the analysis, and its row of
+    the covariance. usecols skips the column of the names; np.loadtxt skips
+    the lines that start with #.
 
     Returns:
       dictionary with the arrays center [5], lower [5], upper [5] and
@@ -74,8 +82,13 @@ def posterior(forecast):
     quantities that the priors measure. Omega_b h^2 = omegab (H0/100)^2 is
     not linear in x. The loop therefore repeats a linear step (the method of
     Gauss and Newton): it replaces g by its tangent at x and moves x to the
-    minimum of the chi2 of the tangent. At the end, the inverse of the
-    matrix of the last step is the covariance.
+    minimum of the chi2 of the tangent. With W = diag(1/s_i^2) and T the
+    tangent dg/dx [3, 5], the step solves
+
+        (F + T^T W T) dx = F (x0 - x) + T^T W (c - g).
+
+    The loop makes 20 such steps. At the end, the inverse of the matrix
+    F + T^T W T of the last step is the covariance.
 
     Arguments:
       forecast = the dictionary of read_forecast.
@@ -90,7 +103,8 @@ def posterior(forecast):
     for _ in range(20):
         h = x[2]/100.0
         g = np.array([x[0], x[1], x[3]*h**2])
-        # The derivatives dg_i/dx_j.
+        # The derivatives dg_i/dx_j [3, 5]. Only g_2 = omegab (H0/100)^2
+        # depends on two parameters: H0 (column 2) and omegab (column 3).
         tangent = np.zeros((3, 5))
         tangent[0, 0] = 1.0
         tangent[1, 1] = 1.0
@@ -151,11 +165,17 @@ def draw_broad(forecast, rng):
     """Draw one cosmology from the whole range of the priors.
 
     As_1e9, ns, H0 and omegam are uniform between lower and upper, and
-    Omega_b h^2 follows the prior of BBN. A draw whose omegab lies outside
-    its range is replaced by the next one.
+    Omega_b h^2 follows the prior of BBN, a Gaussian. omegab is then
+    Omega_b h^2/h^2, with h = H0/100 of the draw. A draw whose omegab lies
+    outside its range is replaced by the next one. mcmc_settings.py keeps
+    only broad cosmologies with sigma_8 in SIGMA8_BROAD.
+
+    Arguments:
+      forecast = the dictionary of read_forecast, for the range.
+      rng      = the generator of random numbers.
 
     Returns:
-      one cosmology [5].
+      one cosmology [5], in the order of NAMES.
     """
     lower = forecast["lower"]
     upper = forecast["upper"]

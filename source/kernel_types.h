@@ -70,14 +70,14 @@ typedef double pair_of_floats __attribute__((may_alias, aligned(4)));
 #define NLANES 4      // lanes of a v4d
 #define NLANES_F32 8  // lanes of a v8f
 
-// ln 2 and sqrt(2), to more digits than a double holds
-#define LN2 0.693147180559945309417
-#define SQRT2 1.41421356237309504880
-#define PI 3.14159265358979323846
+// ln 2, sqrt(2) and pi, to more digits than a double holds
+#define LN2 0.693147180559945309417  // ln 2
+#define SQRT2 1.41421356237309504880  // sqrt(2)
+#define PI 3.14159265358979323846  // pi
 
 // ln 2 = LN2_HIGH + LN2_LOW. LN2_HIGH holds the first 32 bits (exp_v4d).
-#define LN2_HIGH 0.693147180369123816490
-#define LN2_LOW 1.90821492927058770002e-10
+#define LN2_HIGH 0.693147180369123816490  // ln 2 to 32 significant bits
+#define LN2_LOW 1.90821492927058770002e-10  // ln 2 - LN2_HIGH
 
 // The largest exponent |u| for which exp_small (e^u) is accurate; this u is
 // not the lattice coordinate. table_init of batch.c
@@ -318,7 +318,8 @@ static inline v8f log_v8f(const v8f x)
   // Steps 1 and 2 for eight floats: 23 fraction bits (mask 0x007FFFFF) and
   // the exponent e + 127 above them. simde_mm256_srli_epi32 shifts each
   // 32-bit lane, and AVX2 can convert 32-bit integers to floats directly:
-  // simde_mm256_cvtepi32_ps.
+  // simde_mm256_cvtepi32_ps. The other functions are the 32-bit forms of
+  // those of log_v4d (_ps for floats, _epi32 for 32-bit integers).
   const simde__m256i bits = simde_mm256_castps_si256(x);
   const simde__m256i low  = simde_mm256_set1_epi32(0x007FFFFF);
   const simde__m256i one  = simde_mm256_castps_si256(simde_mm256_set1_ps(1.0f));
@@ -358,7 +359,7 @@ static inline v8f log_v8f(const v8f x)
 //   e^u = 1 + u (1 + u (1/2 + u (1/6 + ... + u/8!)))
 //
 // with the terms up to u^8/8! for v4d, and up to u^4/4! for v8f. Each line is
-// one fused multiply-add, u e + c (log_v4d).
+// one fused multiply-add, u e + c (madd_v4d or madd_v8f).
 //
 // The error bound at |u| = 0.1:
 //   - v4d: the first term left out is u^9/9! = 2.8e-15, so the relative error
@@ -437,7 +438,8 @@ static inline v8f exp_small_v8f(const v8f u)
 // ln lambda are at most 50 in size (structs.c).
 //
 // simde_mm256_round_pd with SIMDE_MM_FROUND_TO_NEAREST_INT rounds each lane
-// to the nearest integer.
+// to the nearest integer (a tie to the even one). SIMDE_MM_FROUND_NO_EXC
+// asks it to raise no floating-point exception.
 //
 // Side effects: none. Thread safety: any number of threads may call it.
 //
@@ -640,7 +642,9 @@ static inline void read_pairs_v8f(
 // of the lane, so value_l is the contribution J f of the sample at that
 // wavenumber. weight[l] = 1/(allowed error)^2, so the return value is the
 // sum of (value_l/allowed error)^2, which the adaptation rounds add to the
-// cells of the sample.
+// cells of the sample. In the first adaptation round no error is known yet,
+// and cudeft_fill_bucket of batch.c puts 1/P(k)^2 in its place (with the
+// floor MIN_WEIGHT_P2 under P(k)^2).
 //
 // Load and store. simde_mm256_loadu_pd(p) copies p[0] ... p[3] into the lanes
 // 0 ... 3, and simde_mm256_storeu_pd(p, v) copies them back. The u stands for

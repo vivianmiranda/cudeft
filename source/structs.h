@@ -5,7 +5,9 @@
 // below carry the request, the settings and the intermediate results from
 // one function to the next. Each member has its meaning, its unit and the
 // shape of its array. source/README.md derives the equations that the
-// structs serve.
+// structs serve. Its section The path of one call follows a call through
+// the functions, and its section The words of the code (Table 5) has the
+// words of the block Words below.
 //
 // The structs follow the calculation of batch.c:
 //
@@ -30,9 +32,11 @@
 // one process, and a result never depends on the calls before it.
 //
 // Threads. Several threads of the caller may call the public functions at
-// the same time. The functions that start OpenMP threads (add_round of
-// batch.c and the functions above it) must not be called from inside an
-// OpenMP parallel region, where they would run on one thread (batch.h).
+// the same time. OpenMP, a standard of compiler directives (#pragma omp) and
+// a run-time library, divides a loop among threads of its own. The
+// functions that start OpenMP threads (add_round of batch.c and the
+// functions above it) must not be called from inside an OpenMP parallel
+// region, where they would run on one thread (batch.h).
 //
 // Symbols.
 //   k          a wavenumber of a result: the argument of a loop term P(k),
@@ -48,6 +52,7 @@
 //              measured from the plane of the triangle
 //   s          an open momentum (see the words below), such as s = k - q
 //   u          the coordinate of a lattice point on one axis, in (0, 1)
+//              (the 32-bit u of the GPU can round to 1: map_point_float)
 //   x          the variable of a sample: u after the importance grid
 //              (source/README.md, section The variables of the samples)
 //   P(q)       the linear power spectrum of the request at q
@@ -152,12 +157,12 @@ extern "C" {
 // Status codes of every function that can fail. A function that returns
 // CUDEFT_ERROR has written the reason with log_error (log.c) to stderr.
 // loops_wrapper.cpp turns CUDEFT_ERROR into a Python ValueError.
-#define CUDEFT_OK    0
-#define CUDEFT_ERROR 1
+#define CUDEFT_OK    0  // the function did its work
+#define CUDEFT_ERROR 1  // the function refused, and log_error wrote why
 
 // pi to 21 digits. C99 does not define M_PI (POSIX does), so the engine has
 // its own constant.
-#define CUDEFT_PI       3.14159265358979323846
+#define CUDEFT_PI       3.14159265358979323846  // pi
 
 // ln q_min, with q_min = 1e-4 h/Mpc the smallest loop momentum.
 //
@@ -200,8 +205,8 @@ extern "C" {
 #define CUDEFT_MAX_BATCH_K 64  // largest number of wavenumbers in one bucket
 
 // The largest number of integration variables: 2 at one loop, 3 for the
-// bispectrum and 5 at two loops (source/README.md, section The variables of
-// the samples)
+// bispectrum and 5 at two loops (source/README.md, sections The variables of
+// the samples, The two-loop samples and The bispectrum samples).
 #define CUDEFT_MAX_NDIM    5   // largest number of integration variables
 
 // The ratio error/allowed error that an active integral counts with if no
@@ -228,12 +233,12 @@ extern "C" {
 //   - QUAD1, QUAD2, QUAD3: the tree level with F_2 of each pair of sides
 //     replaced by a shape that is quadratic in the sides (quad2_shape and
 //     quad3_shape in structs.c).
-#define CUDEFT_BISPEC_0LOOP      0
-#define CUDEFT_BISPEC_1LOOP      1
-#define CUDEFT_BISPEC_SOUNDSPEED 2
-#define CUDEFT_BISPEC_QUAD1      3
-#define CUDEFT_BISPEC_QUAD2      4
-#define CUDEFT_BISPEC_QUAD3      5
+#define CUDEFT_BISPEC_0LOOP      0  // tree level B_tree [(Mpc/h)^6]
+#define CUDEFT_BISPEC_1LOOP      1  // B222 + B321a + B321b + B411, an integral
+#define CUDEFT_BISPEC_SOUNDSPEED 2  // (k1^2 + k2^2 + k3^2) B_tree/2
+#define CUDEFT_BISPEC_QUAD1      3  // shape |k_i + k_j|^2 of each pair
+#define CUDEFT_BISPEC_QUAD2      4  // shape quad2_shape of each pair
+#define CUDEFT_BISPEC_QUAD3      5  // shape quad3_shape of each pair
 
 // ---------------------------------------------------------------------------
 // The power spectrum: one term at every wavenumber of a list.
@@ -254,9 +259,10 @@ extern "C" {
 // them. loops_wrapper.cpp points them to the arrays that hold the input from
 // Python.
 //
-// Checks. cudeft_check_pmm_request refuses an unknown term, nk < 0, a NULL
-// logk_eval for a list that is not empty (nk > 0), a NULL table (log_klin
-// or log_plin), nrows < 2 and lambda <= 1e-4 h/Mpc.
+// Checks. cudeft_check_pmm_request refuses, among others, an unknown term,
+// nk < 0, a NULL logk_eval for a list that is not empty (nk > 0), a NULL
+// table (log_klin or log_plin), nrows < 2 and lambda <= 1e-4 h/Mpc. The
+// block of the checks below lists all of them.
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -282,9 +288,10 @@ typedef struct
 // cudeft_pmm_request. The result i of cudeft_bispec_batch belongs to
 // triangle i.
 //
-// Checks. cudeft_check_bispec_request refuses an unknown term, ntri < 0, a
-// NULL array of the triangles for a list that is not empty (ntri > 0), a
-// NULL table (log_klin or log_plin), nrows < 2 and lambda <= 1e-4 h/Mpc.
+// Checks. cudeft_check_bispec_request refuses, among others, an unknown
+// term, ntri < 0, a NULL array of the triangles for a list that is not
+// empty (ntri > 0), a NULL table (log_klin or log_plin), nrows < 2 and
+// lambda <= 1e-4 h/Mpc. The block of the checks below lists all of them.
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -405,31 +412,32 @@ typedef struct
 // ---------------------------------------------------------------------------
 typedef struct
 {
-  double k1;       // sides k_i [h/Mpc], with k1 along z
-  double k2;
-  double k3;
-  double k1_2;     // k_i^2 [(h/Mpc)^2]
-  double k2_2;
-  double k3_2;
-  double k2x;      // components of k2 and k3 [h/Mpc]
-  double k2z;
-  double k3x;
-  double k3z;
-  double k1dk2;    // k_i.k_j [(h/Mpc)^2]
-  double k1dk3;
-  double k2dk3;
-  double P1;       // P(k_i) [(Mpc/h)^3]
-  double P2;
-  double P3;
-  double P1P2;     // P(k_i) P(k_j) [(Mpc/h)^6]
-  double P1P3;
-  double P2P3;
-  double F2_12;    // F_2(k_i, k_j)
-  double F2_13;
-  double F2_23;
-  double B321_c1;  // factor of F_3(k_i, q, -q) P(q) in the one-loop
-  double B321_c2;  // integrand, see above [(Mpc/h)^6]
-  double B321_c3;
+  double k1;       // side k1 [h/Mpc], along z
+  double k2;       // side k2 [h/Mpc]
+  double k3;       // side k3 = |k1 + k2| [h/Mpc]
+  double k1_2;     // k1^2 [(h/Mpc)^2]
+  double k2_2;     // k2^2 [(h/Mpc)^2]
+  double k3_2;     // k3^2 [(h/Mpc)^2]
+  double k2x;      // x component of k2 [h/Mpc]
+  double k2z;      // z component of k2 [h/Mpc]
+  double k3x;      // x component of k3, -k2x [h/Mpc]
+  double k3z;      // z component of k3, -k2z - k1 [h/Mpc]
+  double k1dk2;    // k1.k2 [(h/Mpc)^2]
+  double k1dk3;    // k1.k3 [(h/Mpc)^2]
+  double k2dk3;    // k2.k3 [(h/Mpc)^2]
+  double P1;       // P(k1) [(Mpc/h)^3]
+  double P2;       // P(k2) [(Mpc/h)^3]
+  double P3;       // P(k3) [(Mpc/h)^3]
+  double P1P2;     // P(k1) P(k2) [(Mpc/h)^6]
+  double P1P3;     // P(k1) P(k3) [(Mpc/h)^6]
+  double P2P3;     // P(k2) P(k3) [(Mpc/h)^6]
+  double F2_12;    // F_2(k1, k2), no unit
+  double F2_13;    // F_2(k1, k3)
+  double F2_23;    // F_2(k2, k3)
+  double B321_c1;  // factor of F_3(k1, q, -q) P(q) in the one-loop
+                   // integrand, see above [(Mpc/h)^6]
+  double B321_c2;  // the same for F_3(k2, q, -q)
+  double B321_c3;  // the same for F_3(k3, q, -q)
 } cudeft_triangle;
 
 // ---------------------------------------------------------------------------
@@ -520,8 +528,10 @@ typedef struct
 {
   int nk;                              // number of active wavenumbers
   double logk[CUDEFT_MAX_BATCH_K];     // ln k, increasing
-  double k3[CUDEFT_MAX_BATCH_K];       // k^3: d^3q = k^3 d^3r at one loop
-  double k6[CUDEFT_MAX_BATCH_K];       // k^6, the same at two loops
+  double k3[CUDEFT_MAX_BATCH_K];       // k^3 [(h/Mpc)^3]: d^3q = k^3 d^3r
+                                       // at one loop
+  double k6[CUDEFT_MAX_BATCH_K];       // k^6 [(h/Mpc)^6], the same at two
+                                       // loops
   double P_k[CUDEFT_MAX_BATCH_K];      // P(k) [(Mpc/h)^3]
   double adapt_w[CUDEFT_MAX_BATCH_K];  // 1/(allowed error)^2: the weight of
                                        // k in the adaptation of the grid
@@ -550,8 +560,9 @@ typedef struct
   uint64_t npoints;     // points of a replicate in each of them
   uint64_t first_goal;  // points of a replicate after the first main round
   uint64_t max_points;  // largest number of points of a replicate
-  int n_calls;          // the n_calls that gives max_points: a smaller one
-                        // changes nothing
+  int n_calls;          // n_calls of the options, or the n_calls of the
+                        // least cap if that is larger: a larger n_calls
+                        // raises max_points (cudeft_warn_missed names it)
   uint64_t seed;        // of the random shifts of the lattice
 } cudeft_rounds;
 
@@ -700,8 +711,8 @@ cudeft_triangle cudeft_make_triangle(
 //   term - CUDEFT_BISPEC_0LOOP, SOUNDSPEED, QUAD1, QUAD2 or QUAD3
 //
 // Returns:
-//   the term of the triangle [(Mpc/h)^6 for 0LOOP; the shapes carry
-//   (h/Mpc)^2 more]
+//   the term of the triangle [(Mpc/h)^6 for 0LOOP; (Mpc/h)^4 for the
+//   shapes, which carry two more powers of a wavenumber]
 // ---------------------------------------------------------------------------
 double cudeft_eval_bispec_tree(
     const cudeft_triangle* t,  // the triangle

@@ -216,5 +216,5 @@ endif()
 set_target_properties(_cudeft PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
 # The module goes into the folder cudeft of the wheel, next to the Python file
 # python/cudeft/__init__.py (wheel.packages in pyproject.toml), which imports
-# it as "from . import _cudeft".
+# it as the submodule "._cudeft" of the package (_load_compiled_module).
 install(TARGETS _cudeft LIBRARY DESTINATION cudeft)

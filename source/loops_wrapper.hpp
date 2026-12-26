@@ -43,9 +43,12 @@
 
 // carma.h must come before armadillo (see "One allocator for both" above).
 #include <carma.h>
-#include <armadillo>
-#include <string>
+#include <armadillo>  // arma::Col
+#include <string>     // std::string of the device
 
+// The namespace cudeft_interface holds the two functions. Their full names
+// are cudeft_interface::p_mm_cpp and cudeft_interface::b_mmm_cpp, so they
+// cannot clash with a name of another library in the same program.
 namespace cudeft_interface
 {
 // ---------------------------------------------------------------------------
@@ -63,10 +66,14 @@ namespace cudeft_interface
 // p_mm and b_mmm, which are fresh copies of the arrays of the user. The C
 // code only reads them.
 //
+// Each vector arrives as a const reference, const arma::Col<double>&. The
+// function reads the vector that pybind11 made for the call, without a
+// copy, and cannot change it.
+//
 // The linear spectrum. log_klin and log_plin hold ln k and ln P(k) at nrows
 // rows, with k in h/Mpc and P in (Mpc/h)^3:
 //   - the rows must be evenly spaced in ln k. The C code refuses a table
-//     with other steps (cudeft_check_pmm_request of structs.h);
+//     with other steps (check_spectrum of structs.c);
 //   - between two rows the code interpolates a straight line of ln P against
 //     ln k. Beyond the first and the last row it continues the first and the
 //     last line (source/README.md, section The linear spectrum as a table).
@@ -77,10 +84,13 @@ namespace cudeft_interface
 // counts the integrals that missed their allowed error (cudeft_warn_missed
 // of batch.h).
 //
-// Errors. Each function throws std::invalid_argument if the calculation
-// fails, and pybind11 turns it into a Python ValueError. The C code has then
-// written the reason to stderr, in one line (check_status of
-// loops_wrapper.cpp).
+// Errors. Each function throws std::invalid_argument, and pybind11 turns it
+// into a Python ValueError, in two cases:
+//   - two vectors of one group have different lengths. The message of the
+//     exception names the vector and the two lengths (check_length of
+//     loops_wrapper.cpp);
+//   - the C code refuses the request or fails. It has then written the
+//     reason to stderr, in one line (check_status of loops_wrapper.cpp).
 //
 // Thread safety: each function releases the Python interpreter lock during
 // the calculation (loops_wrapper.cpp), so other Python threads can run
@@ -101,8 +111,9 @@ namespace cudeft_interface
 //     counterterm.
 //
 // Side effects: debug messages with spdlog, shown only after
-// set_log_level_debug (interface.cpp), and on an error the line of the C
-// code on stderr.
+// set_log_level_debug (interface.cpp). On stderr, the line of the C code
+// for an error, or one warning line for integrals above their allowed
+// error (cudeft_warn_missed).
 // Thread safety: see the block above.
 //
 // Parameters:
@@ -155,8 +166,9 @@ arma::Col<double> p_mm_cpp(
 //     does not check these four. device must be a valid name.
 //
 // Side effects: debug messages with spdlog, shown only after
-// set_log_level_debug (interface.cpp), and on an error the line of the C
-// code on stderr.
+// set_log_level_debug (interface.cpp). On stderr, the line of the C code
+// for an error, or one warning line for integrals above their allowed
+// error (cudeft_warn_missed).
 // Thread safety: see the block above.
 //
 // Parameters:

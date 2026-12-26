@@ -17,14 +17,16 @@
 //   cudeft_adapt_weight.
 //
 // structs.h defines the structs and the words, and source/README.md explains
-// the method with equations.
+// the method with equations. Its section The path of one call follows a
+// call through these functions, and its section The calculation on a GPU
+// says which parts the GPU takes.
 //
 // Return values. Every function that can fail returns CUDEFT_OK, or
 // CUDEFT_ERROR after log_error wrote the reason. cudeft_make_buckets returns
 // a count, or -1 after an error, and cudeft_has_batch_gpu returns 1 or 0.
 //
 // Threads. The library keeps no global state, and each call has its own
-// memory (on the GPU also its own streams). So several threads of the caller
+// memory (on the GPU also its own stream). So several threads of the caller
 // may call the functions of this header at the same time, each with its own
 // outputs. cudeft_pmm_batch and cudeft_bispec_batch start their own OpenMP
 // threads (add_round in batch.c): do not call them from inside an OpenMP
@@ -91,7 +93,7 @@ int cudeft_has_batch_gpu(void);  // 1 if a GPU can be used, else 0
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr for a refused
-//   request, a missing GPU or no memory
+//   request, a missing GPU, a failed CUDA call or no memory
 // ---------------------------------------------------------------------------
 int cudeft_pmm_batch(
     const cudeft_pmm_request* request,  // what to compute
@@ -123,11 +125,11 @@ int cudeft_pmm_batch(
 //   options - the accuracy and the number of samples; only read
 //   device  - "auto", "cpu" or "gpu"; NULL counts as "auto"
 //   results - output: results[i] is the term of triangle i
-//             [(Mpc/h)^6, the shapes (h/Mpc)^2 more] [ntri]
+//             [(Mpc/h)^6; the shapes (Mpc/h)^4] [ntri]
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr for a refused
-//   request, a missing GPU or no memory
+//   request, a missing GPU, a failed CUDA call or no memory
 // ---------------------------------------------------------------------------
 int cudeft_bispec_batch(
     const cudeft_bispec_request* request,  // what to compute
@@ -193,7 +195,8 @@ void cudeft_make_uniform_grid(cudeft_grid* grid);
 // the VEGAS algorithm (J. Comput. Phys. 27, 192). batch.c explains the
 // steps.
 //
-// Side effects: writes edge. Nothing happens if all weights are 0.
+// Side effects: writes edge. Nothing happens if all weights are 0, or if
+// one of them is NaN or infinite.
 // Thread safety: any number of threads, each with its own edge.
 //
 // Parameters:
@@ -247,7 +250,8 @@ int cudeft_make_buckets(            // number of buckets, or -1
 //
 // The weights. adapt_w is 1/(allowed error)^2 of each k. Before the first
 // measurement the allowed errors are unknown, and adapt_w = NULL takes
-// 1/P(k)^2: errors in proportion to P(k).
+// 1/P(k)^2: errors in proportion to P(k). A floor of 1e-30 (Mpc/h)^6 on
+// P(k)^2 (MIN_WEIGHT_P2 of batch.c) keeps the weight finite where P(k) = 0.
 //
 // Side effects: writes bucket; the places after the last active k are 0.
 // Thread safety: any number of threads, each with its own bucket.

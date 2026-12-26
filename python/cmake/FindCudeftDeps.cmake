@@ -10,8 +10,15 @@
 #   OpenMP             threads (batch.c)
 #   pybind11           the Python module (interface.cpp)
 #
-# CMake looks into the folders of CMAKE_PREFIX_PATH, then into the active conda
-# environment, then into ROOTDIR/.local.
+# Where CMake looks, in this order:
+#   1. the folders of the CMake variable CMAKE_PREFIX_PATH, such as those of
+#      -Ccmake.define.CMAKE_PREFIX_PATH=..., then the active conda
+#      environment and ROOTDIR/.local, which step 1 below appends to it;
+#   2. the folders of the environment variable CMAKE_PREFIX_PATH;
+#   3. the folders of a HINTS argument (SIMDe), then those of the system.
+# CMake searches a CMake variable before the environment variable of the same
+# name. So a library in the active conda environment wins over a copy in a
+# folder that only the environment variable CMAKE_PREFIX_PATH names.
 #
 # WHAT THE LIBRARIES DO
 #   - Armadillo is a C++ library of vectors and matrices. The C++ layer uses
@@ -73,8 +80,9 @@ find_path(SIMDE_INCLUDE_DIR simde/x86/avx2.h
   HINTS "$ENV{ROOTDIR}/external_modules/code/simde")
 
 # --- 3. OPTIONAL DOWNLOAD ---
-# The headers of CARMA and SIMDe are downloaded if they are missing. An absent
-# SOURCE_SUBDIR makes CMake download a project without building it.
+# The headers of CARMA and SIMDe are downloaded if they are missing.
+# SOURCE_SUBDIR names a folder that does not exist, "absent", so CMake
+# downloads a project without building it.
 #
 # FetchContent downloads a git repository during the configuration, into the
 # build folder. FetchContent_Declare names the repository and the version;

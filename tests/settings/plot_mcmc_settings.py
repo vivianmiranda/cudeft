@@ -1,8 +1,9 @@
 """Draw the three figures of the choice of the default settings.
 
 mcmc_settings.py chooses the settings and writes candidates.txt and
-points.txt. This program reads the two files in its own folder and draws, in
-that folder,
+points.txt into the folder where it starts. This program reads the two files
+in its own folder, tests/settings (region.FOLDER), and draws, in that
+folder,
 
   mcmc_region.png    the 95% region: the forecast of LSST Y1 alone and with
                      the priors of Planck and BBN, and the 100 cosmologies;
@@ -11,7 +12,10 @@ that folder,
   mcmc_accuracy.png  the largest error of the chosen settings at each
                      cosmology.
 
-It needs NumPy and matplotlib only, no GPU and no CAMB:
+README.md shows the three figures (section How the default accuracy was
+chosen). The program reads the files of its own folder wherever it starts,
+so it draws the results of mcmc_settings.py only if that program ran in
+tests/settings. It needs NumPy and matplotlib only, no GPU and no CAMB:
 
     python plot_mcmc_settings.py
 """
@@ -20,6 +24,7 @@ import os
 
 import matplotlib
 
+# The backend Agg draws into files, without a window.
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
@@ -28,9 +33,13 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 
+# region.py lies next to this file, in the folder that Python puts first in
+# sys.path when it runs the program.
 import region
 
-# The style of every figure: STIX fonts, and ticks and grid of one kind.
+# The style of every figure: STIX fonts, and ticks and grid of one kind. The
+# grid lines have the width 0, so none shows. savefig.format applies to a
+# file name without an extension only; the names below end in .png.
 matplotlib.rcParams['mathtext.fontset'] = 'stix'
 matplotlib.rcParams['font.family'] = 'STIXGeneral'
 matplotlib.rcParams['mathtext.rm'] = 'Bitstream Vera Sans'
@@ -52,12 +61,12 @@ matplotlib.rcParams['savefig.format'] = 'pdf'
 
 # Colors that readers with color blindness can tell apart. The markers and
 # the line styles repeat the meaning of the colors.
-BLUE = "#0072B2"
-ORANGE = "#E69F00"
+BLUE = "#0072B2"    # the posterior with the priors; the 95% region
+ORANGE = "#E69F00"  # the cosmologies in mcmc_region.png; the broad ones
 LABEL = 24   # size of the axis labels
 TICKS = 19   # size of the numbers of the axes
 LEGEND = 22  # size of the legends
-DPI = 180
+DPI = 180    # dots per inch of the PNG files
 
 TOLERANCE = 0.1  # the limit of the error [%], as in mcmc_settings.py
 
@@ -86,7 +95,12 @@ AXIS_TICKS = {
 
 
 def read_points():
-    """Read points.txt.
+    """Read points.txt of region.FOLDER, the folder of this file.
+
+    np.savetxt wrote the header with "# " in front of each line, so the
+    names are the fields of the last line that starts with #. zip with
+    strict=True refuses a header whose number of names differs from the
+    number of columns.
 
     Returns:
       dictionary: name of a column -> array [cosmologies]. The names stand
@@ -101,7 +115,14 @@ def read_points():
 
 
 def read_candidates(test):
-    """Read the rows of one test from candidates.txt.
+    """Read the rows of one test from candidates.txt of region.FOLDER.
+
+    A row keeps the columns after the name of the test, as text: setting1
+    to setting3, region_max_error, region_median_error, region_missed,
+    broad_max_error, broad_missed, median_time, max_time and chosen (the
+    header of the file). So row[1] is epsabs, row[2] n_calls, row[5] the
+    number of cosmologies of the 95% region with a missed integral, and
+    row[-1] is 1 for the chosen candidate.
 
     Arguments:
       test = "camb", "p_mm" or "b_mmm".
@@ -121,11 +142,21 @@ def read_candidates(test):
 def ellipse(center, covariance, r2):
     """The contour of a Gaussian of two parameters.
 
-    The Cholesky factor of the covariance turns the unit circle into the
-    ellipse of one standard deviation, and sqrt(r2) stretches it.
+    The Cholesky factor L of the covariance, covariance = L L^T, turns the
+    unit circle into the ellipse of one standard deviation: a point
+    x = center + L u with |u| = 1 has the squared distance
+    (x - center)^T covariance^-1 (x - center) = |u|^2 = 1. sqrt(r2)
+    stretches it to the contour of the squared distance r2.
+
+    Arguments:
+      center     = the center [2].
+      covariance = the covariance of the two parameters [2, 2].
+      r2         = the squared distance of the contour, such as PLANE_95.
 
     Returns:
-      array [2, 257]: the horizontal and the vertical coordinates.
+      array [2, 257]: the horizontal and the vertical coordinates. The
+      angle runs from 0 to 2 pi, so the last point equals the first, and
+      the line closes.
     """
     angle = np.linspace(0.0, 2.0*np.pi, 257)
     circle = np.array([np.cos(angle), np.sin(angle)])
@@ -134,14 +165,36 @@ def ellipse(center, covariance, r2):
 
 
 def plain_numbers(axis):
-    """Label a logarithmic axis with 1, 2 and 5 times powers of ten, as 0.05."""
+    """Label a logarithmic axis with 1, 2 and 5 times powers of ten, as 0.05.
+
+    LogLocator(subs=(1, 2, 5)) puts the major ticks at 1, 2 and 5 times
+    the powers of ten. FuncFormatter writes each with the format g, which
+    gives 0.05 and not 5e-02. NullFormatter leaves the minor ticks without
+    numbers.
+
+    Arguments:
+      axis = an axis of matplotlib, such as ax.yaxis or the axis of a
+             colorbar.
+    """
     axis.set_major_locator(LogLocator(subs=(1.0, 2.0, 5.0)))
     axis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
     axis.set_minor_formatter(NullFormatter())
 
 
 def draw_region(points):
-    """mcmc_region.png: the planes of every pair of the five parameters."""
+    """mcmc_region.png: the planes of every pair of the five parameters.
+
+    A grid of 4 x 4 panels, of which the 10 on and below the diagonal show
+    a pair: the panel (row, column) has AXES[column] on the horizontal axis
+    and AXES[row + 1] on the vertical one. The other panels are hidden. Each
+    panel shows the 68% and 95% contours of the plane (PLANE_68 and
+    PLANE_95) of the forecast alone as gray areas, those of the posterior
+    with the priors as blue lines, and the cosmologies of the 95% region as
+    orange triangles. The broad cosmologies are not drawn.
+
+    Arguments:
+      points = the dictionary of read_points.
+    """
     forecast = region.read_forecast()
     center, covariance = region.posterior(forecast)
     inside = 0 == points["broad"]
@@ -169,8 +222,11 @@ def draw_region(points):
             ax.plot(points[x][inside], points[y][inside], linestyle="none", marker="^",
                     color=ORANGE, markeredgecolor="black", markeredgewidth=0.6,
                     markersize=7)
-            # Each axis shows the 95% interval of the forecast alone, inside
-            # the range of the priors, and all test cosmologies.
+            # Each axis shows the 95% contour of the forecast alone in the
+            # plane, 5% wider and cut to the range of the priors, and every
+            # cosmology of the 95% region, with a margin of 5% of their
+            # spread. One iteration sets one axis: limits is the method
+            # ax.set_xlim or ax.set_ylim.
             for name, i, limits in ((x, pair[0], ax.set_xlim), (y, pair[1], ax.set_ylim)):
                 half = 1.05*np.sqrt(PLANE_95*forecast["covariance"][i, i])
                 values = points[name][inside]
@@ -190,6 +246,8 @@ def draw_region(points):
             else:
                 ax.set_yticklabels([])
     fig.align_ylabels(axes[:, 0])
+    # The symbols of the legend, without data: Patch for an area, Line2D for
+    # a line or a marker.
     handles = [
         (Patch(color="0.70"), "LSST Y1, 68% and 95%"),
         (Line2D([], [], color=BLUE, linewidth=2.8), "with Planck and BBN priors, 68%"),
@@ -205,7 +263,20 @@ def draw_region(points):
 
 
 def draw_choice(points):
-    """mcmc_choice.png: error and time of each candidate of p_mm."""
+    """mcmc_choice.png: error and time of each candidate of p_mm.
+
+    One tick for each candidate, in the order of candidates.txt, and a gray
+    band at the chosen one. Top: the largest error of each cosmology
+    (error<i> of points.txt), triangles for the 95% region and circles for
+    the broad cosmologies, with the limit TOLERANCE (dashed); above each
+    candidate, the number of cosmologies of the 95% region with a missed
+    integral. Bottom: the time of the three terms of p_mm for one cosmology
+    of the 95% region (ms<i>), the median as a square and the range as a
+    line.
+
+    Arguments:
+      points = the dictionary of read_points.
+    """
     rows = read_candidates("p_mm")
     inside = 0 == points["broad"]
     chosen = [row[-1] for row in rows].index("1")
@@ -221,6 +292,8 @@ def draw_choice(points):
     highest = max(np.max(points[f"error{i}"]) for i in range(len(rows)))
     for ax in (top, bottom):
         ax.axvspan(chosen - 0.45, chosen + 0.45, color="0.92", linewidth=0, zorder=0)
+    # One iteration draws candidate i at the tick i: its errors, its count
+    # of cosmologies with a missed integral (row[5]), and its times.
     for i, row in enumerate(rows):
         errors = points[f"error{i}"]
         top.plot(i + left, errors[inside], linestyle="none", marker="^", color=BLUE,
@@ -244,6 +317,10 @@ def draw_choice(points):
     bottom.tick_params(labelsize=TICKS)
     bottom.set_xlim(-0.55, len(rows) - 0.45)
     bottom.set_xticks(range(len(rows)))
+    # The label of a tick: epsabs as digit x 10^power, and n_calls in
+    # millions; 0.0005 and 20000000 give 5 x 10^-4 and 20M. The 1e-9 keeps
+    # the floor of an exact power of ten at its power, should its logarithm
+    # round just below the whole number.
     ticks = []
     for row in rows:
         power = int(np.floor(np.log10(float(row[1])) + 1.0e-9))
@@ -264,11 +341,22 @@ def draw_choice(points):
 
 
 def draw_accuracy(points):
-    """mcmc_accuracy.png: the chosen settings at each cosmology."""
+    """mcmc_accuracy.png: the chosen settings at each cosmology.
+
+    The largest error of p_mm with the chosen settings (p_error of
+    points.txt), also shown by the color: triangles for the 95% region and
+    circles for the broad cosmologies. Left: against Omega_m, with the
+    limit TOLERANCE (dashed). Right: in the plane of Omega_m and 10^9 A_s,
+    with the 68% and 95% contours of the posterior in the plane.
+
+    Arguments:
+      points = the dictionary of read_points.
+    """
     center, covariance = region.posterior(region.read_forecast())
     inside = 0 == points["broad"]
     errors = points["p_error"]
-    # One range for the axis and for the colors.
+    # One range for the axis and for the colors. LogNorm maps the errors
+    # onto the colors on a logarithmic scale.
     norm = LogNorm(0.8*np.min(errors), 1.25*max(TOLERANCE, np.max(errors)))
 
     fig, (left, right) = plt.subplots(1, 2, figsize=(19, 7.5))
@@ -308,6 +396,7 @@ def draw_accuracy(points):
     plt.close(fig)
 
 
+# Read points.txt once, and draw the three figures into region.FOLDER.
 if __name__ == "__main__":
     points = read_points()
     draw_region(points)

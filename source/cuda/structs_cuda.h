@@ -10,7 +10,10 @@
 //
 // The words of GPU programming (thread, block, warp, stream, shared memory)
 // are explained in the section "CUDA FOR A READER WHO HAS NEVER USED IT" of
-// cuda_batch.cu, and in source/cuda/README.md.
+// cuda_batch.cu, and in source/cuda/README.md. That page explains the
+// numbers of this file in its sections Which GPU is slow in 64 bits, The
+// hard samples and their list, The blocks of a launch and The memory of a
+// call.
 //
 // Two copies of the input. A GPU that is slow in 64 bits computes most
 // samples in 32 bits. Its 32-bit stages read 32-bit copies of the bucket,
@@ -36,10 +39,18 @@
 #ifndef CUDEFT_STRUCTS_CUDA_H
 #define CUDEFT_STRUCTS_CUDA_H
 
+// cuda_runtime.h brings in the types and functions of the CUDA runtime,
+// such as cudaStream_t and the pairs double2 and float2.
 #include <cuda_runtime.h>
 #include "../structs.h"
 
 // --- SIZES ---
+// Threads, blocks and warps. A stage is a function that the processor
+// starts on the GPU, in many copies at once: a thread is one copy. The
+// threads come in blocks: a block runs on one streaming multiprocessor of
+// the GPU and shares a small fast memory, its shared memory. A warp is 32
+// threads of a block that execute each instruction together.
+//
 // A block of THREADS_PER_BLOCK = 128 threads is WARPS_PER_BLOCK = 4 warps of
 // WARP = 32 threads. Every launch of this folder uses blocks of this size.
 // add_block of cuda_batch.cu adds the 4 sums of the warps of a block as
@@ -77,9 +88,11 @@
 //
 // The list holds every sample of a chunk, even if all of them are hard.
 // add_two_loops_mixed and add_bispectrum_mixed therefore cut a round into
-// chunks of at most MAX_LISTED/(number of replicates or slots) points.
-// Example: at two loops, a chunk has at most 2^21/16 = 131072 points of
-// each replicate. The list takes 2^21 x 8 bytes = 16 MB of GPU memory.
+// chunks of at most MAX_LISTED/(number of replicates or slots) points,
+// rounded down to a multiple of CORRECTION_STEP. Example: at two loops, a
+// chunk has at most 2^21/16 = 131072 points of each replicate. The list
+// takes 2^21 x 8 = 16,777,216 bytes of GPU memory: 16.8 MB with
+// 1 MB = 10^6 bytes, or exactly 16 MiB with 1 MiB = 2^20 bytes.
 #define MAX_LISTED 2097152u            // length of the list, 2^21
 
 // --- SAMPLES IN ONE THREAD ---
@@ -94,7 +107,9 @@
 // Example: at two loops, a round of 16384 points of each replicate with
 // FEW_SAMPLES = 4 has 16384/(128 x 4) = 32 blocks for each replicate, 512
 // blocks in all. From MANY_POINTS = 65536 points on, MANY_SAMPLES = 16 give
-// 65536/(128 x 16) = 32 blocks for each replicate again.
+// 65536/(128 x 16) = 32 blocks for each replicate again. One loop switches
+// earlier, at MANY_POINTS_ONE_LOOP = 32768 points: 32768/(128 x 16) = 16
+// blocks for each replicate (start_sum of cuda_batch.cu).
 #define FEW_SAMPLES 4                  // samples of a thread in a small round
 #define MANY_SAMPLES 16                // samples of a thread in a large round
 #define MANY_POINTS_ONE_LOOP 32768ULL  // points of a replicate from which a
@@ -110,19 +125,21 @@
 // calculation: most samples in 32 bits, the hard samples and a correction in
 // 64 bits. A GPU with a smaller ratio uses 64 bits everywhere.
 //
-// The correction. Every CORRECTION_STEP-th point, in both precisions, gives
-// CORRECTION_STEP times its 64-bit minus its 32-bit value. This removes the
+// The correction. Every CORRECTION_STEP-th point that is easy, computed in
+// both precisions, gives CORRECTION_STEP times its 64-bit minus its 32-bit
+// value. A hard point is listed with its 64-bit value only. This removes the
 // bias of the 32-bit sum (source/README.md, section The mixed 32-bit and
 // 64-bit calculation). The header of cuda_batch.cu (PRECISION) says why the
 // 32-bit sum has a bias, and which stage adds which part.
 //
 // When the mixed sum does not pay. A bucket of two loops uses it only if
 // ln(lambda/k_max) <= MAX_LN_CUTOFF_MIXED = ln 250, with lambda the cutoff
-// and k_max the largest k of the bucket. With a larger cutoff, most samples
-// have a loop momentum beyond HARD_MAX_R2 k and are hard. A bucket also
+// and k_max the largest k of the bucket. A larger cutoff gives more samples
+// with a loop momentum beyond HARD_MAX_R2 k, which are hard. A bucket also
 // returns to 64 bits for its later rounds if more than MAX_LISTED_PERCENT = 55
 // percent of the samples of its first main round are on the list
-// (integrate_bucket).
+// (integrate_bucket). The bispectrum has neither test: a GPU that is slow in
+// 64 bits mixes in every main round (integrate_triangles).
 #define SLOW_DOUBLE_RATIO 8            // a GPU with at least this ratio of
                                        // 32-bit to 64-bit speed mixes them
 #define CORRECTION_STEP 64             // one sample in 64 corrects the 32-bit
@@ -150,10 +167,8 @@
 // (3 << 56) | 1000 = 0x03000000000003E8. Slot 37 (triangle 2, replicate 5)
 // gives (37 << 40) | 1000. A point number must stay below 2^56 or 2^40, and
 // a slot below 2^23: MAX_TRIANGLES x 16 = 8192 slots take 13 bits.
-#define ITEM_R_SHIFT 56                // an item of the list: the number of
-#define ITEM_SLOT_SHIFT 40             // the sample in the lower bits, and
-                                       // above them the replicate or the slot
-                                       // of the bispectrum
+#define ITEM_R_SHIFT 56                // first bit of the replicate, two loops
+#define ITEM_SLOT_SHIFT 40             // first bit of the slot, bispectrum
 #define IS_CORRECTION (1ULL << 63)     // the bit of a correction point
 
 // Hard samples of two loops, r1 <= r2 in units of k (is_hard of cuda_batch.cu)
@@ -223,10 +238,22 @@ static_assert(MAX_LISTED/(MAX_TRIANGLES*CUDEFT_NREP) >= CORRECTION_STEP,
 //
 // The margin of the range. make_sample_float drops a sample of two loops
 // only if its ln q lies outside the range by more than RANGE_MARGIN = 1e-4.
-// The 32-bit rounding of ln q is far smaller (|ln q| x 6e-8, below 1e-6),
-// so a sample that 64 bits would keep is never dropped in 32 bits. A sample
-// that is dropped enters neither the 32-bit sum, nor the list, nor the
-// correction.
+// A dropped sample enters neither the 32-bit sum, nor the list, nor the
+// correction, so the margin must exceed the difference of the 32-bit and
+// the 64-bit ln q = ln k + ln r of one point. Three parts make it:
+//   - the lattice coordinate u. map_point_float keeps the upper 24 bits of
+//     the position, so u differs by up to 2^-25 = 3e-8 below u = 1/2, and by
+//     up to 2^-24 = 6e-8 above, where upper + 0.5 rounds to an integer;
+//   - the stretch. The grid multiplies this by dx/du = 64 x (cell width),
+//     at most 64 for a cell as wide as the axis. The map ln r = lnr_lo + L x
+//     multiplies it by L = ln(lambda/q_min) + ln(k_max/k_min), at most 12.9
+//     for lambda = 10 h/Mpc. Together at most 12.9 x 64 x 6e-8 = 4.9e-5;
+//   - the roundings of the other 32-bit numbers and operations (ln k,
+//     lnr_lo, L, ln q_min, the edges of the grid): about ten, each below
+//     2e-6, together below 1e-5.
+// So at lambda = 10 h/Mpc the margin is about twice the largest difference,
+// and a sample that 64 bits would keep is never dropped in 32 bits. L grows
+// only with ln lambda: lambda = 100 h/Mpc gives L up to 15.2 and 5.8e-5.
 #define PI_FLOAT 3.14159265358979323846f  // pi as a float
 #define MAX_HORNER 0.10                // |u| up to which exp(u) is a polynomial
 #define RANGE_MARGIN 1e-4f             // margin of ln q in 32 bits
@@ -337,24 +364,24 @@ typedef cudeft_triangle triangle_double;  // its name in batch_stages.h, where
 // ---------------------------------------------------------------------------
 typedef struct
 {
-  float k2x;          // components of k2 in the plane of the triangle, k1
-  float k2z;          // along z, in units of k1
-  float k1_2;         // k_i^2 in units of k1^2: k1_2 = 1
-  float k2_2;
-  float k3_2;
-  float k1dk2;        // k_i.k_j in units of k1^2
-  float k1dk3;
-  float k2dk3;
-  float P1;           // P(k_i) times scale
-  float P2;
-  float P3;
-  float P1P2;         // P(k_i) P(k_j) times scale^2
-  float P1P3;
-  float P2P3;
-  float B321_c1;      // factors of F_3(k_i, q, -q), times scale^2
-  float B321_c2;
-  float B321_c3;
-  float k1;           // 1
+  float k2x;          // x component of k2, in units of k1 (k1 along z)
+  float k2z;          // z component of k2, in units of k1
+  float k1_2;         // k1^2 in units of k1^2: 1
+  float k2_2;         // k2^2 in units of k1^2
+  float k3_2;         // k3^2 in units of k1^2
+  float k1dk2;        // k1.k2 in units of k1^2
+  float k1dk3;        // k1.k3 in units of k1^2
+  float k2dk3;        // k2.k3 in units of k1^2
+  float P1;           // P(k1) times scale
+  float P2;           // P(k2) times scale
+  float P3;           // P(k3) times scale
+  float P1P2;         // P(k1) P(k2) times scale^2
+  float P1P3;         // P(k1) P(k3) times scale^2
+  float P2P3;         // P(k2) P(k3) times scale^2
+  float B321_c1;      // factor of F_3(k1, q, -q), times scale^2
+  float B321_c2;      // the same for F_3(k2, q, -q)
+  float B321_c3;      // the same for F_3(k3, q, -q)
+  float k1;           // k1 in units of k1: 1
   float inv_k1;       // 1/k1 [Mpc/h]
   float lnk1;         // ln k1, k1 in h/Mpc
   float scale;        // 1/max(1, P1 + P2 + P3)
@@ -374,7 +401,9 @@ typedef struct
 //
 // The list of samples for 64 bits is the last member. One loop and quad need
 // no list, so their allocation ends at offsetof(bucket_arrays, listed), and
-// the 16 MB of the list are not allocated (integrate_buckets).
+// the 16.8 MB of the list are not allocated (integrate_buckets).
+// offsetof(s, m) of stddef.h is the distance in bytes of the member m from
+// the start of the struct s.
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -387,8 +416,10 @@ typedef struct
   double cells[CUDEFT_MAX_NDIM*CUDEFT_GRID_NCELLS];   // weight of each cell
                                                       // [ndim][cells]
   unsigned int hits[CUDEFT_MAX_BATCH_K];              // nonzero values of
-                                                      // replicate 0, 2 for a
-                                                      // correction point [nk]
+                                                      // replicate 0 in this
+                                                      // round; a correction
+                                                      // point counts twice
+                                                      // [nk]
   unsigned int nlisted;                               // length of listed
   uint64_t listed[MAX_LISTED];                        // samples for 64 bits,
                                                       // two loops only
@@ -446,7 +477,8 @@ typedef struct
   int active[MAX_TRIANGLES];                 // their numbers [nactive]
   double total[MAX_TRIANGLES][CUDEFT_NREP];  // sum of each replicate over all
                                              // rounds [integral][replicate]
-  double epsabs[MAX_TRIANGLES];              // allowed absolute error
+  double epsabs[MAX_TRIANGLES];              // allowed absolute error, in the
+                                             // units of the integral
   double result[MAX_TRIANGLES];              // the mean of the replicates,
                                              // the value of the integral
   int nmissed;                               // active integrals above their
@@ -455,9 +487,9 @@ typedef struct
 } integral_set;
 
 // ---------------------------------------------------------------------------
-// The arrays of a group of triangles on the processor. About 3 MB, so
-// cudeft_gpu_bispec_1loop_batch allocates the struct with malloc, not on
-// the stack.
+// The arrays of a group of triangles on the processor. 3,078,160 bytes,
+// about 3.1 MB, so cudeft_gpu_bispec_1loop_batch allocates the struct with
+// malloc, not on the stack.
 // ---------------------------------------------------------------------------
 typedef struct
 {

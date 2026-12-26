@@ -17,6 +17,8 @@
 // the compiler turns into a few instructions of the GPU hardware, with no
 // call. They are faster and slightly less exact than expf, logf and cosf.
 // The file has no include guard, because it must be read twice.
+// source/cuda/README.md, FAQ: How does one file give the functions in two
+// precisions?, shows the two inclusions.
 //
 // What the file holds:
 //   - every kernel of ../spt_kernels.h, as functions of the GPU;
@@ -109,8 +111,8 @@ typedef struct
 // gives ln r_a = -1 and ln r_b = 1, so r1 = 0.37 and r2 = 2.72; mu1 = 0.5,
 // mu2 = 0. With cphi = 0, A = 0.18, B = 0 and C = 0.
 //
-// fma(a, b, c) computes a b + c with one rounding. In 64 bits, MATH(fma) is
-// fma, and FAST(exp) is exp.
+// fma(a, b, c) computes a b + c with one rounding. MATH(fma) is fma in 64
+// bits and fmaf in 32 bits; FAST(exp) is exp in 64 bits and __expf in 32.
 //
 // Side effects: none. Thread safety: any thread may call it.
 //
@@ -159,6 +161,10 @@ static __device__ __forceinline__ STAGE(momenta) STAGE(place_momenta)(
 //
 // The & of the parameter makes t a reference (C++): the function reads the
 // struct of the caller, without a copy.
+//
+// The braces fill the members of STAGE(sides) in the order in which
+// ../spt_kernels.h declares them: k1_2 first, and B321_c1 ... B321_c3 go to
+// c1 ... c3. A change of that order must change this list as well.
 //
 // Side effects: none. Thread safety: any thread may call it.
 //

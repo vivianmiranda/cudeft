@@ -82,7 +82,7 @@ camb_spectrum.png shows P(k) at redshift 0, both axes logarithmic.
 
 How to run
 ----------
-Install cudeft with the extra "examples" (CAMB and matplotlib):
+Install cudeft with the extra "examples" (CAMB, matplotlib and SciPy):
 
     python -m pip install ".[examples]"
 
@@ -158,8 +158,9 @@ def matter_spectra(
                     [(Mpc/h)^3] [nz, nk_grid].
         nonlinear = the nonlinear spectrum of all matter from HMCode2020
                     [(Mpc/h)^3] [nz, nk_grid].
-      With a single number as redshifts, D is a float, and linear,
-      linear_cb and nonlinear have the shape [nk_grid].
+      With a single number as redshifts, D is a float, linear, linear_cb
+      and nonlinear have the shape [nk_grid], and redshifts has the shape
+      [1].
 
     Raises:
       the exceptions of CAMB (camb.CAMBError and the classes derived from
@@ -258,8 +259,8 @@ def matter_spectra(
     #     baryon acoustic oscillations have a period of about 0.06 h/Mpc in
     #     k, which is only 0.24 in ln k at 0.25 h/Mpc. With 10 samples per
     #     unit, 2 or 3 fall in one period there, and the spline between them
-    #     misses the wiggles. The value 0 is CAMB's own choice, an irregular
-    #     and sparser sampling;
+    #     (a smooth curve of polynomial pieces) misses the wiggles. The
+    #     value 0 is CAMB's own choice, an irregular and sparser sampling;
     #   - silent = True turns off CAMB's messages about these settings.
     settings.set_matter_power(
         redshifts=z_camb,
@@ -279,7 +280,7 @@ def matter_spectra(
     # np.geomspace gives numbers with a constant ratio between neighbors, so
     # the nk_grid wavenumbers are evenly spaced in ln k.
     k = np.geomspace(kmin, kmax, nk_grid)
-    spectra = {"k": k, "redshifts": z_req}
+    spectra = {"k": k, "redshifts": z_req}  # the result, filled below
 
     # CAMB names a spectrum by the two fields it correlates:
     #   - delta_tot = the density contrast of all matter, including the
@@ -293,7 +294,7 @@ def matter_spectra(
         ("linear_cb", "delta_nonu", False),
         ("nonlinear", "delta_tot", True),
     )
-    lin_interp = None
+    lin_interp = None  # the interpolator of "linear", set in the loop
     for name, matter, nonlinear in choices:
         # The interpolator is a spline of ln P in ln k and in z through
         # CAMB's samples. It is defined only between CAMB's first and last
@@ -316,7 +317,7 @@ def matter_spectra(
         spectra[name] = arr[0] if is_scalar else arr
 
     # Linear growth factor D(z) = sqrt(P_lin(k_growth, z) / P_lin(k_growth, 0))
-    P0_ref = float(lin_interp.P(0.0, k_growth))
+    P0_ref = float(lin_interp.P(0.0, k_growth))  # P_lin(k_growth, 0)
     D = np.array(
         [np.sqrt(float(lin_interp.P(float(z), k_growth)) / P0_ref) for z in z_req],
         dtype=np.float64,

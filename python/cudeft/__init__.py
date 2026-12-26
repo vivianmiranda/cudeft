@@ -100,10 +100,10 @@ linear spectrum from CAMB and writes tables and a figure.
 # Type hints such as "-> np.ndarray" stay text and are not evaluated.
 from __future__ import annotations
 
-import ctypes
-import importlib
-import os
-import re
+import ctypes     # the functions of a loaded C library (_openmp_cores)
+import importlib  # import of the compiled module (_load_compiled_module)
+import os         # the CPUs of a thread on Linux
+import re         # the pattern _OPENMP_FILE
 
 import numpy as np
 
@@ -134,6 +134,12 @@ import numpy as np
 
 # The file name of an OpenMP library at the end of a path. The files
 # libgomp-plugin-* of GCC are not OpenMP libraries.
+#
+# The pattern, part by part: "/lib"; then "gomp" not followed by "-plugin",
+# or "omp", or "iomp5"; then, if present, a part that starts with "-" or "."
+# and has no "/"; then ".so" and the rest of the name, up to the end ($).
+# It finds /usr/lib/libgomp.so.1, libgomp-e985bcbb.so.1 (the copy in a pip
+# package) and libomp.so, but not libgomp-plugin-nvptx.so.1 or libompl.so.
 _OPENMP_FILE = re.compile(r"/lib(gomp(?!-plugin)|omp|iomp5)([-.][^/]*)?\.so[^/]*$")
 
 
@@ -151,12 +157,19 @@ def _openmp_cores() -> set:
       set of CPU numbers. It is empty if no OpenMP library is loaded, or if
       its threads are not bound.
     """
+    # Step 1: the paths of the loaded OpenMP libraries. A library has several
+    # lines in /proc/self/maps, and the set keeps each path once. A line
+    # without a sixth column maps memory that belongs to no file.
     files = set()
     with open("/proc/self/maps") as maps:
         for line in maps:
             columns = line.rstrip("\n").split(maxsplit=5)
             if 6 == len(columns) and _OPENMP_FILE.search(columns[5]):
                 files.add(columns[5])
+    # Step 2: the CPUs of every place of every library. A place is a set of
+    # CPUs on which OpenMP runs a thread. (ctypes.c_int*n)() makes a C array
+    # of n ints, and omp_get_place_proc_ids writes the CPU numbers of the
+    # place into it.
     cpus = set()
     for file in files:
         library = ctypes.CDLL(file)
@@ -176,9 +189,17 @@ def _load_compiled_module():
     Returns:
       the compiled module of source/interface.cpp, installed next to this
       file (CMakeLists.txt).
+
+    Raises:
+      ImportError if the compiled module is missing or does not load, for
+      example after an installation that failed.
     """
+    # "._cudeft" is a relative name: the module _cudeft inside this package,
+    # whose name is __name__.
     if not hasattr(os, "sched_getaffinity"):
         return importlib.import_module("._cudeft", __name__)
+    # 0 is the calling thread. finally restores its CPUs also if the import
+    # fails.
     before = os.sched_getaffinity(0)
     os.sched_setaffinity(0, before | _openmp_cores())
     try:
@@ -187,25 +208,31 @@ def _load_compiled_module():
         os.sched_setaffinity(0, before)
 
 
+# The compiled module, loaded once, when Python imports cudeft
 _cudeft = _load_compiled_module()
 
+# The names that "from cudeft import *" imports
 __all__ = ["p_mm", "b_mmm", "has_gpu", "set_log_level_debug"]
-__version__ = "0.2.0"
+__version__ = "0.2.0"  # the version of pyproject.toml
 
-# The numbers of the terms, CUDEFT_PMM_* and CUDEFT_BISPEC_* of source/structs.h
+# The numbers of the terms of p_mm, CUDEFT_PMM_* of source/structs.h
 _PMM_TERMS = {"1": 1, "2": 2, "quad": 3}
 
-# The default accuracy is meant for an MCMC. tests/settings/mcmc_settings.py
-# chooses it: with epsrel, epsabs and n_calls at their defaults, the error of
-# the power spectrum and of the bispectrum is below 0.1%, and no integral
-# stops at the largest number of samples, at 100 cosmologies of the 95% region
-# of a forecast of LSST Y1 (README.md, section How the default accuracy was
+# The default accuracy is meant for a Markov chain Monte Carlo (MCMC), a
+# sampler that computes the loops at thousands of cosmologies.
+# tests/settings/mcmc_settings.py chooses it: with epsrel, epsabs and n_calls
+# at their defaults, the error of the power spectrum and of the bispectrum is
+# below 0.1%, and no integral stops at the largest number of samples, at 100
+# cosmologies of the 95% region of a forecast for the first year of the
+# Legacy Survey of Space and Time (LSST Y1), with priors from Planck and from
+# big-bang nucleosynthesis (README.md, section How the default accuracy was
 # chosen). epsrel, epsabs and the n_calls of b_mmm stand in the signatures.
 #
 # The default n_calls of p_mm depends on the term. Two loops need many more
 # samples than one loop for the same error.
 _N_CALLS_1LOOP = 100000     # "1" and "quad"
 _N_CALLS_2LOOP = 20000000   # "2"
+# The numbers of the terms of b_mmm, CUDEFT_BISPEC_* of source/structs.h
 _BISPEC_TERMS = {"0": 0, "1": 1, "soundspeed": 2, "quad1": 3, "quad2": 4, "quad3": 5}
 
 
@@ -216,9 +243,10 @@ _BISPEC_TERMS = {"0": 0, "1": 1, "soundspeed": 2, "quad1": 3, "quad2": 4, "quad3
 def has_gpu() -> bool:
     """Tell whether p_mm and b_mmm can compute on a GPU.
 
-    The answer needs two things: the package was installed with
-    CUDEFT_GPU=ON, which compiles the CUDA code into the module, and CUDA
-    counts at least one GPU at the time of the call. The environment variable
+    CUDA is the programming interface of NVIDIA for its GPUs. The answer
+    needs two things: the package was installed with CUDEFT_GPU=ON, which
+    compiles the CUDA code into the module, and CUDA counts at least one GPU
+    at the time of the call. The environment variable
     CUDA_VISIBLE_DEVICES can hide every GPU and changes the answer.
     device="auto" uses the GPU in the same case.
 
@@ -231,9 +259,10 @@ def has_gpu() -> bool:
 def set_log_level_debug() -> None:
     """Show the debug messages of the C++ layer for the rest of the process.
 
-    The messages mark the start of every call of the compiled module and the
-    end of a successful one. They go to stdout. The messages of the C code,
-    such as the reason of an error, go to stderr in any case.
+    The messages mark the start of every call of p_mm and b_mmm in the
+    compiled module, and the end of a successful one. They go to stdout.
+    The messages of the C code, such as the reason of an error, go to
+    stderr in any case.
 
     Returns:
       None.
@@ -323,9 +352,9 @@ def _true_or_false(value, name: str) -> bool:
 def _linear_spectrum(log_plin, log_klin):
     """Copy the table of the linear spectrum and check its lengths.
 
-    The C code checks the rest: 2 rows or more, finite numbers, ln k that
-    increases in equal steps, and ln P of at most 50, also where the first and
-    the last line continue beyond the rows.
+    The C code checks the rest: 2 rows or more, finite numbers, ln k from
+    -50 to 50 that increases in equal steps, and ln P of at most 50, also
+    where the first and the last line continue beyond the rows.
 
     Arguments:
       log_plin = ln P_lin at the rows, P_lin in (Mpc/h)^3 [nrows].
@@ -391,11 +420,11 @@ def p_mm(
     integrals: from 1e-4 h/Mpc up to k + lambda_ at one loop, and up to
     k + 2 lambda_ at two loops.
 
-    The samples. All wavenumbers of a call share the samples of the loop
-    momenta: up to 64 wavenumbers whose k differ by at most a factor 4 form
-    a bucket, and one evaluation of the kernels serves every k of the bucket
-    (source/README.md, section Buckets of wavenumbers). One call with many
-    close wavenumbers is therefore faster than many calls.
+    The samples. The wavenumbers of a call share the samples of the loop
+    momenta in buckets: up to 64 wavenumbers whose k differ by at most a
+    factor 4 form a bucket, and one evaluation of the kernels serves every k
+    of the bucket (source/README.md, section Buckets of wavenumbers). One
+    call with many close wavenumbers is therefore faster than many calls.
 
     The accuracy. The number of samples grows in rounds until the error of
     every integral is below its allowed error
@@ -413,10 +442,12 @@ def p_mm(
     limit returns the value it has, and one line on stderr counts such
     integrals of the call.
 
-    The defaults of epsrel, epsabs and n_calls are those of an MCMC: they
-    keep the error of P(k) below 0.1% at the cosmologies that a chain of
-    LSST Y1 explores (README.md, section How the default accuracy was
-    chosen). The absolute error matters near a zero of a term. The two-loop
+    The defaults of epsrel, epsabs and n_calls are those of a Markov chain
+    Monte Carlo (MCMC), a sampler that computes the loops at thousands of
+    cosmologies. They keep the error of P(k) below 0.1% at the cosmologies
+    that such a chain explores for LSST Y1, the first year of the Legacy
+    Survey of Space and Time (README.md, section How the default accuracy
+    was chosen). The absolute error matters near a zero of a term. The two-loop
     term crosses zero near 0.5 h/Mpc at redshift 0, and there a relative
     error alone is out of reach.
 
@@ -472,13 +503,14 @@ def p_mm(
       exactly one axis (a single number has none), log_klin and log_plin of
       different lengths, and a string as epsabs_scale.
       ValueError from the compiled module, with the reason on stderr: a
-      lambda_ of 1e-4 h/Mpc or less, a table of fewer than 2 rows or whose
-      ln k does not increase in equal steps, a number that is NaN or
-      infinite, a ln k beyond -50 or 50, a ln P above 50 (in a row, or where
-      the first or the last line continues), a negative epsrel or epsabs,
-      both 0, an n_calls below 1, an unknown device, device="gpu" without a
-      GPU, no memory, and an error of CUDA. On the processor also a table so
-      steep or so fine that its copy needs more than 4 million rows.
+      lambda_ of 1e-4 h/Mpc or less or above e^50 h/Mpc, a table of fewer
+      than 2 rows or whose ln k does not increase in equal steps, a number
+      that is NaN or infinite, a ln k beyond -50 or 50, a ln P above 50 (in
+      a row, or where the first or the last line continues), a negative
+      epsrel or epsabs, both 0, an n_calls below 1, an unknown device,
+      device="gpu" without a GPU, no memory, and an error of CUDA. On the
+      processor also a table so steep or so fine that its copy needs more
+      than 4 million rows.
       TypeError from the compiled module for an n_calls above 2^31 - 1.
     """
     logp, logk = _linear_spectrum(log_plin, log_klin)
@@ -507,8 +539,9 @@ def p_mm(
     )
     # out has the shape [nk, 1], a column, and its memory belongs to the
     # compiled module. np.ravel gives it one axis, and np.array copies it
-    # into memory of NumPy: CARMA 0.7.0 crashes the exit of Python if an
-    # array that it owns is freed then (source/loops_wrapper.hpp).
+    # into memory of NumPy. CARMA, the library that converts the arrays of
+    # the compiled module, crashes the exit of Python in its version 0.7.0
+    # if an array that it owns is freed then (source/loops_wrapper.hpp).
     return np.array(np.ravel(out), dtype=np.float64)
 
 
@@ -615,10 +648,11 @@ def b_mmm(
       exactly one axis, log_klin and log_plin of different lengths, triangle
       arrays of different lengths, and a string as epsabs_scale.
       ValueError from the compiled module, with the reason on stderr: a
-      lambda_ of 1e-4 h/Mpc or less, a table of fewer than 2 rows or whose
-      ln k does not increase in equal steps, a number that is NaN or
-      infinite, a ln k beyond -50 or 50, a ln P above 50 (in a row, or where
-      the first or the last line continues), and an unknown device. For the
+      lambda_ of 1e-4 h/Mpc or less or above e^50 h/Mpc, a table of fewer
+      than 2 rows or whose ln k does not increase in equal steps, a number
+      that is NaN or infinite, a ln k beyond -50 or 50, an angle beyond -50
+      or 50 rad, a ln P above 50 (in a row, or where the first or the last
+      line continues), and an unknown device. For the
       term "1" also a negative epsrel or epsabs, both 0, an n_calls below 1,
       device="gpu" without a GPU, no memory, an error of CUDA, and, on the
       processor, a table so steep or so fine that its copy needs more than 4

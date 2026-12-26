@@ -1,48 +1,69 @@
-"""Tree-level matter bispectrum producer on the uniform 4D triangle grid.
+"""The producer of the table of the tree-level matter bispectrum.
 
-This module computes the gravity-only Standard Perturbation Theory (SPT)
-tree-level matter bispectrum
+How to read this module
+-----------------------
+TreeBispectrumProducer computes the matter bispectrum at tree level of
+standard perturbation theory (SPT), which describes gravity alone:
 
-    B_tree(k1, k2, k3; z) = 2 [F_2(k1, k2) P_lin(k1, z) P_lin(k2, z) + 2 perms]
+    B_tree(k1, k2, k3; z) = 2 [F_2(k1, k2) P_1 P_2 + 2 perms],
 
-on the uniform four-dimensional coordinate grid used by CosmoLike Core's
-three-point projection engine and ``bihalofit`` baseline contract:
+with P_i = P_lin(k_i, z), F_2 the kernel of second order, and "2 perms" the
+two other pairs of sides. The page python/cudeft/theory/README.md, called
+the README below, explains it (section The tree-level formula and
+four-dimensional table). The Cobaya class of cudeft_bispectrum.py calls the
+producer, and a program without Cobaya can call it directly. Read the
+module in this order:
 
-  - z    = uniform redshifts [nz], starting at z >= 0 (default 49 nodes on
-           [0.0, 3.1]);
-  - logk = uniform ln(r) [nk], where r = k_m is the middle triangle side in
-           h/Mpc (default 193 nodes on [-18.0, 12.0]);
-  - logu = uniform ln(u) [nu], where u = k_s / k_m in (0, 1] is the ratio of
-           the short side to the middle side (default 97 nodes on [-24.0, 0.0]);
-  - v    = uniform (k_l - k_m) / k_s in [0, 1] [nv], where k_l is the long
-           side (default 33 nodes on [0.0, 1.0]).
+  1. TreeBispectrumProducer.prepare: the inputs, the cache and the table.
+  2. _triangle_geometry: the triangle of each point, and the two regions.
+  3. _eval_tree_slice and _eval_corner_chunk: the two ways to compute B.
+  4. _LogLinearSpectrum: P_lin between its rows, by the rule of cudeft.
+  5. The helpers at the top, which check and hash the inputs.
 
-The output array ``log_bispectrum`` is a flat C-order float64 buffer of length
-``nz * nk * nu * nv`` holding ``ln B_tree`` with ``B_tree`` in ``(Mpc/h)^6``.
+The table
+---------
+The table has four evenly spaced axes. Sort the sides of a triangle as
+k_s <= k_m <= k_l, the short, the middle and the long side:
 
-Region split and numerical accuracy
------------------------------------
-Every evaluation uses a single uniform-in-ln(k) log-linear power table
-``(log_klin, log_plin)`` with straight-line power-law continuation beyond its
-endpoints, matching ``cudeft_spectrum_logp`` in ``source/structs.c``. The 3D
-triangle slice ``(nk, nu, nv)`` is partitioned into two disjoint sets:
+  - z    = the redshift [nz], from z >= 0 (default 49 points on [0, 3.1]);
+  - logk = ln r [nk], with r = k_m in h/Mpc (default 193 points on
+           [-18, 12]);
+  - logu = ln u [nu], with u = k_s/k_m in (0, 1] (default 97 points on
+           [-24, 0]);
+  - v    = (k_l - k_m)/k_s in [0, 1] [nv] (default 33 points on [0, 1]).
 
-  1. Physical region evaluated directly by ``cudeft.b_mmm(..., term="0")``:
-     triangles with ``u >= 1e-4``, ``k_s > 1e-5 h/Mpc``, all side logarithms
-     within ``[-40, 40]``, and all evaluated ``ln P`` within ``[-300, 48]``.
-     This stays well above ``cudeft``'s ``SPT_MIN_NORM2 = 1e-12`` side-length
-     floor, well inside its ``MAX_ABS_LN = 50`` check, and above the region
-     where ``1 / u`` cancellation degrades naive sums of ``F_2``.
-  2. Squeezed, infrared and ultraviolet corner: all remaining triangles,
-     evaluated with the exact algebraically factored tree-level formula in
-     ``(r, u, v)`` directly in log space on the same log-linear power table.
-     Factoring out ``P_s P_m`` and evaluating ``ln P(k_l) - ln P(k_m)``
-     without subtracting large logarithms eliminates both ``1 / u``
-     cancellation as ``u -> 0`` and float64 underflow/overflow at extreme
-     ``k``.
+So k_m = r, k_s = u r and k_l = (1 + u v) r. The output log_bispectrum holds
+ln B_tree, with B in (Mpc/h)^6, as one flat float64 array of nz nk nu nv
+values in C order: v runs fastest, and the point (iz, ik, iu, iv) is at
+((iz nk + ik) nu + iu) nv + iv. The axes and the names of the products are
+those of the block bihalofit of CosmoLike Core.
 
-Importing this module requires NumPy and ``cudeft`` only; it does not import
-Cobaya or SciPy.
+The two regions
+---------------
+P_lin is a table of ln P on rows evenly spaced in ln k. Between the rows,
+ln P is a straight line in ln k, and the first and the last line continue
+beyond the table: the rule of cudeft_spectrum_logp of source/structs.c.
+Each triangle of a slice [nk, nu, nv] belongs to one of two regions
+(README, section How the table is filled).
+
+  1. cudeft.b_mmm(..., term="0") computes the triangles with u >= 1e-4,
+     k_s > 1e-5 h/Mpc, |ln k| <= 40 for the three sides and for k_m + k_s,
+     ln P from -300 to 48 at the three sides, and ln P <= 48 at k_m + k_s.
+     The table itself must have |ln k| <= 48 and ln P <= 48 on every row.
+  2. A form of the same formula without cancellation computes all other
+     triangles: the squeezed ones, with small u, and those with extreme
+     sides. It factors out P_s P_m, combines the two terms that grow as 1/u
+     into one, and works with logarithms, so it forms no product of two
+     spectra (_eval_corner_chunk; README, FAQ: How does cudeft_bispectrum
+     handle ultra-squeezed triangles?).
+
+The bounds of region 1 keep a margin from the limits of b_mmm. It refuses
+|ln k| > 50 and ln P > 50, and it counts a side of 1e-6 h/Mpc or less as
+zero, because its square is at or below SPT_MIN_NORM2 = 1e-12 (h/Mpc)^2 of
+source/spt_kernels.h. ln P >= -300 keeps every product P_i P_j above the
+smallest double, about 1e-308.
+
+Imports: NumPy and cudeft only, no Cobaya and no SciPy.
 """
 
 from __future__ import annotations
@@ -60,47 +81,52 @@ import cudeft
 # Named constants, defaults and numerical bounds
 # ---------------------------------------------------------------------------
 
-# Default uniform 4D triangle grid matching bihalofit and CosmoLike's 3PCF
-# engine (cosmolike_core.raw.threepcf.PhysicsModel).
-DEFAULT_BASELINE_NZ = 49           # default output redshift node count
-DEFAULT_BASELINE_NK = 193          # default ln(r) middle-side node count
-DEFAULT_BASELINE_NU = 97           # default ln(u) short/middle ratio count
-DEFAULT_BASELINE_NV = 33           # default v = (long - middle)/short count
-DEFAULT_BASELINE_ZMAX = 3.1        # default largest output redshift
-DEFAULT_BASELINE_LOGK_MIN = -18.0  # default smallest ln(r), r in h/Mpc
-DEFAULT_BASELINE_LOGK_MAX = 12.0   # default largest ln(r), r in h/Mpc
-DEFAULT_BASELINE_LOGU_MIN = -24.0  # default smallest ln(u), u = k_s / k_m
+# The default axes of the table, those of the block bihalofit of CosmoLike
+# Core. The sides are sorted as k_s <= k_m <= k_l.
+DEFAULT_BASELINE_NZ = 49           # points of z
+DEFAULT_BASELINE_NK = 193          # points of ln r, r = k_m
+DEFAULT_BASELINE_NU = 97           # points of ln u, u = k_s/k_m
+DEFAULT_BASELINE_NV = 33           # points of v = (k_l - k_m)/k_s
+DEFAULT_BASELINE_ZMAX = 3.1        # last z of the table; the first is 0
+DEFAULT_BASELINE_LOGK_MIN = -18.0  # first ln r, r in h/Mpc
+DEFAULT_BASELINE_LOGK_MAX = 12.0   # last ln r, r in h/Mpc
+DEFAULT_BASELINE_LOGU_MIN = -24.0  # first ln u; the last is 0
 
-# Grid validation bounds matching bihalofit and cudeft's C checks.
-MIN_AXIS_NODES = 4                 # smallest node count on a uniform 4D axis
-MIN_SPECTRUM_NODES = 2             # smallest row count of a linear P(k) table
-UNIFORM_AXIS_ULP_TOL = 64.0        # uniform-axis tolerance in units of eps
-UNIFORM_LOGK_STEP_TOL = 5.0e-4     # half of cudeft ROW_TOLERANCE = 1e-3
-GROWTH_ZERO_TOL = 1.0e-12          # allowed |D(0) - 1| tolerance
-C_INT32_MAX = int(np.iinfo(np.int32).max)  # largest C int32 count
+# The bounds of the checks of the inputs.
+MIN_AXIS_NODES = 4                 # fewest points of an axis of the table
+MIN_SPECTRUM_NODES = 2             # fewest rows of P_lin, z and Omega_m
+UNIFORM_AXIS_ULP_TOL = 64.0        # even axis: within 64 eps max(1, |x|)
+UNIFORM_LOGK_STEP_TOL = 5.0e-4     # in steps; half of ROW_TOLERANCE of C
+GROWTH_ZERO_TOL = 1.0e-12          # largest allowed |D(0) - 1|
+C_INT32_MAX = int(np.iinfo(np.int32).max)  # largest C int, 2^31 - 1
 
-# Region-split thresholds between cudeft.b_mmm and the cancellation-free
-# log-space corner evaluator. In source/structs.c, cudeft zeroes F_2 when
-# k^2 <= SPT_MIN_NORM2 = 1e-12 (k <= 1e-6 h/Mpc), rejects |ln k| > 50 or
-# ln P > 50, and loses digits from 1/u cancellation below u = 1e-4.
-CUDEFT_MIN_U = 1.0e-4              # smallest u = k_s / k_m sent to cudeft
-CUDEFT_MIN_KS = 1.0e-5             # smallest short side k_s [h/Mpc] for cudeft
+# The bounds of region 1 (cudeft.b_mmm) and of region 2 (the form without
+# cancellation); the docstring of the module explains the regions. They
+# keep a margin from the limits of b_mmm in source/structs.c: a side of
+# 1e-6 h/Mpc or less counts as zero (k^2 <= SPT_MIN_NORM2 = 1e-12), and
+# |ln k| > 50 or ln P > 50 is refused. b_mmm also adds two terms of size
+# about v/(2u) P_s P_m that cancel, so its rounding error relative to B
+# grows as 1/u. Region 1 therefore stops at u = 1e-4.
+CUDEFT_MIN_U = 1.0e-4              # smallest u of region 1
+CUDEFT_MIN_KS = 1.0e-5             # region 1 needs k_s above it [h/Mpc]
 LOG_CUDEFT_MIN_KS = float(np.log(CUDEFT_MIN_KS))  # ln(CUDEFT_MIN_KS)
-CUDEFT_MAX_ABS_LOGK = 40.0         # largest |ln k_i| sent to cudeft.b_mmm
-CUDEFT_MAX_TABLE_ABS_LOGK = 48.0   # largest |ln k| in table for cudeft.b_mmm
-CUDEFT_MAX_LOGP = 48.0             # largest ln P sent to cudeft.b_mmm
-CUDEFT_MIN_LOGP = -300.0           # smallest ln P before P_i P_j underflows
-CUDEFT_MIN_LAMBDA = 1.0e-4         # cudeft MIN_LAMBDA lower bound [h/Mpc]
-CUDEFT_MAX_LOG_LAMBDA = 48.0       # upper bound on ln(lambda_cutoff)
-DEFAULT_LAMBDA_CUTOFF = 10.0       # default cutoff passed to cudeft [h/Mpc]
-DEFAULT_BLOCK_SIZE = 65536         # default triangles per evaluation chunk
-DEFAULT_RESAMPLE_MIN_NODES = 256   # minimum uniform ln k nodes when resampling
+CUDEFT_MAX_ABS_LOGK = 40.0         # largest |ln k| of region 1, k in h/Mpc
+CUDEFT_MAX_TABLE_ABS_LOGK = 48.0   # largest |ln k| of a row, for region 1
+CUDEFT_MAX_LOGP = 48.0             # largest ln P of region 1 and of a row
+CUDEFT_MIN_LOGP = -300.0           # smallest ln P of a side of region 1
+CUDEFT_MIN_LAMBDA = 1.0e-4         # Lambda must exceed it [h/Mpc]
+CUDEFT_MAX_LOG_LAMBDA = 48.0       # largest ln Lambda; b_mmm allows 50
+DEFAULT_LAMBDA_CUTOFF = 10.0       # Lambda passed to b_mmm [h/Mpc]
+DEFAULT_BLOCK_SIZE = 65536         # most triangles in one chunk
+DEFAULT_RESAMPLE_MIN_NODES = 256   # fewest rows of a resampled P_lin
 
-# Standard Perturbation Theory F_2 kernel rational coefficients.
-F2_CONST = 5.0 / 7.0               # monopole coefficient in F_2
-F2_QUAD = 2.0 / 7.0                # quadrupole coefficient in F_2
-F2_ML_LEAD = 3.0 / 7.0             # leading squeezed F_2(k_m, k_l) coeff
-LN_TWO = float(np.log(2.0))        # ln(2) prefactor of B_tree
+# F_2(a, b) = 5/7 + (mu/2)(a/b + b/a) + (2/7) mu^2, with mu the cosine of
+# the angle between the vectors a and b (README, section The tree-level
+# formula and four-dimensional table).
+F2_CONST = 5.0 / 7.0               # the constant 5/7 of F_2
+F2_QUAD = 2.0 / 7.0                # 2/7, the factor of mu^2
+F2_ML_LEAD = 3.0 / 7.0             # 3/7 of F_2(k_m, k_l)/u^2 at small u
+LN_TWO = float(np.log(2.0))        # ln 2, of the factor 2 of B_tree
 
 
 # ---------------------------------------------------------------------------
@@ -108,13 +134,17 @@ LN_TWO = float(np.log(2.0))        # ln(2) prefactor of B_tree
 # ---------------------------------------------------------------------------
 
 def _is_finite_real(value) -> bool:
-    """Return True for a finite real scalar that is not a Boolean.
+    """Tell whether a value is one finite real number, and not a bool.
+
+    numbers.Real covers int, float and the number types of NumPy. The test
+    refuses bool and np.bool_, because bool is a subclass of int in Python,
+    so True would count as the number 1.
 
     Arguments:
-      value = candidate scalar value.
+      value = the value, of any type.
 
     Returns:
-      True if value is a finite real non-Boolean number, else False.
+      True for a finite real number that is not a bool, else False.
     """
     return (
         isinstance(value, Real)
@@ -124,43 +154,54 @@ def _is_finite_real(value) -> bool:
 
 
 def _reject_masked(
-    value,      # candidate array-like input
-    name: str,  # argument name used in error messages
+    value,      # the input, of any type
+    name: str,  # its name, for the message of the error
 ) -> None:
-    """Raise ValueError for a NumPy masked array, whose mask asarray drops.
+    """Refuse a masked array of NumPy.
+
+    A masked array marks some of its values as missing. np.asarray and
+    np.array drop the mask and keep the values below it, so the missing
+    values would enter the calculation.
 
     Arguments:
-      value = candidate array-like input.
-      name  = argument name for error reporting.
+      value = the input, of any type.
+      name  = its name, for the message of the error.
 
     Raises:
-      ValueError if value is a NumPy masked array.
+      ValueError if value is a masked array.
     """
     if np.ma.isMaskedArray(value):
         raise ValueError(f"{name} cannot be a masked array.")
 
 
 def _axis(
-    values,                        # coordinate sequence to copy and validate
-    name: str,                     # axis name used in error messages
-    uniform: bool = False,         # True requires uniform node spacing
-    minimum: int = MIN_AXIS_NODES, # smallest permitted node count
+    values,                        # the coordinates [n]
+    name: str,                     # name of the axis, for the errors
+    uniform: bool = False,         # True requires even spacing
+    minimum: int = MIN_AXIS_NODES, # fewest points
 ) -> np.ndarray:
-    """Copy a 1D strictly increasing finite coordinate axis.
+    """Copy and check an axis: 1D, finite and strictly increasing.
+
+    With uniform True, the axis must also be evenly spaced. The test
+    compares it with np.linspace(first, last, n): each point may differ by
+    at most UNIFORM_AXIS_ULP_TOL eps max(1, max |x|), where eps = 2.2e-16
+    is the spacing of doubles near 1. For an axis within [-1, 1] this is
+    64 eps = 1.4e-14.
 
     Arguments:
-      values  = sequence or 1D array of coordinates.
-      name    = axis name for error messages.
-      uniform = if True, verify equal spacing within UNIFORM_AXIS_ULP_TOL eps.
-      minimum = smallest permitted node count.
+      values  = the coordinates: a sequence or a 1D array [n].
+      name    = the name of the axis, for the messages of the errors.
+      uniform = True to require even spacing.
+      minimum = the fewest points.
 
     Returns:
-      new 1D C-contiguous float64 array [n].
+      a new float64 array [n], C-contiguous: its values lie in one block
+      of memory, in the order of the axis.
 
     Raises:
-      ValueError if values is masked, not 1D, shorter than minimum, contains
-      non-finite entries, is not strictly increasing, or fails the uniformity
-      check.
+      ValueError if values is a masked array, is not 1D, has fewer than
+      minimum points, holds a value that is not finite, does not strictly
+      increase, or is not evenly spaced when uniform is True.
     """
     _reject_masked(values, name)
     result = np.array(
@@ -192,22 +233,26 @@ def _axis(
 
 
 def _integer(
-    value,        # candidate integer count
-    name: str,    # count name used in error messages
-    minimum: int, # smallest permitted integer value
+    value,        # the count
+    name: str,    # its name, for the messages of the errors
+    minimum: int, # the smallest allowed value
 ) -> int:
-    """Validate an explicit integer count within the C int32 range.
+    """Check a count: an integer of at least minimum, within a C int.
+
+    Counts reach C code as int, of at most 2^31 - 1 = 2,147,483,647. A
+    float with an integral value, such as 4.0, passes; a bool does not.
 
     Arguments:
-      value   = candidate integer count (int or integral float, not bool).
-      name    = name used in error messages.
-      minimum = smallest permitted value.
+      value   = the count.
+      name    = its name, for the messages of the errors.
+      minimum = the smallest allowed value.
 
     Returns:
-      validated Python int.
+      the count as a Python int.
 
     Raises:
-      ValueError if value is non-integral, below minimum, or above C_INT32_MAX.
+      ValueError if value is not a finite integral number, is a bool, is
+      below minimum, or exceeds C_INT32_MAX.
     """
     if not _is_finite_real(value) or int(value) != value or minimum > value:
         raise ValueError(f"{name} must be an integer of at least {minimum}.")
@@ -217,25 +262,26 @@ def _integer(
 
 
 def _values(
-    values,                 # candidate numerical array
-    shape: tuple[int, ...], # required array shape
-    name: str,              # array name used in error messages
-    positive: bool = False, # True requires every element strictly positive
+    values,                 # the numbers
+    shape: tuple[int, ...], # the required shape
+    name: str,              # name of the array, for the errors
+    positive: bool = False, # True requires every value > 0
 ) -> np.ndarray:
-    """Copy and validate a finite float64 array of declared shape.
+    """Copy and check an array of numbers: its shape, and finite values.
 
     Arguments:
-      values   = array-like numeric values.
-      shape    = expected tuple shape.
-      name     = array name for error messages.
-      positive = if True, refuse any element <= 0.
+      values   = the numbers: an array, or a nested sequence.
+      shape    = the required shape, a tuple.
+      name     = the name of the array, for the messages of the errors.
+      positive = True to require every value > 0.
 
     Returns:
-      new C-contiguous float64 array with shape ``shape``.
+      a new C-contiguous float64 array of the given shape.
 
     Raises:
-      ValueError if masked, wrong shape, non-finite, or non-positive when
-      positive is True.
+      ValueError if values is a masked array, has another shape, holds a
+      value that is not finite, or holds a value <= 0 when positive is
+      True.
     """
     _reject_masked(values, name)
     result = np.array(
@@ -252,20 +298,22 @@ def _values(
 
 
 def _validate_lambda_cutoff(lambda_cutoff) -> float:
-    """Validate the loop-momentum cutoff passed through to cudeft.b_mmm.
+    """Check the cutoff Lambda that prepare passes to cudeft.b_mmm.
 
-    Even though term="0" performs no loop integral, cudeft_check_bispec_request
-    validates lambda > 1e-4 h/Mpc and ln(lambda) <= 50.
+    The term "0" has no loop integral, but cudeft_check_bispec_request of
+    source/structs.c checks the cutoff for every term: Lambda > 1e-4 h/Mpc
+    and ln Lambda <= 50. This function refuses ln Lambda > 48, a margin
+    below that limit.
 
     Arguments:
-      lambda_cutoff = cutoff wavenumber Lambda [h/Mpc].
+      lambda_cutoff = Lambda, the largest loop momentum [h/Mpc].
 
     Returns:
-      validated cutoff as Python float.
+      Lambda as a Python float.
 
     Raises:
-      ValueError if lambda_cutoff is non-finite, <= 1e-4 h/Mpc, or exceeds
-      exp(CUDEFT_MAX_LOG_LAMBDA).
+      ValueError if lambda_cutoff is not a finite real number, is at or
+      below 1e-4 h/Mpc, or has ln Lambda > 48.
     """
     if not _is_finite_real(lambda_cutoff):
         raise ValueError("lambda_cutoff must be a finite real number.")
@@ -284,24 +332,36 @@ def _validate_lambda_cutoff(lambda_cutoff) -> float:
 
 
 def input_hashes(
-    arrays: dict[str, np.ndarray], # named input arrays to digest
-    settings: dict,                # scalar settings and numerical controls
+    arrays: dict[str, np.ndarray], # the arrays, by name
+    settings: dict,                # the settings, for JSON
 ) -> dict[str, str]:
-    """Compute SHA-256 digests of array shapes, dtypes, bytes and controls.
+    """Compute the SHA-256 digests of the inputs, for the key of the cache.
 
-    Matches the exact canonical hashing scheme of CosmoLike Core's
-    ``BiHalofitProducer`` so cache keys and provenance records are directly
-    comparable across bispectrum theory blocks.
+    SHA-256 maps any sequence of bytes to a digest of 256 bits, written as
+    64 hexadecimal digits. Equal inputs give equal digests, and different
+    inputs give different digests in practice. The scheme is that of
+    input_hashes of the block bihalofit of CosmoLike Core, so the records
+    of the two blocks compare directly.
+
+      - An array: the digest of a JSON header with its shape and its type,
+        followed by its bytes in C order. Two arrays with the same bytes
+        and different shapes therefore get different digests.
+      - The settings: the digest of their JSON text with sorted keys, so
+        the order of the keys does not matter.
 
     Arguments:
-      arrays   = mapping from input name to array-like buffer.
-      settings = JSON-serializable dictionary of scalar controls.
+      arrays   = dictionary from a name to an array or a sequence of
+                 numbers.
+      settings = dictionary of the settings: numbers, strings and bools.
 
     Returns:
-      mapping from each sorted array name (plus "settings") to its hex SHA-256.
+      dictionary from each name of arrays, and from "settings", to its
+      digest as a hexadecimal string.
 
     Raises:
-      ValueError if any array is masked or settings contains NaN/Infinity.
+      ValueError if an array is masked, or if settings holds NaN or an
+      infinite number (allow_nan=False).
+      TypeError if settings holds a value that JSON cannot write.
     """
     result = {}
     for name in sorted(arrays):
@@ -321,21 +381,27 @@ def input_hashes(
 
 
 # ---------------------------------------------------------------------------
-# Uniform-in-ln(k) log-linear linear power spectrum matching cudeft
+# The linear spectrum on rows evenly spaced in ln k, by the rule of cudeft
 # ---------------------------------------------------------------------------
 
 def _is_uniform_logk(log_k: np.ndarray) -> bool:
-    """Return True if log_k is evenly spaced within UNIFORM_LOGK_STEP_TOL.
+    """Tell whether ln k increases in equal steps, as cudeft requires.
 
-    Uses the exact row-placement test of check_spectrum in source/structs.c,
-    with half the C tolerance so accepted grids always pass cudeft's check.
+    The test is that of check_spectrum of source/structs.c. With the mean
+    step dk = (ln k[-1] - ln k[0])/(nrows - 1), row i must lie at the place
+    (ln k[i] - ln k[0])/dk = i, within UNIFORM_LOGK_STEP_TOL. This
+    tolerance is half that of the C code, so a table that passes here
+    passes there with a margin.
+
+    Example: np.geomspace(1e-5, 1e3, 256) passes, because its ln k is
+    evenly spaced up to rounding.
 
     Arguments:
-      log_k = 1D strictly increasing finite ln(k) array [nrows].
+      log_k = ln k of the rows, finite and strictly increasing [nrows],
+              with nrows >= 2.
 
     Returns:
-      True if every row sits within UNIFORM_LOGK_STEP_TOL * dk of its uniform
-      position, else False.
+      True if every row lies at its place within the tolerance, else False.
     """
     nrows = log_k.size
     step = (log_k[-1] - log_k[0]) / float(nrows - 1)
@@ -347,23 +413,26 @@ def _is_uniform_logk(log_k: np.ndarray) -> bool:
 
 
 def _prepare_uniform_logk_table(
-    k: np.ndarray,     # strictly increasing positive wavenumbers [h/Mpc] [nk]
-    log_p: np.ndarray, # ln P_lin values, 1D [nk] or 2D [nz, nk]
+    k: np.ndarray,     # increasing wavenumbers [h/Mpc] [nk]
+    log_p: np.ndarray, # ln P_lin: [nk], or [nz, nk]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Ensure the linear spectrum lies on an evenly spaced ln(k) grid.
+    """Put the table of P_lin on rows evenly spaced in ln k, as cudeft needs.
 
-    If ``ln(k)`` is already uniform within ``UNIFORM_LOGK_STEP_TOL`` of its
-    spacing (for example logarithmic grids ``10**np.linspace(...)``), the table
-    is returned without resampling. Otherwise ``ln P`` is linearly interpolated
-    in ``ln k`` onto a uniform grid covering ``[ln k[0], ln k[-1]]``.
+    If ln k is evenly spaced already (_is_uniform_logk), as for
+    10**np.linspace(...), the rows stay as they are. Otherwise np.interp
+    interpolates ln P linearly in ln k onto n = max(nk, 256) rows, evenly
+    spaced from ln k[0] to ln k[-1].
 
     Arguments:
-      k     = 1D strictly increasing positive wavenumber array [nk].
-      log_p = 1D [nk] or 2D [nz, nk] finite array of ln P_lin(k).
+      k     = wavenumbers of the rows, positive and strictly increasing
+              [h/Mpc] [nk].
+      log_p = ln P_lin at the rows, P in (Mpc/h)^3: [nk], or [nz, nk] with
+              one row of the table per redshift.
 
     Returns:
-      tuple ``(log_klin, log_plin)`` where ``log_klin`` is 1D uniform float64
-      [n_uniform] and ``log_plin`` has shape [n_uniform] or [nz, n_uniform].
+      tuple (log_klin, log_plin) of C-contiguous float64 arrays: log_klin
+      evenly spaced [n], and log_plin [n] or [nz, n]. n = nk if the rows
+      stay, else max(nk, 256).
     """
     log_k_in = np.ascontiguousarray(np.log(k), dtype=np.float64)
     if _is_uniform_logk(log_k_in):
@@ -381,6 +450,7 @@ def _prepare_uniform_logk_table(
     if 1 == log_p.ndim:
         log_plin = np.interp(log_klin, log_k_in, log_p)
         return log_klin, np.ascontiguousarray(log_plin, dtype=np.float64)
+    # One iteration: the table of one redshift, row of log_p.
     nz = log_p.shape[0]
     log_plin_2d = np.empty((nz, n_uniform), dtype=np.float64, order="C")
     for row in range(nz):
@@ -389,23 +459,43 @@ def _prepare_uniform_logk_table(
 
 
 class _LogLinearSpectrum:
-    """Piecewise-linear ln P(ln k) table matching cudeft_spectrum_logp.
+    """P_lin between its rows: a straight line of ln P against ln k.
 
-    Between rows ``i`` and ``i + 1``, ``ln P`` is linear in ``ln k`` with slope
-    ``(log_plin[i + 1] - log_plin[i]) / dk``. Outside the table, the first and
-    last intervals continue as straight lines (power laws in k).
+    This is the rule of cudeft_spectrum_logp of source/structs.c, with the
+    same logk0, dk, max_idx and slopes. Between rows i and i + 1, ln P is
+    linear in ln k with the slope (log_plin[i + 1] - log_plin[i])/dk.
+    Beyond the table, the first and the last line continue, so P_lin
+    continues as a power law of k. The C code computes offset*slope + ln P
+    with fma, one rounding instead of two, so the two can differ in the last
+    bit.
+
+    The interval of a point comes from arithmetic, not from a search:
+    x = ln k - logk0, and i = floor(x/dk), clamped to 0 ... max_idx.
+    Example: logk0 = -9 and dk = 1. ln k = -3.4 gives x = 5.6, the interval
+    5, and ln P = log_plin[5] + 0.6 slopes[5]. ln k = -12 gives x = -3, the
+    interval 0, and ln P = log_plin[0] - 3 slopes[0].
     """
 
     def __init__(
         self,
-        log_klin: np.ndarray, # uniform increasing ln(k) grid [nrows]
-        log_plin: np.ndarray, # ln P_lin(k) at log_klin, P in (Mpc/h)^3 [nrows]
+        log_klin: np.ndarray, # ln k of the rows, evenly spaced [nrows]
+        log_plin: np.ndarray, # ln P_lin at the rows [nrows]
     ) -> None:
-        """Store table spacings, per-interval slopes and cudeft bounds check.
+        """Keep the rows, the step, the slopes and the test of the bounds.
+
+        The attributes:
+          log_klin, log_plin  = ln k and ln P of the rows [nrows];
+          logk0               = ln k of row 0;
+          dk, inv_dk          = the step of ln k, and 1/dk;
+          max_idx             = nrows - 2, the last interval;
+          slopes              = d ln P/d ln k of each interval [nrows - 1];
+          table_ok_for_cudeft = True if cudeft.b_mmm accepts the table,
+                                with a margin.
 
         Arguments:
-          log_klin = 1D uniform increasing float64 ln(k) array [nrows >= 2].
-          log_plin = 1D finite float64 ln P(k) array [nrows].
+          log_klin = ln k of the rows, k in h/Mpc, evenly spaced and
+                     increasing [nrows], with nrows >= 2.
+          log_plin = ln P_lin at the rows, P in (Mpc/h)^3, finite [nrows].
         """
         self.log_klin = np.ascontiguousarray(log_klin, dtype=np.float64)
         self.log_plin = np.ascontiguousarray(log_plin, dtype=np.float64)
@@ -418,21 +508,25 @@ class _LogLinearSpectrum:
             (self.log_plin[1:] - self.log_plin[:-1]) * self.inv_dk,
             dtype=np.float64,
         )
-        # Table-level validity for cudeft_check_bispec_request: every row must
-        # satisfy |ln k| <= 50 and ln P <= 50 (we enforce a 48 safety margin).
+        # check_spectrum of source/structs.c refuses a row with |ln k| > 50
+        # or ln P > 50. This test uses 48, a margin below these limits.
         self.table_ok_for_cudeft = (
             CUDEFT_MAX_TABLE_ABS_LOGK >= float(np.max(np.abs(self.log_klin)))
             and CUDEFT_MAX_LOGP >= float(np.max(self.log_plin))
         )
 
     def eval_logp(self, logk: np.ndarray) -> np.ndarray:
-        """Evaluate ln P(k) matching cudeft_spectrum_logp in source/structs.c.
+        """Evaluate ln P(k) by the rule of cudeft_spectrum_logp.
+
+        np.floor and np.clip work on floats. The cast to np.intp, the
+        integer type of NumPy for indices, comes after the clamp, so a k far
+        outside the table cannot overflow the integer.
 
         Arguments:
-          logk = array of ln(k) query points, k in h/Mpc.
+          logk = ln k of the points, k in h/Mpc, an array of any shape.
 
         Returns:
-          float64 array of ln P(k) with the same shape as logk.
+          ln P(k), P in (Mpc/h)^3, a float64 array of the shape of logk.
         """
         x = logk - self.logk0
         idx = np.clip(
@@ -444,28 +538,46 @@ class _LogLinearSpectrum:
 
     def eval_logp_and_diff(
         self,
-        logk: np.ndarray,       # ln(k_m) query points [n]
-        delta_logk: np.ndarray, # nonnegative step ln(1 + u * v) [n]
+        logk: np.ndarray,       # ln k_m [n]
+        delta_logk: np.ndarray, # delta = ln(k_l/k_m) = ln(1 + u v) >= 0 [n]
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Evaluate ln P(k_m) and ln P(k_m * e^{delta}) without cancellation.
+        """Evaluate ln P(k_m) and ln P(k_l) - ln P(k_m), with k_l = k_m e^delta.
 
-        When ``logk`` and ``logk + delta_logk`` fall in the same linear segment
-        (including both extrapolating below row 0 or above the last row), the
-        difference is ``slope[i_m] * delta_logk`` directly, avoiding subtraction
-        of large nearly equal logarithms when ``u -> 0``. When the step crosses
-        one or more table knots ``i_l > i_m``, the exact piecewise-linear sum
-        across the boundary preserves full precision even when ``delta_logk``
-        is tiny and straddles a knot.
+        For a squeezed triangle, delta = ln(1 + u v) is about u v and tiny.
+        The difference of two logarithms of size about 10 would then keep
+        few digits: at u v = 1e-10 the difference is about 1e-10, and the
+        rounding error of each logarithm about 1e-15. The code builds the
+        difference from delta and the slopes instead. A knot is the ln k of
+        a row, the end of an interval.
+
+          - Same interval. When k_m and k_l lie in the same interval, also
+            when both lie beyond the first or the last row,
+            dln_p = slope[i_m] delta.
+          - Across knots. When k_l lies in a later interval i_l > i_m, the
+            line runs from k_m to the end of interval i_m, along the rows
+            from row i_m + 1 to row i_l, and then to k_l:
+
+              dln_p = (log_plin[i_l] - log_plin[i_m + 1])
+                      + (dk - offset_m) slope[i_m] + offset_l slope[i_l],
+
+            where offset_m and offset_l are the distances in ln k of k_m and
+            k_l past the start of their intervals. For i_l = i_m + 1 the
+            first bracket is exactly 0, and the other two terms are small
+            when delta is small.
+
+        Example: logk0 = 0 and dk = 1. ln k_m = 2.9 and delta = 0.2 give
+        i_m = 2, offset_m = 0.9, i_l = 3 and offset_l = 0.1, so
+        dln_p = 0.1 slope[2] + 0.1 slope[3].
 
         Arguments:
-          logk       = 1D float64 array of ln(k_m) [n].
-          delta_logk = 1D nonnegative float64 array of ln(k_l / k_m) [n].
+          logk       = ln k_m, k_m in h/Mpc [n].
+          delta_logk = delta = ln(k_l/k_m), at least 0 [n].
 
         Returns:
-          tuple ``(log_pm, dln_p, slope_m)`` of 1D float64 arrays [n]:
+          tuple (log_pm, dln_p, slope_m) of float64 arrays [n]:
             log_pm  = ln P(k_m);
             dln_p   = ln P(k_l) - ln P(k_m);
-            slope_m = local slope d(ln P)/d(ln k) in the cell of k_m.
+            slope_m = d ln P/d ln k in the interval of k_m.
         """
         x_m = logk - self.logk0
         i_m = np.clip(
@@ -477,9 +589,10 @@ class _LogLinearSpectrum:
         slope_m = self.slopes[i_m]
         log_pm = self.log_plin[i_m] + offset_m * slope_m
 
-        # Since delta_logk >= 0, k_l >= k_m so i_l >= i_m always. Computing the
-        # cell shift from offset_m + delta_logk avoids adding tiny delta_logk
-        # to a large x_m.
+        # i_l >= i_m, because delta >= 0. The shift of the interval comes
+        # from offset_m + delta, which is small, so the tiny delta is not
+        # added to the large x_m. The clamps keep i_l in 0 ... max_idx, so a
+        # k_l beyond the last row stays on the last line.
         raw_shift = np.floor((offset_m + delta_logk) * self.inv_dk)
         shift = np.clip(raw_shift, 0.0, float(self.max_idx)).astype(np.intp)
         i_l = np.minimum(i_m + shift, self.max_idx)
@@ -493,10 +606,11 @@ class _LogLinearSpectrum:
             il_c = i_l[crossed]
             off_c = offset_m[crossed]
             d_to_next_knot = self.dk - off_c
-            # offset_l is the exact distance past knot il_c:
-            #   (offset_m + delta_logk) - (i_l - i_m) * dk.
-            # Subtracting (i_l - i_m) * dk from off_c first keeps the small
-            # delta_logk term accurate when i_l == i_m + 1.
+            # d_to_next_knot is the distance from k_m to the end of interval
+            # i_m. offset_l is the distance of k_l past knot i_l:
+            #   (offset_m + delta) - (i_l - i_m) dk.
+            # Subtracting (i_l - i_m) dk from off_c first keeps the small
+            # delta accurate when i_l = i_m + 1.
             offset_l = (off_c - (il_c - im_c) * self.dk) + delta_logk[crossed]
             dln_p[crossed] = (
                 (self.log_plin[il_c] - self.log_plin[im_c + 1])
@@ -507,60 +621,79 @@ class _LogLinearSpectrum:
 
 
 # ---------------------------------------------------------------------------
-# Producer class
+# The producer
 # ---------------------------------------------------------------------------
 
 class TreeBispectrumProducer:
-    """Build and cache 4D tree-level matter bispectrum tables via cudeft.
+    """Compute and cache the table of ln B_tree on the axes (z, ln r, ln u, v).
 
-    The producer retains the uniform output coordinates ``(z, logk, logu, v)``
-    and a one-entry SHA-256 cache of the most recently prepared table. Edits to
-    public axes or numeric controls between calls are detected and re-validated
-    before any calculation runs.
+    The producer keeps the four axes, the settings, the geometry of the
+    triangles (_triangle_geometry), and the last table that prepare
+    computed, with its key: a cache of one entry. prepare checks the
+    settings and the axes again at each call, so a change of an attribute
+    after __init__ is checked before any calculation.
 
-    Two redshift-evolution modes are supported:
-      - ``"factorized"`` (default): evaluate ``ln B_tree(0, r, u, v)`` once at
-        ``z = 0`` and broadcast ``ln B(z) = ln B(0) + 4 ln D(z)`` using the
-        supplied linear growth table ``D(z)``.
-      - ``"evolving"``: evaluate ``ln B_tree`` independently on each output
-        redshift slice using ``P_lin(k, z)`` interpolated in ``ln P`` vs ``z``.
+    Two modes of the dependence on redshift, growth_mode (README, section
+    How the table is filled):
+      - "factorized", the default: one slice ln B_tree(0, r, u, v) at z = 0,
+        then ln B(z) = ln B(0) + 4 ln D(z), with the growth factor D(z) of
+        the inputs. It is exact when the growth does not depend on k.
+      - "evolving": each slice from its own P_lin(k, z), interpolated in
+        ln P linearly in z between the background redshifts. It keeps a
+        dependence of the growth on k, such as that of massive neutrinos,
+        and costs one slice per redshift.
+
+    Thread safety: one thread at a time per producer, because prepare
+    changes its attributes.
     """
 
     def __init__(
         self,
-        z=None,                              # uniform output redshifts [nz]
-        logk=None,                           # uniform ln(r) middle sides [nk]
-        logu=None,                           # uniform ln(u) side ratios [nu]
-        v=None,                              # uniform (long - mid)/short [nv]
-        boost: int = 1,                      # C table upsampling factor (>= 1)
-        domain: str = "error",               # "error" or "clamp" out-of-grid
-        block_size: int = DEFAULT_BLOCK_SIZE,# triangles per evaluation chunk
-        lambda_cutoff: float = DEFAULT_LAMBDA_CUTOFF,  # cudeft cutoff [h/Mpc]
+        z=None,                              # z axis [nz], or None
+        logk=None,                           # ln r axis [nk], or None
+        logu=None,                           # ln u axis [nu], or None
+        v=None,                              # v axis [nv], or None
+        boost: int = 1,                      # boost of the table, >= 1
+        domain: str = "error",               # "error" or "clamp"
+        block_size: int = DEFAULT_BLOCK_SIZE,# most triangles in one chunk
+        lambda_cutoff: float = DEFAULT_LAMBDA_CUTOFF,  # Lambda [h/Mpc]
         growth_mode: str = "factorized",     # "factorized" or "evolving"
     ) -> None:
-        """Validate the uniform 4D output axes and store evaluation settings.
+        """Check the four axes of the table and the settings, and keep them.
+
+        Side effects: sets the attributes z, logk, logu, v (checked copies),
+        boost, block_size, domain, growth_mode and lambda_cutoff, and the
+        records of the check (_checked_axis_objects, _checked_axes). The
+        caches _latest_cache and _geometry start empty, as None.
 
         Arguments:
-          z             = uniform output redshift array [nz], z >= 0. None
-                          selects 49 nodes on [0.0, 3.1].
-          logk          = uniform ln(r) array [nk], r in h/Mpc. None selects
-                          193 nodes on [-18.0, 12.0].
-          logu          = uniform ln(u) array [nu], u = k_s / k_m <= 1. None
-                          selects 97 nodes on [-24.0, 0.0].
-          v             = uniform v array [nv] in [0, 1]. None selects 33 nodes
-                          on [0.0, 1.0].
-          boost         = integer refinement factor forwarded to CosmoLike's C
-                          table reader (>= 1; default 1).
-          domain        = out-of-domain query policy: "error" or "clamp".
-          block_size    = maximum triangles passed in each cudeft.b_mmm or
-                          corner-evaluation chunk (>= 1).
-          lambda_cutoff = loop-momentum cutoff passed to cudeft.b_mmm [h/Mpc],
-                          strictly above 1e-4 h/Mpc.
-          growth_mode   = "factorized" (scale z = 0 table by D(z)^4) or
-                          "evolving" (evaluate per-z P_lin(k, z)).
+          z             = redshifts of the table, evenly spaced, z >= 0 [nz].
+                          None gives 49 points on [0, 3.1].
+          logk          = ln r, with r = k_m in h/Mpc, evenly spaced [nk].
+                          None gives 193 points on [-18, 12].
+          logu          = ln u, with u = k_s/k_m <= 1, evenly spaced [nu].
+                          None gives 97 points on [-24, 0].
+          v             = v = (k_l - k_m)/k_s in [0, 1], evenly spaced [nv].
+                          None gives 33 points on [0, 1].
+          boost         = the factor by which the table reader of CosmoLike
+                          refines the table, at least 1. The producer only
+                          stores it in the product, and checks that each
+                          refined axis fits a C int.
+          domain        = what the table reader of CosmoLike does with a
+                          point outside the table: "error" refuses it,
+                          "clamp" takes the value at the edge. The producer
+                          only stores it, as clamp = 0 or 1.
+          block_size    = the most triangles in one call of cudeft.b_mmm or
+                          of _eval_corner_chunk, at least 1. It bounds the
+                          size of the temporary arrays.
+          lambda_cutoff = the cutoff Lambda passed to cudeft.b_mmm [h/Mpc],
+                          above 1e-4 and with ln Lambda <= 48. The term "0"
+                          does not use it, but b_mmm checks it.
+          growth_mode   = "factorized" or "evolving" (see the class).
 
         Raises:
-          ValueError for invalid axes, counts, domain, cutoff or growth_mode.
+          ValueError for an invalid axis, count, domain, cutoff or
+          growth_mode.
         """
         if z is None:
             z = np.linspace(
@@ -613,16 +746,27 @@ class TreeBispectrumProducer:
             logu=logu,
             v=v,
         )
+        # The records of the check: the four array objects and their
+        # fingerprint. prepare compares both to find a change of an axis.
+        # _latest_cache will hold (key, result) of the last table, and
+        # _geometry (key, geometry) of the last axes.
         self._checked_axis_objects = (self.z, self.logk, self.logu, self.v)
         self._checked_axes = self._axis_key()
         self._latest_cache = None
         self._geometry = None
 
     def _axis_key(self) -> tuple:
-        """Fingerprint the public axes and boost to detect in-place edits.
+        """Return a fingerprint of boost and of the four axes.
+
+        prepare compares it with the fingerprint of the last check. It finds
+        a change in place, such as producer.z[0] = 0.5, which keeps the same
+        array object. boost is part of the fingerprint, because
+        _validated_axes checks boost (n - 1) + 1 against the range of a C
+        int.
 
         Returns:
-          hashable tuple of boost and each axis's shape, dtype and raw bytes.
+          tuple (boost, ((shape, dtype, bytes) of z, logk, logu and v)),
+          which Python can compare and hash.
         """
         return (
             self.boost,
@@ -634,23 +778,31 @@ class TreeBispectrumProducer:
 
     def _validated_axes(
         self,
-        z,    # candidate redshift axis
-        logk, # candidate ln(r) axis
-        logu, # candidate ln(u) axis
-        v,    # candidate v axis
+        z,    # the z axis
+        logk, # the ln r axis
+        logu, # the ln u axis
+        v,    # the v axis
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Validate all four uniform 4D baseline axes.
+        """Check the four axes of the table, and return copies.
+
+        Each axis is 1D, finite, strictly increasing, evenly spaced and has
+        at least 4 points (_axis). Besides:
+          - z[0] >= 0, and ln u <= 0, so u <= 1;
+          - v lies in [0, 1];
+          - exp of the first and the last ln r and ln u is finite and
+            positive, so u > 0 on the whole axis;
+          - boost (n - 1) + 1 fits a C int for each axis: the reader of
+            CosmoLike refines an axis of n points to a denser one of
+            boost (n - 1) + 1 points.
 
         Arguments:
-          z, logk, logu, v = candidate 1D uniform coordinate arrays.
+          z, logk, logu, v = the four axes: sequences or 1D arrays.
 
         Returns:
-          tuple ``(z, logk, logu, v)`` of newly owned C-contiguous float64
-          arrays.
+          tuple (z, logk, logu, v) of new C-contiguous float64 arrays.
 
         Raises:
-          ValueError if any axis fails uniformity, bounds, positivity or C
-          int32 index range checks.
+          ValueError if an axis fails a check.
         """
         z_arr = _axis(values=z, name="baseline z", uniform=True)
         logk_arr = _axis(values=logk, name="baseline logk", uniform=True)
@@ -672,17 +824,35 @@ class TreeBispectrumProducer:
         return z_arr, logk_arr, logu_arr, v_arr
 
     def _triangle_geometry(self) -> dict:
-        """Precompute and cache triangle shape factors on ``(logk, logu, v)``.
+        """Compute, once per set of axes, the triangles and the two regions.
 
-        All angular quantities (``cos_sm``, ``cos_sl``, ``k2_theta``,
-        ``reg_sm``, ``reg_sl``, ``f2_ml_over_u2``, ``ln(1 + u v)``,
-        ``ln(1 + u)``) depend only on the ``(nu, nv)`` shape plane, which has
-        only ``97 * 33 = 3,201`` entries on the default grid. The static
-        geometric split separating candidate ``cudeft.b_mmm`` triangles from
-        the squeezed/IR/UV corner is also precomputed once per grid.
+        The shape of a triangle depends on u and v only, not on r. The angle
+        and the factors of F_2 therefore form arrays on the plane [nu, nv],
+        of 97 x 33 = 3,201 points with the defaults. The function also
+        splits the points [nk, nu, nv] of a slice by their sides into the
+        candidates of region 1 and the others (the docstring of the module).
+        _eval_tree_slice adds the tests of ln P, which depend on the
+        spectrum.
+
+        The cache. self._geometry holds (key, geometry), with the key from
+        the bytes of logk, logu and v. A call with the same axes returns the
+        stored dictionary.
+
+        Side effects: sets self._geometry.
 
         Returns:
-          dictionary of cached 1D/2D shape arrays and static index partitions.
+          dictionary of
+            nk, nu, nv, nuv = nu nv, ntri = nk nu nv: the counts;
+            logu_uv, u_uv, v_uv: ln u, u and v at each point of the plane
+              [nuv];
+            delta_logk_uv: ln(1 + u v) = ln(k_l/k_m) [nuv];
+            log1p_u_uv: ln(1 + u) = ln((k_m + k_s)/k_m) [nuv];
+            k2_theta_uv: the angle theta between k_m and k_s [rad] [nuv];
+            reg_sm_uv, reg_sl_uv, f2_ml_over_u2_uv: the factors of F_2
+              (step 3 of the code) [nuv];
+            geom_physical_indices, geom_corner_indices: the flat indices
+              (ik nu + iu) nv + iv of the candidates of region 1 and of the
+              other points, ntri indices together.
         """
         key = tuple(
             (axis.shape, axis.dtype.str, axis.tobytes())
@@ -697,7 +867,12 @@ class TreeBispectrumProducer:
         nv = self.v.size
         nuv = nu * nv
 
-        # Shape plane [nu, nv] with v varying fastest (C order).
+        # --- 1. THE PLANE OF SHAPES [nu, nv] ---
+        # v runs fastest, as in the table. np.broadcast_to repeats ln u along
+        # v, and v along ln u, as read-only views without copies.
+        # np.log1p(x) = ln(1 + x) keeps its digits for small x, where 1 + x
+        # would round: delta_logk_2d = ln(k_l/k_m) and
+        # log1p_u_2d = ln((k_m + k_s)/k_m).
         logu_2d = np.broadcast_to(self.logu[:, None], (nu, nv))
         v_2d = np.broadcast_to(self.v[None, :], (nu, nv))
         u_2d = np.exp(logu_2d)
@@ -706,23 +881,32 @@ class TreeBispectrumProducer:
         delta_logk_2d = np.log1p(uv_2d)
         log1p_u_2d = np.log1p(u_2d)
 
-        # In cudeft's convention k3 = -k1 - k2 with k1 = k_m = r,
-        # k2 = k_s = u * r, k3 = k_l = r * (1 + u * v):
+        # --- 2. THE ANGLE ---
+        # b_mmm closes the triangle with k3 = -k1 - k2. With k1 = k_m = r,
+        # k2 = k_s = u r and |k3| = k_l = (1 + u v) r,
         #   k3^2 = k1^2 + k2^2 + 2 k1 k2 cos(theta)
-        # gives the exact cancellation-free cosine between k_s and k_m:
-        #   cos_sm = v + 0.5 * u * (v^2 - 1).
+        # gives the cosine of the angle theta between k_s and k_m, with no
+        # cancellation:
+        #   cos_sm = v + 0.5 u (v^2 - 1).
+        # Example: u = 1 and v = 0, the equilateral triangle, give
+        # cos_sm = -1/2 and theta = 2 pi/3. np.clip keeps a cosine that
+        # rounding puts just outside [-1, 1] from giving NaN in np.arccos.
         v_sq = v_2d * v_2d
         cos_sm = v_2d + 0.5 * u_2d * (v_sq - 1.0)
         k2_theta = np.arccos(np.clip(cos_sm, -1.0, 1.0))
 
-        # Cancellation-free squeezed-limit factorization of F_2(k_s, k_m),
-        # F_2(k_s, k_l) and F_2(k_m, k_l) / u^2:
-        #   F_2(k_s, k_m) = reg_sm + v / (2 u)
-        #   F_2(k_s, k_l) = reg_sl - v / (2 u)
-        #   F_2(k_m, k_l) = u^2 * f2_ml_over_u2
-        # Factoring u^2 out of F_2(k_m, k_l) evaluates F_2(k_m, k_l) * P_l/P_s
-        # as f2_ml_over_u2 * exp(2 ln u + ln P_l - ln P_s), preventing
-        # premature u^2 underflow and exp(ln P_l - ln P_s) overflow.
+        # --- 3. THE FACTORS OF F_2 ---
+        # The three kernels in a form that stays finite as u -> 0:
+        #   F_2(k_s, k_m) = reg_sm + v/(2u),
+        #   F_2(k_s, k_l) = reg_sl - v/(2u),
+        #   F_2(k_m, k_l) = u^2 f2_ml_over_u2.
+        # _eval_corner_chunk combines the two terms v/(2u). It computes
+        # F_2(k_m, k_l) P_l/P_s as f2_ml_over_u2 exp(2 ln u + ln P_l - ln P_s),
+        # so neither u^2 underflows nor P_l/P_s overflows alone.
+        #   - cos_sl is the cosine between k_s and k_l.
+        #   - delta_tilde = (1 + cos_ml)/u^2, with cos_ml the cosine between
+        #     k_m and k_l. cos_ml -> -1 as u -> 0, and delta_tilde stays
+        #     finite.
         cos_sl = -(v_2d + 0.5 * u_2d * (1.0 + v_sq)) / one_plus_uv
         delta_tilde = 0.5 * (1.0 - v_sq) / one_plus_uv
         f2_ml_over_u2 = (
@@ -745,11 +929,18 @@ class TreeBispectrumProducer:
             + F2_QUAD * cos_sl * cos_sl
         )
 
-        # Static geometric partition of the 3D grid [nk, nu, nv].
-        # Physical candidates must satisfy u >= 1e-4, k_s > 1e-5 h/Mpc, and
-        # |ln k_1|, |ln k_2|, |ln k_3|, |ln(k_1 + k_2)| <= 40. Checking
-        # ln(k_1 + k_2) = ln r + ln(1 + u) bounds cudeft's check_continuation
-        # upper momentum k_last = max(k_1 + k_2).
+        # --- 4. THE TWO REGIONS, BY THE SIDES ---
+        # The candidates of region 1 have u >= 1e-4, k_s > 1e-5 h/Mpc, and
+        # |ln k| <= 40 for k_m, k_s, k_l and k_m + k_s. The ln k of the sides
+        # are arrays [nk, nu, nv], from ln r [nk, 1, 1] and the plane
+        # [1, nu, nv] by broadcasting. ln(k_m + k_s) = ln r + ln(1 + u) is
+        # the largest momentum that check_continuation of source/structs.c
+        # reads for the term "0", the largest k1 + k2.
+        #
+        # ravel(order="C") flattens the mask in the order of the table, and
+        # np.flatnonzero gives the indices of its True values. Example with
+        # the defaults: nuv = 3,201, so the flat index 6,403 is ik = 2,
+        # iu = 0 and iv = 1.
         logk_m_3d = self.logk[:, None, None]
         logk_s_3d = logk_m_3d + logu_2d[None, :, :]
         logk_l_3d = logk_m_3d + delta_logk_2d[None, :, :]
@@ -767,6 +958,7 @@ class TreeBispectrumProducer:
         geom_physical_indices = np.flatnonzero(geom_physical_flat)
         geom_corner_indices = np.flatnonzero(~geom_physical_flat)
 
+        # Each array of the plane is stored flat [nuv], at iu nv + iv.
         geom = {
             "nk": nk,
             "nu": nu,
@@ -794,33 +986,50 @@ class TreeBispectrumProducer:
 
     def _eval_corner_chunk(
         self,
-        spec: _LogLinearSpectrum, # log-linear power spectrum table
-        geometry: dict,           # cached triangle geometry
-        flat_indices: np.ndarray, # flat indices into [nk, nu, nv]
+        spec: _LogLinearSpectrum, # P_lin of this redshift
+        geometry: dict,           # the result of _triangle_geometry
+        flat_indices: np.ndarray, # triangles of the slice [n]
     ) -> np.ndarray:
-        """Evaluate ln B_tree on corner triangles in log space.
+        """Compute ln B_tree of region 2, with the form without cancellation.
 
-        Computes the exact tree-level bispectrum
+        With P_s, P_m and P_l the spectra at the three sides, and
+        Delta = ln P_l - ln P_m:
 
             ln B_tree = ln 2 + ln P_s + ln P_m + ln(bracket),
-            bracket   = reg_sm + reg_sl * exp(dlnP)
-                        - 0.5 * v * expm1(dlnP) / u
-                        + (F_2(k_m, k_l) / u^2) * exp(2 ln u + ln P_l - ln P_s)
+            bracket   = reg_sm + reg_sl e^Delta - (v/2) (e^Delta - 1)/u
+                        + f2_ml_over_u2 e^(2 ln u + ln P_l - ln P_s).
 
-        using the exact same log-linear power table as ``cudeft.b_mmm``.
+        This is B_tree = 2 [F_2(s, m) P_s P_m + F_2(s, l) P_s P_l +
+        F_2(m, l) P_m P_l] with P_s P_m factored out (README, FAQ: How does
+        cudeft_bispectrum handle ultra-squeezed triangles?):
+          - F_2(s, m) = reg_sm + v/(2u) and F_2(s, l) = reg_sl - v/(2u).
+            Their two terms v/(2u) combine into -(v/2) (e^Delta - 1)/u,
+            which stays finite as u -> 0.
+          - np.expm1(x) = e^x - 1 keeps its digits for small x, and Delta
+            comes from eval_logp_and_diff, without the difference of two
+            large logarithms.
+          - F_2(m, l) = u^2 f2_ml_over_u2 vanishes as u^2. The factor u^2
+            goes into the exponential with P_l/P_s, so neither underflows
+            or overflows alone.
+
+        The spectra come from the same table and rule as in cudeft.b_mmm.
 
         Arguments:
-          spec         = uniform log-linear power spectrum table.
-          geometry     = cached output of ``_triangle_geometry()``.
-          flat_indices = 1D intp array of flat triangle indices in [0, ntri).
+          spec         = the table of P_lin of this redshift.
+          geometry     = the dictionary of _triangle_geometry.
+          flat_indices = flat indices (ik nu + iu) nv + iv of triangles of
+                         the slice, each in [0, ntri) [n].
 
         Returns:
-          1D float64 array of ln B_tree for each triangle in flat_indices.
+          ln B_tree, B in (Mpc/h)^6, a float64 array [n].
 
         Raises:
-          ValueError if any triangle produces a non-finite or non-positive
-          bispectrum.
+          ValueError if the bracket is not finite or not positive, so that
+          ln B does not exist, or if ln B is not finite.
         """
+        # The triangles: ik = index // nuv is the row of ln r, and
+        # index % nuv the point of the plane. The spectra at the three
+        # sides: k_m = r, k_s = u r, and k_l from Delta.
         nuv = geometry["nuv"]
         k_idx = flat_indices // nuv
         uv_idx = flat_indices % nuv
@@ -841,9 +1050,11 @@ class TreeBispectrumProducer:
         log_pl = log_pm + dln_p
         log_ps = spec.eval_logp(logk=logk_m + logu_c)
 
-        # (P_m - P_l) / (u * P_m) = -expm1(dlnP) / u; at u == 0 the limit is
-        # -slope_m * v. The guard denominator avoids division by zero inside
-        # np.where.
+        # expm1_over_u = (e^Delta - 1)/u. Its limit at u = 0 is v times the
+        # slope at k_m, because Delta = slope ln(1 + u v), about slope u v.
+        # The check of the axes (_validated_axes) keeps u > 0, so this
+        # branch is a guard. safe_u keeps the branch that np.where does not
+        # keep from dividing by zero.
         zero_u = 0.0 == u_c
         safe_u = np.where(zero_u, 1.0, u_c)
         expm1_over_u = np.where(
@@ -872,29 +1083,40 @@ class TreeBispectrumProducer:
 
     def _eval_tree_slice(
         self,
-        spec: _LogLinearSpectrum, # log-linear power spectrum for one redshift
-        geometry: dict,           # cached triangle geometry
-        out_slice: np.ndarray,    # 1D output buffer of length nk * nu * nv
+        spec: _LogLinearSpectrum, # P_lin of this redshift
+        geometry: dict,           # the result of _triangle_geometry
+        out_slice: np.ndarray,    # output: ln B of the slice [nk nu nv]
     ) -> tuple[int, int]:
-        """Fill one 3D ``(nk, nu, nv)`` slice of ``ln B_tree``.
+        """Fill one slice [nk, nu, nv] of the table: ln B_tree at one z.
 
-        Splits the slice into physical triangles evaluated by
-        ``cudeft.b_mmm(..., term="0")`` and corner triangles evaluated by the
-        cancellation-free log-space formula, both in bounded chunks of
-        ``self.block_size``.
+        The steps:
+          1. The regions. If the table of P_lin fails the bounds of b_mmm
+             (table_ok_for_cudeft), every triangle goes to region 2.
+             Otherwise a candidate of _triangle_geometry stays in region 1
+             if ln P lies in [-300, 48] at its three sides and ln P <= 48 at
+             k_m + k_s. The other candidates join region 2.
+          2. Region 1: cudeft.b_mmm(..., term="0"), in chunks.
+          3. Region 2: _eval_corner_chunk, in chunks.
+        A chunk holds at most block_size triangles, which bounds the size of
+        the temporary arrays. Each triangle belongs to one region, so each
+        value of the slice is written once.
 
         Arguments:
-          spec      = uniform log-linear power spectrum at this redshift.
-          geometry  = cached output of ``_triangle_geometry()``.
-          out_slice = 1D float64 buffer [nk * nu * nv] written in place.
+          spec      = the table of P_lin of this redshift.
+          geometry  = the dictionary of _triangle_geometry.
+          out_slice = output: ln B_tree, B in (Mpc/h)^6, written in place,
+                      float64 [nk nu nv]. It may be a view into the table of
+                      all redshifts.
 
         Returns:
-          tuple ``(n_cudeft, n_corner)`` giving the counts evaluated by
-          ``cudeft.b_mmm`` and by the corner evaluator.
+          tuple (n_cudeft, n_corner): the numbers of triangles of region 1
+          and of region 2.
 
         Raises:
-          ValueError if any triangle yields a non-finite or non-positive B_tree.
+          ValueError if a value of B_tree is not finite or not positive, or
+          if cudeft.b_mmm refuses the request.
         """
+        # --- 1. THE REGIONS ---
         nuv = geometry["nuv"]
         ntri = geometry["ntri"]
         if not spec.table_ok_for_cudeft:
@@ -906,9 +1128,12 @@ class TreeBispectrumProducer:
                 phys_indices = cand
                 corner_indices = geometry["geom_corner_indices"]
             else:
-                # Verify that every side (and k_1 + k_2 for check_continuation)
-                # has ln P inside [CUDEFT_MIN_LOGP, CUDEFT_MAX_LOGP] so
-                # cudeft.b_mmm neither rejects the table nor underflows P_i P_j.
+                # The tests of ln P, which depend on the spectrum. ln P of
+                # each side lies in [CUDEFT_MIN_LOGP, CUDEFT_MAX_LOGP], so
+                # that no product P_i P_j underflows. ln P <= CUDEFT_MAX_LOGP
+                # at k_m + k_s, the largest momentum that check_continuation
+                # of source/structs.c reads, so that b_mmm does not refuse
+                # the table there. power_ok holds one bool per candidate.
                 k_cand = cand // nuv
                 uv_cand = cand % nuv
                 logk_m_cand = self.logk[k_cand]
@@ -940,7 +1165,12 @@ class TreeBispectrumProducer:
                         (geometry["geom_corner_indices"], extra_corner)
                     )
 
-        # Region (a): physical triangles evaluated directly by cudeft.b_mmm.
+        # --- 2. REGION 1, WITH cudeft.b_mmm ---
+        # One iteration: one chunk, phys_indices[start:stop]. It decodes the
+        # row ik = index // nuv and the point of the plane index % nuv, and
+        # calls b_mmm with k1 = k_m = r, k2 = k_s = u r and the angle theta
+        # between them. It writes ln B into out_slice at the same indices.
+        # device="cpu": b_mmm runs on the processor.
         phys_count = phys_indices.size
         for start in range(0, phys_count, self.block_size):
             stop = min(start + self.block_size, phys_count)
@@ -967,7 +1197,10 @@ class TreeBispectrumProducer:
                 )
             out_slice[chunk] = np.log(b_values)
 
-        # Region (b): squeezed / IR / UV corner in cancellation-free log space.
+        # --- 3. REGION 2, WITH THE FORM WITHOUT CANCELLATION ---
+        # One iteration: one chunk, corner_indices[start:stop], which
+        # _eval_corner_chunk computes and out_slice receives. A last check
+        # covers the whole slice.
         corner_count = corner_indices.size
         for start in range(0, corner_count, self.block_size):
             stop = min(start + self.block_size, corner_count)
@@ -987,44 +1220,84 @@ class TreeBispectrumProducer:
 
     def prepare(
         self,
-        tables: dict,                  # linear power and background tables
-        p_linear_zk=None,              # optional P_lin(z, k) [nz_bg, nk_pow]
-        native_input_hash: bool = True,# also hash native output arrays
+        tables: dict,                  # the inputs, in h-units
+        p_linear_zk=None,              # P_lin(k, z) [nz_bg, nk_pow], or None
+        native_input_hash: bool = True,# True: digests of the output too
     ) -> dict:
-        """Prepare the 4D tree-level ``ln B`` table, reusing exact cache hits.
+        """Compute the table of ln B_tree, or return the cached one.
 
-        In ``"factorized"`` mode, ``tables`` must supply ``k``, ``p_linear0``,
-        ``z``, ``growth`` and ``omega_m_z`` (plus optional
-        ``omega_m_redshift``). In ``"evolving"`` mode, ``tables`` must supply
-        ``k``, ``z`` and ``omega_m_z``, and ``p_linear_zk`` of shape
-        ``[nz_bg, nk_pow]`` must be supplied either as the ``p_linear_zk``
-        argument or as ``tables["p_linear_zk"]``.
+        The steps, marked in the code:
+          1. Check the settings and the axes again: they may have changed
+             since __init__.
+          2. Copy the inputs that the mode reads, and compute the key of the
+             cache from their SHA-256 digests, the axes, the settings and
+             native_input_hash. If the key equals that of the last table,
+             return the cached result.
+          3. Check the inputs, and put Omega_m(z) on the background
+             redshifts.
+          4. The table. Mode "factorized": one slice at z = 0, plus
+             4 ln D(z) at each redshift of the table. Mode "evolving": one
+             slice per redshift, each from its own P_lin(k, z).
+          5. The products and the metadata, which also go into the cache.
+
+        The cache. A hit returns the cached dictionary itself, not a copy.
+        A caller that writes into it, into its dictionaries or into its
+        arrays changes the result of the next hit as well. The Cobaya class
+        copies the outer dictionary and the metadata before it adds its two
+        entries.
+
+        The inputs in tables, in h-units:
+          k                [nk_pow] the rows of P_lin [h/Mpc];
+          p_linear0        [nk_pow] P_lin(k, 0) [(Mpc/h)^3], mode
+                           "factorized";
+          z                [nz_bg] the background redshifts, from 0;
+          growth           [nz_bg] D(z), with D(0) = 1, mode "factorized";
+          omega_m_z        [n_omega] Omega_m(z), positive;
+          omega_m_redshift [n_omega] the redshifts of omega_m_z, optional,
+                           by default z;
+          p_linear_zk      [nz_bg, nk_pow] P_lin(k, z) [(Mpc/h)^3], mode
+                           "evolving", here or as the argument.
+        Each mode ignores the entries that it does not read, and they do not
+        enter the key.
 
         Arguments:
-          tables            = dictionary of input arrays in h-units:
-                                k                [nk_pow] in h/Mpc;
-                                p_linear0        [nk_pow] in (Mpc/h)^3;
-                                z                [nz_bg] starting at 0;
-                                growth           [nz_bg] with D(0) = 1;
-                                omega_m_z        [n_omega] positive Omega_m(z);
-                                omega_m_redshift [n_omega] optional z axis for
-                                                 omega_m_z (defaults to z);
-                                p_linear_zk      [nz_bg, nk_pow] optional here
-                                                 in evolving mode.
-          p_linear_zk       = optional 2D array P_lin(z, k) [(Mpc/h)^3] on
-                              ``(tables["z"], tables["k"])`` for evolving mode.
-          native_input_hash = if True, include SHA-256 digests of the output
-                              native arrays in metadata["native_input_sha256"].
+          tables            = the dictionary of the inputs above.
+          p_linear_zk       = P_lin(k, z) [(Mpc/h)^3] [nz_bg, nk_pow] on the
+                              axes (tables["z"], tables["k"]), for the mode
+                              "evolving", or None. The mode "factorized"
+                              refuses it.
+          native_input_hash = True to add the SHA-256 digests of the output
+                              arrays to the metadata, as
+                              native_input_sha256. It costs a second pass
+                              over the table.
 
         Returns:
-          dictionary with keys ``"native"``, ``"metadata"``,
-          ``"background_z"`` and ``"background_omega_m_z"``, matching the
-          ``bihalofit`` and CosmoLike Core 3PCF table contract.
+          dictionary of
+            native: the axes z, logk, logu and v (copies), log_bispectrum
+              (ln B, B in (Mpc/h)^6, flat [nz nk nu nv]), boost, and clamp
+              (0 for "error", 1 for "clamp");
+            metadata: the settings, the numbers of triangles of the two
+              regions, and the digests;
+            background_z [nz_bg] and background_omega_m_z [nz_bg].
+          The keys are those of the block bihalofit of CosmoLike Core
+          (README, section Products and CosmoLike 3PCF handoff).
+
+        Side effects: sets _latest_cache, and _geometry for new axes.
+        Replaces the axes with checked copies if one of them changed.
 
         Raises:
-          ValueError for missing, non-finite, non-positive or mis-shaped
-          inputs, or if any evaluated B_tree is non-positive or non-finite.
+          ValueError for a missing input, a masked array, a value that is
+          not finite or not positive, a wrong shape, the argument
+          p_linear_zk in the mode "factorized", p_linear_zk both as the
+          argument and in tables, a table that reaches beyond the last
+          background redshift,
+          Omega_m(z) that does not cover the background redshifts,
+          D(0) != 1, or a value of B_tree that is not finite or not
+          positive.
         """
+        # --- 1. THE SETTINGS AND THE AXES, CHECKED AGAIN ---
+        # A caller may change an attribute after __init__. The axes are
+        # checked again if one of them is another object or has other bytes.
         if not isinstance(native_input_hash, (bool, np.bool_)):
             raise ValueError("native_input_hash must be a boolean.")
         if self.domain not in ("error", "clamp"):
@@ -1034,7 +1307,6 @@ class TreeBispectrumProducer:
                 "growth_mode must be 'factorized' or 'evolving'."
             )
 
-        # Re-validate mutable settings and axes before any work or cache read.
         self.boost = _integer(
             value=self.boost,
             name="baseline boost",
@@ -1055,7 +1327,10 @@ class TreeBispectrumProducer:
             self._checked_axis_objects = (self.z, self.logk, self.logu, self.v)
             self._checked_axes = self._axis_key()
 
-        # Copy and stage consumed inputs for deterministic SHA-256 caching.
+        # --- 2. THE INPUTS AND THE KEY OF THE CACHE ---
+        # Each input that the mode reads becomes a float64 copy in C order,
+        # so a list and an array of equal values give equal digests, and a
+        # later change of the caller's arrays does not reach the copies.
         arrays = {}
         common_required = ("k", "z", "omega_m_z")
         for name in common_required:
@@ -1122,6 +1397,10 @@ class TreeBispectrumProducer:
                 copy=True,
             )
 
+        # The key: the digests of the inputs, of the four axes and of the
+        # settings, as one JSON text, and native_input_hash, which changes
+        # the metadata of the result. A hit returns the cached dictionary
+        # itself, not a copy (the docstring above).
         controls = {
             "growth_mode": self.growth_mode,
             "lambda_cutoff": float(self.lambda_cutoff),
@@ -1147,7 +1426,12 @@ class TreeBispectrumProducer:
         if latest is not None and key == latest[0]:
             return latest[1]
 
-        # Validate physical ranges and shapes after cache miss.
+        # --- 3. THE CHECKS OF THE INPUTS ---
+        # They run after a miss only: the inputs of a hit are those of the
+        # last table, which passed them. The rows of P_lin, the background
+        # redshifts and the redshifts of Omega_m must increase, but need not
+        # be evenly spaced. np.interp puts Omega_m(z) on the background
+        # redshifts, linearly in z.
         k_axis = _axis(
             values=arrays["k"],
             name="power k",
@@ -1196,6 +1480,9 @@ class TreeBispectrumProducer:
                 "Interpolated Omega_m must be finite and positive."
             )
 
+        # --- 4. THE TABLE ---
+        # log_bispectrum [nz_out ntri] holds the slices one after the other:
+        # slice row is log_bispectrum[row ntri : (row + 1) ntri].
         geometry = self._triangle_geometry()
         nz_out = self.z.size
         ntri = geometry["ntri"]
@@ -1224,6 +1511,9 @@ class TreeBispectrumProducer:
             if GROWTH_ZERO_TOL < abs(float(growth[0]) - 1.0):
                 raise ValueError("Growth must be normalized to D(0) = 1.")
 
+            # The mode "factorized": the slice ln B(0) [ntri] at z = 0, then
+            # ln D at the redshifts of the table, linear in z between the
+            # background redshifts (np.interp).
             log_klin, log_plin0 = _prepare_uniform_logk_table(
                 k=k_axis,
                 log_p=np.log(p_linear0),
@@ -1242,8 +1532,10 @@ class TreeBispectrumProducer:
             else:
                 log_growth_out = np.interp(self.z, bg_z, log_growth_bg)
 
-            # Broadcast B_tree(z) = B_tree(0) * D(z)^4 in log space, slice by
-            # slice, writing directly into the flat C-order buffer.
+            # One iteration: one redshift of the table. B(z) = B(0) D(z)^4,
+            # so ln B(z) = ln B(0) + 4 ln D(z). np.add(a, b, out=view) writes
+            # the sum straight into slice row of the flat table, without a
+            # temporary array.
             for row in range(nz_out):
                 offset = 4.0 * float(log_growth_out[row])
                 np.add(
@@ -1262,6 +1554,18 @@ class TreeBispectrumProducer:
                 k=k_axis,
                 log_p=np.log(p_zk),
             )
+            # The mode "evolving". One iteration: one redshift z of the
+            # table. Its ln P_lin(k, z) is row row of log_p_zk if the two
+            # sets of redshifts are equal. Otherwise ln P is linear in z
+            # between the two background redshifts around z:
+            #   - np.searchsorted(bg_z, z, side="right") - 1 is the index of
+            #     the last background redshift at or below z. NumPy finds it
+            #     by a binary search, because the background redshifts need
+            #     not be evenly spaced (step 3).
+            #   - The clamp to 0 ... nz_bg - 2 keeps a pair of rows, so z at
+            #     the last background redshift takes the last interval with
+            #     weight 1.
+            # The slice then goes into its part of the flat table.
             exact_z_match = np.array_equal(self.z, bg_z)
             for row in range(nz_out):
                 if exact_z_match:
@@ -1286,6 +1590,14 @@ class TreeBispectrumProducer:
                 total_cudeft += n_cudeft
                 total_corner += n_corner
 
+        # --- 5. THE PRODUCTS ---
+        # A last check of the table, then the dictionaries of the result.
+        #   - native: copies of the axes, and the table itself;
+        #   - metadata (record): the settings and the digests. The counts of
+        #     the two regions are those of the one slice at z = 0 in the
+        #     mode "factorized", and sums over the slices in "evolving";
+        #   - with native_input_hash, the digests of the arrays of native and
+        #     of the background, with boost and clamp as their settings.
         if (
             1 != log_bispectrum.ndim
             or nz_out * ntri != log_bispectrum.size
@@ -1350,6 +1662,8 @@ class TreeBispectrumProducer:
             "background_z": background_z,
             "background_omega_m_z": background_omega_m_z,
         }
-        # Publish the cache key and result atomically as one tuple assignment.
+        # One assignment stores the key and the result together, so the
+        # cache never pairs a key with the result of another call. The
+        # caller receives the cached dictionary itself.
         self._latest_cache = (key, result)
         return result

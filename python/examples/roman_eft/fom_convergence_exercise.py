@@ -1,22 +1,37 @@
-"""Roman cosmic-shear Fisher FoM convergence exercise (Eq. 86 & Table 16).
+"""Test that derivative noise leaves the Fisher figure of merit of Roman intact.
 
-Demonstrates why Roman real-space cosmic shear Fisher forecasts adopt the
-``roman_real`` Fisher numerical settings (``cosmolike_core`` preset
-``"fisher"``) instead of the ``"mcmc"`` settings, and proves FoM stability
-against a refined higher-accuracy setting and step-size halving/doubling.
+A Fisher forecast needs the derivatives of the shear vector with respect to
+every parameter. Each evaluation of the model carries small numerical
+errors: the tolerances of integrals, the interpolation of tables, grids
+that change with the parameters. A finite difference divides them by the
+step, and the noise then inflates the figure of merit (FoM). The script
+measures this inflation for five configurations of the accuracy of
+CosmoLike and CAMB:
 
-For each setting, this script evaluates five-point central-difference
-derivatives of the 1080-element Roman cosmic shear vector around the
-fiducial cosmology of arXiv:2603.13031 Table I, computes the whitened
-fourth-difference noise sigma_hat_j = ||L^-1 Delta^4 m_j|| / sqrt(70)
-and the Eq. (86) / Table 16 FoM convergence budget:
+  mcmc               = the named setting "mcmc" of cosmolike-core;
+  fisher             = the named setting "fisher", which also turns every
+                       non-Limber early exit off;
+  fisher_step_half   = fisher with half the steps;
+  fisher_step_double = fisher with double the steps;
+  refined_boost3     = fisher with higher accuracy, the reference.
+
+For each one, it computes five-point derivatives of the 1080-entry shear
+vector around the fiducial model of arXiv:2603.13031 (its Table I), the
+noise of each column, sigma_hat_j = |L^-1 Delta^4 m_j| / sqrt(70), and the
+predicted inflation
 
     delta ln FoM ~= (1/2) sum_j R_j^2 a_j sigma_j^2,
-    R_j^2 = (F^-1)_{j,w} C_w^-1 (F^-1)_{w,j} / sigma_j^2,
-    a_j   = (130 / 144) (sigma_hat_j / eps_j)^2,
+    R_j^2 = C_jw C_w^-1 C_wj / sigma_j^2,
+    a_j   = (130 / 144) (sigma_hat_j / eps_j)^2.
 
-for both the LambdaCDM target (Omega_m, 10^9 A_s) (matching Table I of
-arXiv:2603.13031) and the full w0waCDM dark-energy target (w_0, w_a).
+L is the Cholesky factor of the covariance of the data, Delta^4 m_j the
+fourth difference of the stencil of parameter j, eps_j its step, C the
+inverse of the Fisher matrix with the priors, and sigma_j^2 = C_jj.
+roman_eft_common.eq86_fom_diagnostic explains each term. Two pairs get a
+FoM: (Omega_m, A_s) with A_s, Omega_m and the nuisance parameters free, and
+(w_0, w_a) with the seven cosmological parameters free.
+python/examples/roman_eft/README.md, section Fisher FoM convergence test,
+explains the method and gives the results.
 
 Usage
 -----
@@ -54,24 +69,44 @@ from roman_eft_common import (
 )
 
 
-# Step sizes for the 5-point finite-difference Fisher stencils (~2-3% relative
-# steps matching roman_real/tests/check_fom_convergence.py).
+# The steps of the five-point derivatives, in the units of the parameters;
+# each configuration multiplies them by its step_scale. The steps of the
+# cosmological parameters are 1.5 to 3 percent of their fiducial values; w_a,
+# whose fiducial value is 0, takes 0.06.
 FISHER_STEPS = {
-    "As_1e9": 0.05,
-    "omegam": 0.008,
-    "ns": 0.015,
-    "H0": 1.5,
-    "omegab": 0.00125,
-    "w": 0.03,
-    "wa": 0.06,
-    "a1": 0.05,
-    "eta1": 0.05,
-    "dz": 0.002,
+    "As_1e9": 0.05,  # 10^9 A_s
+    "omegam": 0.008,  # Omega_m
+    "ns": 0.015,  # n_s
+    "H0": 1.5,  # H_0 [km/s/Mpc]
+    "omegab": 0.00125,  # Omega_b
+    "w": 0.03,  # w_0
+    "wa": 0.06,  # w_a
+    "a1": 0.05,  # NLA amplitude a_1
+    "eta1": 0.05,  # NLA exponent eta_1
+    "dz": 0.002,  # each photo-z shift Delta z_i
 }
 
 
 def _build_camb_tables(cosmo, camb_settings_obj, use_ee2=False, ee2_emu=None):
-    """Run CAMB via pip cosmolike-core and optionally apply EE2 nonlinear boost."""
+    """Run CAMB through cosmolike-core, and optionally build ln P_EE2.
+
+    With use_ee2, the nonlinear spectrum is P_EE2 = P_L B_EE2, the linear
+    spectrum of CAMB times the boost of EuclidEmulator2
+    (roman_eft_common.compute_ee2_boost). Without it the engine keeps the
+    nonlinear table of CAMB, HMCode2020.
+
+    Arguments:
+      cosmo             = cosmology dictionary with every key of
+                          ROMAN_FIDUCIAL_COSMO.
+      camb_settings_obj = CambSettings of the run.
+      use_ee2           = True: also return ln P_EE2.
+      ee2_emu           = a euclidemu2.PyEuclidEmulator for use_ee2, or None
+                          to build one at each call.
+
+    Returns:
+      (tables, ln_p_nl): the dictionary of get_camb_cosmology, and
+      ln P_EE2 [nk, nz] on its grid, or None without use_ee2.
+    """
     import cosmolike_core as cl
 
     tables = cl.get_camb_cosmology(
@@ -85,6 +120,8 @@ def _build_camb_tables(cosmo, camb_settings_obj, use_ee2=False, ee2_emu=None):
         mnu=cosmo["mnu"],
         settings=camb_settings_obj,
     )
+    # ln P_L of the tables is flat with z fastest: reshape gives [nk, nz].
+    # The boost is [nz, nk], so its transpose matches.
     ln_p_nl = None
     if use_ee2:
         k_h = 10.0 ** tables["log10k_2D"]
@@ -111,9 +148,63 @@ def run_setting_fisher(
     mask: np.ndarray | None = None,
     camb_cache: dict | None = None,
 ) -> dict:
-    """Compute the 5-point Fisher matrix and Eq. (86) diagnostics for one setting."""
+    """Compute the Fisher matrix of one configuration and its noise tests.
+
+    The steps:
+      1. The CAMB settings of the named setting cl_settings, with the fields
+         of camb_overrides replaced, and a RomanShearEngine with the native
+         setting cl_settings and the controls cl_overrides.
+      2. The shear vector at the fiducial model.
+      3. The Jacobian [ndata, npar], column by column: the m_i analytic;
+         a_1, eta_1 and Delta z_i by five-point stencils at the fiducial
+         cosmology; the cosmological parameters by five-point stencils with
+         a CAMB run at each point. Each stencil column also gets its noise
+         sigma_hat_j.
+      4. The Fisher matrix F = (L^-1 J)^T (L^-1 J), and the Gaussian priors
+         of the README section The survey and the parameters.
+      5. The noise test of the FoM of (Omega_m, A_s) on the LCDM block of
+         F and, with include_w0wa, of the FoM of (w_0, w_a) on all of F.
+
+    The CAMB cache. camb_cache maps (the CAMB settings, use_ee2, the
+    cosmology rounded to 12 digits) to the result of _build_camb_tables.
+    Configurations with the same CAMB settings share the fiducial point,
+    and their stencils share the points that coincide, such as +h of
+    fisher and +2 (h/2) of fisher_step_half.
+
+    Arguments:
+      label           = name of the configuration in the results.
+      cl_settings     = named setting: "mcmc", "fisher" or "post".
+      camb_overrides  = CambSettings fields that replace those of
+                        cl_settings.
+      cl_overrides    = native CosmoLike controls of the engine, such as
+                        accuracy_boost.
+      nz_centers      = n(z) table [400, 9].
+      chol_l          = lower Cholesky factor of the covariance of the kept
+                        entries [ndata, ndata].
+      threads         = number of CosmoLike threads.
+      step_scale      = factor of every step of FISHER_STEPS.
+      include_w0wa    = True: n_s, H_0, Omega_b, w_0 and w_a vary too, and
+                        the FoM of (w_0, w_a) is computed.
+      use_ee2         = True: P_EE2 as P_NL; False: HMCode2020.
+      adopt_limber_ss = 1: Limber shear; 0: FKEM below lmax_nonlimber.
+      mask            = bool [1080] of the kept entries, or None for all.
+      camb_cache      = dictionary shared by the calls, or None for no
+                        cache.
+
+    Returns:
+      dict with label, cl_settings, step_scale, adopt_limber_ss, use_ee2,
+      elapsed_s (the time [s]), FoM_OmAs_LCDM (the dictionary of
+      eq86_fom_diagnostic for (Omega_m, A_s)) and, with include_w0wa,
+      FoM_w0wa (the same for (w_0, w_a)).
+
+    Raises:
+      ModuleNotFoundError with use_ee2 and without euclidemu2.
+    """
     import cosmolike_core as cl
 
+    # 1. The CAMB settings: every field of the named setting, then the
+    # overrides. camb_cfg_key, a sorted tuple of the fields, enters the key
+    # of the cache.
     t0 = time.perf_counter()
     base_camb = cl.camb_settings(cl_settings)
     camb_kw = {
@@ -137,6 +228,14 @@ def run_setting_fisher(
         ee2_emu = ee2.PyEuclidEmulator()
 
     def _get_camb_cached(c_dict):
+        """Return the CAMB tables of a cosmology, from camb_cache if there.
+
+        Arguments:
+          c_dict = cosmology dictionary.
+
+        Returns:
+          (tables, ln_p_nl) of _build_camb_tables.
+        """
         key = (
             camb_cfg_key,
             bool(use_ee2),
@@ -157,6 +256,8 @@ def run_setting_fisher(
         **cl_overrides,
     )
 
+    # The parameters, in the order of the columns: the cosmological ones,
+    # a_1, eta_1, Delta z_1 to Delta z_8 and m_1 to m_8.
     cosmo_names = (
         ("As_1e9", "omegam", "ns", "H0", "omegab", "w", "wa")
         if include_w0wa
@@ -167,6 +268,8 @@ def run_setting_fisher(
     param_names = cosmo_names + ("a1", "eta1") + dz_names + m_names
     npar = len(param_names)
 
+    # 2. The shear vector at the fiducial model. keep selects the entries of
+    # the vector; ndata of them enter the Jacobian.
     fid_cosmo = dict(ROMAN_FIDUCIAL_COSMO)
     fid_tables, fid_lnpnl = _get_camb_cached(fid_cosmo)
     engine.install_cosmology_tables(fid_cosmo, fid_tables, ln_p_nonlinear_kz=fid_lnpnl)
@@ -178,7 +281,9 @@ def run_setting_fisher(
     sigma_hat = np.zeros(npar, dtype=np.float64)
     eps_vec = np.zeros(npar, dtype=np.float64)
 
+    # 3. The Jacobian [ndata, npar], its noise sigma_hat and the steps eps.
     # Analytic shear calibration columns (zero numerical stencil noise).
+    # They have no stencil, so sigma_hat = eps = 0.
     jac_m_full = shear_calibration_jacobian(xi_fid)
     for ib in range(ROMAN_NSOURCE):
         col = param_names.index(f"m_{ib + 1}")
@@ -186,7 +291,9 @@ def run_setting_fisher(
         sigma_hat[col] = 0.0
         eps_vec[col] = 0.0
 
-    # Nuisance parameters (fixed cosmology: no CAMB re-evaluation!).
+    # The nuisance parameters at the fiducial cosmology: only the arguments
+    # of evaluate_xi change, so CAMB does not run. One iteration fills one
+    # column, from the points at -2h, -h, +h and +2h, and its noise.
     for pname in ("a1", "eta1") + dz_names:
         col = param_names.index(pname)
         base_step = FISHER_STEPS["dz"] if pname.startswith("dz_") else FISHER_STEPS[pname]
@@ -205,6 +312,8 @@ def run_setting_fisher(
         sigma_hat[col] = whitened_fourth_diff_noise(d4, chol_l)
 
     # Cosmology parameters (five-point stencil around fiducial).
+    # One iteration: one cosmological parameter. Each point has its own
+    # CAMB run, or its entry of the cache.
     for pname in cosmo_names:
         col = param_names.index(pname)
         h = float(FISHER_STEPS[pname]) * float(step_scale)
@@ -220,14 +329,17 @@ def run_setting_fisher(
         d4 = fourth_difference(evals[0], evals[1], xi_fid[keep], evals[2], evals[3])
         sigma_hat[col] = whitened_fourth_diff_noise(d4, chol_l)
 
-    # Assemble Cholesky-whitened Fisher matrix.
+    # 4. Assemble Cholesky-whitened Fisher matrix.
+    # w_jac = L^-1 J holds the whitened columns, so
+    # F = w_jac^T w_jac = J^T Sigma^-1 J. The docstring of
+    # whitened_fourth_diff_noise in roman_eft_common.py explains whitening.
     w_jac = solve_triangular(chol_l, jac, lower=True, check_finite=False)
     f_data = w_jac.T @ w_jac
 
-    # Priors: photo-z N(0, 0.002), shear calibration N(0, 0.005);
-    # weak physical prior on (ns, H0, omegab) in the w0wa exercise only
-    # (cosmic shear alone is flat in H0, omegab, ns; Planck-like widths match
-    # the lssty1xdesi / roman_real Fisher exercises).
+    # The Gaussian priors, as precisions 1/sigma^2: sigma = 0.002 on each
+    # Delta z_i and 0.005 on each m_i; with include_w0wa also 0.04 on n_s,
+    # 5 km/s/Mpc on H_0 and 0.005 on Omega_b, three parameters that cosmic
+    # shear alone barely constrains. The other parameters have flat priors.
     prior_diag_full = np.zeros(npar, dtype=np.float64)
     for ib in range(ROMAN_NSOURCE):
         prior_diag_full[param_names.index(f"dz_{ib + 1}")] = 1.0 / (ROMAN_SIGMA_DZ ** 2)
@@ -237,7 +349,9 @@ def run_setting_fisher(
         prior_diag_full[param_names.index("H0")] = 1.0 / (5.0 ** 2)
         prior_diag_full[param_names.index("omegab")] = 1.0 / (0.005 ** 2)
 
-    # 1. Roman Table I LambdaCDM subset (As_1e9, omegam, a1, eta1, dz_1..8, m_1..8).
+    # 5. The FoM of (Omega_m, A_s) uses the LCDM block of F: A_s, Omega_m and
+    # the nuisance parameters, the free parameters of the paper. Taking the
+    # block of F fixes n_s, H_0, Omega_b, w_0 and w_a.
     lcdm_names = ("As_1e9", "omegam", "a1", "eta1") + dz_names + m_names
     lcdm_idx = [param_names.index(nm) for nm in lcdm_names]
     diag_omas = eq86_fom_diagnostic(
@@ -259,6 +373,7 @@ def run_setting_fisher(
         "elapsed_s": float(time.perf_counter() - t0),
         "FoM_OmAs_LCDM": diag_omas,
     }
+    # The FoM of (w_0, w_a), with every parameter free.
     if include_w0wa:
         diag_w0wa = eq86_fom_diagnostic(
             f_data,
@@ -274,6 +389,22 @@ def run_setting_fisher(
 
 
 def main():
+    """Run the five configurations and write the results.
+
+    The options:
+      --threads         = number of CosmoLike threads;
+      --cov-cache       = the covariance cache, read or written relative to
+                          the working folder (roman_eft_pca.py reads a
+                          relative path inside its --out-dir);
+      --out             = the JSON file of the results;
+      --adopt-limber-ss = 0: FKEM below lmax_nonlimber; 1: Limber;
+      --use-ee2         = P_EE2 as P_NL, and only the FoM of
+                          (Omega_m, A_s).
+
+    Side effects: writes --out after each configuration and at the end,
+    writes the covariance cache when it computes the covariance, and prints
+    one line per configuration.
+    """
     parser = argparse.ArgumentParser(
         description="Verify Eq. (86) / Table 16 FoM convergence for Roman cosmic shear."
     )
@@ -294,6 +425,8 @@ def main():
     )
     args = parser.parse_args()
 
+    # The sources, the covariance (the cache path as given, relative to the
+    # working folder) and its lower Cholesky factor L.
     nz = build_roman_source_nz()
     cov_data = compute_roman_shear_covariance(
         threads=args.threads,
@@ -303,9 +436,15 @@ def main():
     cov = cov_data["covariance"]
     chol_l = np.linalg.cholesky(cov)
 
+    # --use-ee2 acts only if euclidemu2 is installed; else the script uses
+    # HMCode2020 without a message, and the JSON records use_ee2 = false.
+    # With EE2 only the FoM of (Omega_m, A_s) is computed.
     use_ee2 = bool(args.use_ee2 and has_euclidemu2())
     include_w0wa = not use_ee2
 
+    # The configurations: (label, named setting, CAMB overrides, CosmoLike
+    # overrides, step scale). refined_boost3 raises the CAMB and CosmoLike
+    # accuracy above fisher and serves as the reference.
     configs = [
         ("mcmc", "mcmc", {}, {}, 1.0),
         ("fisher", "fisher", {}, {}, 1.0),
@@ -320,6 +459,9 @@ def main():
         ),
     ]
 
+    # One iteration: one configuration. The CAMB cache is shared by all.
+    # After each one the script prints one line and writes the JSON, so a
+    # stopped run keeps the finished configurations.
     results = []
     camb_cache = {}
     print("=== Roman Cosmic Shear FoM Convergence Exercise (Eq. 86 & Table 16) ===", flush=True)
@@ -367,6 +509,8 @@ def main():
             )
 
     # Compare FoM drift relative to refined_boost3 reference.
+    # relative_to_refined holds |FoM / FoM_ref - 1| of each configuration,
+    # with refined_boost3, the last one, as the reference.
     ref = results[-1]
     summary = {
         "adopt_limber_ss": int(args.adopt_limber_ss),

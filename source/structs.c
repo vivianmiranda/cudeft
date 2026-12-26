@@ -5,7 +5,9 @@
 // These are the parts of the calculation that need no samples. The
 // processor (batch.c) and the GPU (cuda/cuda_batch.cu) both call them.
 // structs.h documents the public functions for their callers, and explains
-// the structs.
+// the structs. source/README.md gives the equations in its sections The
+// linear spectrum as a table, The bispectrum and Counterterm shapes of the
+// bispectrum.
 //
 // Three sections:
 //   - the linear spectrum: the table of the request as straight lines in
@@ -32,7 +34,9 @@
 //   - LOG is the natural logarithm;
 //   - MADD(a, b, c) is a*b + c with one rounding, fma of math.h;
 //   - KERNEL is the storage class of the kernels. static inline makes them
-//     local to this file, so that batch.c can have its own versions.
+//     local to this file: the linker never sees their names. So they do
+//     not clash with the GPU functions of the same names, such as
+//     pair_double of cuda/batch_stages.h.
 #define REAL double
 #define SPT(x) x##_double
 #define RC(x) (x)
@@ -53,7 +57,9 @@
 // value in h/Mpc or (Mpc/h)^3. The bound refuses NaN and infinite numbers,
 // and keeps the size of the tables and the powers of k and P finite. ln P has
 // no lower bound: a spectrum with a cutoff falls to P = 0 at large k.
-#define MAX_ABS_LN 50.0
+// check_numbers takes the same bound for the angles of the triangles, in
+// radians.
+#define MAX_ABS_LN 50.0  // largest |ln k|, |angle|, ln lambda and ln P
 
 // The processor reads the power spectrum with a vector of wavenumbers of one
 // bucket, which differ by up to a factor 4. Its table therefore reaches 4
@@ -66,7 +72,8 @@
 // numbers read from a text file. Example: 1200 rows from 1e-4 to 10 h/Mpc
 // have the spacing 0.0096, and 7 significant digits of k move a row by at
 // most 5e-7 in ln k, or 5e-5 of the spacing.
-#define ROW_TOLERANCE 1.0e-3
+#define ROW_TOLERANCE 1.0e-3  // largest distance of a row from its place,
+                              // in units of the spacing of ln k
 
 // ============================================================================
 // [SECTION] LINEAR SPECTRUM
@@ -446,6 +453,7 @@ int cudeft_check_pmm_request(
   }
   double logk_low = CUDEFT_LOG_QMIN;  // ln of the smallest momentum
   double k_last   = 0.0;              // the largest wavenumber [h/Mpc]
+  // One iteration: wavenumber i, which can lower logk_low and raise k_last.
   for (int i=0; i<request->nk; i++) {
     logk_low = fmin(logk_low, request->logk_eval[i]);
     k_last   = fmax(k_last, exp(request->logk_eval[i]));
@@ -513,12 +521,16 @@ int cudeft_check_bispec_request(
   const int has_loop = (CUDEFT_BISPEC_1LOOP == request->term);
   double logk_low = has_loop ? CUDEFT_LOG_QMIN : INFINITY;  // smallest ln k
   double k_last   = 0.0;  // the largest k1 + k2 [h/Mpc]
+  // One iteration: triangle i. Its shortest side can lower logk_low, and
+  // k1 + k2, at least as long as each side, can raise k_last.
   for (int i=0; i<request->ntri; i++) {
     const double logk1 = request->logk1_eval[i];
     const double logk2 = request->logk2_eval[i];
     const double k1    = exp(logk1);
     const double k2    = exp(logk2);
-    // k3 = -k1 - k2 as vectors, with k1 along z (cudeft_make_triangle)
+    // The components of k1 + k2 = -k3, with k1 along z
+    // (cudeft_make_triangle). The test needs only the squared length k3^2,
+    // which is the same for -k3 and k3.
     const double k3x   = k2*sin(request->k2_theta_eval[i]);
     const double k3z   = k1 + k2*cos(request->k2_theta_eval[i]);
     const double k3_2  = fmax(k3x*k3x + k3z*k3z, SPT_MIN_NORM2);

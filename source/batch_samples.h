@@ -9,6 +9,14 @@
 //   - ROWS: the member of spectrum_table with the rows of this precision,
 //     rows or rows_f32;
 //   - P_UNIT(table): the unit of P in these rows, 1.0 or table->unit_f32.
+// The other macros, such as LOAD, STORE, MIN, MAX, FLOOR, ANY_LARGER,
+// STORE_INT, RC and MADD, come from kernel_types.h. Its file header and its
+// block THE MACROS OF ONE INCLUSION explain each one.
+//
+// The callers in batch.c. For the power spectrum, place_two_loops calls
+// append, and add_samples calls fill_two_loops and add_block, which calls
+// add_last. add_bispectrum uses only linear_spectrum_v4d, for the spectra
+// at the momenta of the bispectrum.
 //
 // The path of one block (add_samples in batch.c):
 //   1. Two loops: place_two_loops of batch.c puts the samples of the block
@@ -132,11 +140,13 @@ typedef struct
   int n;                                 // number of samples
   int nloops;                            // 1 or 2
   int nentries;                          // open momenta s_e: 4 or 8
-  double J[LOOP_BLOCK];                  // volume of the sample
+  double J[LOOP_BLOCK];                  // volume of the sample, without k^3
+                                         // or k^6
   LANE lnr1[LOOP_BLOCK];                 // ln q1/k, the shorter momentum
   LANE lnr2[LOOP_BLOCK];                 // ln q2/k; ln q1/k at one loop
   LANE closed[LOOP_BLOCK];               // factor of P(k): P13, or P51+P33a
-  LANE kernel[MAX_ENTRIES][LOOP_BLOCK];  // 0 if the entry does not count
+  LANE kernel[MAX_ENTRIES][LOOP_BLOCK];  // factor of P(s_e), 0 if the entry
+                                         // does not count
   LANE ln_s[MAX_ENTRIES][LOOP_BLOCK];    // ln s_e/k
 } SPT(sample_block);
 
@@ -161,9 +171,11 @@ typedef struct
 // table_init of batch.c spaces the rows so, and the short series exp_small
 // gives e^u for all lanes at once. If a lane lies outside the table, |u| can
 // be larger, and every lane of the vector takes exp of math.h, one by one.
-// The tables of the power spectrum contain every momentum of every lane
-// (table_init), so in practice only the bispectrum takes exp, where
-// |k_i - q| can be shorter than the first row.
+// The tables of the power spectrum contain every loop momentum and every
+// open momentum that counts (table_init). So the power spectrum can take exp
+// only in add_last, for a wavenumber below the first row (add_last explains
+// it). The bispectrum takes it where |k_i - q| or |k_i + q| is shorter than
+// the first row.
 //
 // Example: position = 621.46 and slope = -0.02 give row = 621,
 // u = 0.46 x (-0.02) = -0.0092 and P = P_621 e^(-0.0092).
@@ -194,6 +206,7 @@ KERNEL REAL SPT(linear_spectrum)(
   if (0 == ANY_LARGER(MAX(u, -u), RC(MAX_SMALL_EXPONENT))) {
     return P*SPT(exp_small)(u);
   }
+  // A lane lies outside the table: e^u of every lane with exp of math.h
   LANE lane[LANES];
   STORE(lane, u);
   for (int l=0; l<LANES; l++) {
@@ -240,9 +253,12 @@ static void SPT(fill_two_loops)(
   block->n        = m->n;
   block->nloops   = 2;
   block->nentries = 8;
+  // The volumes and ln r pass to the block unchanged. memcpy (string.h)
+  // copies the bytes of the first m->n numbers of each array.
   memcpy(block->J, m->J, (size_t) m->n*sizeof(double));
   memcpy(block->lnr1, m->lnr1, (size_t) m->n*sizeof(LANE));
   memcpy(block->lnr2, m->lnr2, (size_t) m->n*sizeof(LANE));
+  // The padding lanes up to the next multiple of LANES (see the header)
   for (int i=m->n; 0 != i % LANES; i++) {
     m->r1[i] = (LANE) 1.0;
     m->r2[i] = (LANE) 1.0;
@@ -290,7 +306,9 @@ static void SPT(fill_two_loops)(
 // start at a quarter of q_min, or lower if the input does.) Some lanes read P
 // at k itself: those of an entry that does not count, and those after the
 // last sample, whose shifts are 0. For such a k they lie outside the rows,
-// and linear_spectrum then takes exp of math.h for the whole vector.
+// where |u| of linear_spectrum can pass MAX_SMALL_EXPONENT. linear_spectrum
+// then takes exp of math.h for the whole vector, also for the lanes that
+// add_block computes with exp_small.
 //
 // The numbers of the samples first. The shifts are ln(s_e/k) density, as in
 // add_block. They serve every wavenumber, so the first part computes them
@@ -334,6 +352,8 @@ static void SPT(add_last)(
   LANE shift[MAX_ENTRIES][LOOP_BLOCK];    // of s_e from k
   LANE kernel[MAX_ENTRIES][LOOP_BLOCK];   // the factor of P(s_e)
   double front[LOOP_BLOCK];               // J unit
+  // The samples 0 ... n - 1, then 0 in the lanes up to nfull. The same for
+  // each entry e in the next loop.
   for (int i=0; i<n; i++) {
     shift1[i] = (LANE) (block->lnr1[i]*density);
     shift2[i] = (LANE) (block->lnr2[i]*density);
@@ -358,8 +378,10 @@ static void SPT(add_last)(
   }
 
   // --- 2. THE SUM OF EACH WAVENUMBER ---
-  // One iteration of the loop over i: the samples i ... i + LANES - 1 at the
-  // wavenumber j. In one lane, with the positions of q1, q2 and s_e:
+  // One iteration of the loop over j: the wavenumber j, with its position
+  // and P(k) in every lane, and its sum in total. One iteration of the loop
+  // over i: the samples i ... i + LANES - 1 at this wavenumber. In one lane,
+  // with the positions of q1, q2 and s_e:
   //   x = inside P(q1) [P(q2)] (closed P(k) + sum_e kernel_e P(s_e))
   //   total += x J unit k^d
   for (int j=0; j<nlast; j++) {
@@ -455,7 +477,9 @@ static void SPT(add_last)(
 //
 // Weights. If weight is not NULL (the adaptation rounds, in 64 bits only),
 // weight[i] gets the sum over the wavenumbers of (J f/allowed error)^2 of
-// the sample i, with adapt_w = 1/(allowed error)^2 of the bucket.
+// the sample i, with adapt_w = 1/(allowed error)^2 of the bucket. In the
+// first adaptation round adapt_w is 1/P(k)^2 (with a floor), because no
+// error is known yet (cudeft_fill_bucket of batch.c).
 // add_samples of batch.c adds it to the cells of the importance grid.
 //
 // Side effects: adds to sum, and writes weight. Thread safety: one thread for

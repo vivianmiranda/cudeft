@@ -42,8 +42,9 @@
 //   - B222 uses three images instead (source/README.md, section The images
 //     of B222).
 // In this form the infrared parts of the terms cancel sample by sample: the
-// infrared-safe integrand of arXiv:1310.0464 (source/README.md, section
-// Open momenta and their regions).
+// infrared-safe integrand of arXiv:1304.4946 ("The 2-loop matter power
+// spectrum and the IR-safe integrand"), which arXiv:1310.0464 uses at two
+// loops (source/README.md, section Open momenta and their regions).
 //
 // THE IDEA
 // The kernels depend on the loop momenta in units of the wavenumber k,
@@ -71,7 +72,7 @@
 // call).
 //
 //   1. Check the request, and choose    cudeft_check_pmm_request (structs.c),
-//      the device.                      choose_device
+//      the device.                      check_device, choose_device
 //   2. The linear spectrum.             cudeft_spectrum_init (structs.c), and
 //                                       its finer rows table_init
 //   3. Buckets of wavenumbers.          cudeft_make_buckets, pmm_buckets
@@ -126,26 +127,28 @@
 // With GCC and Clang, a v4d is a vector type of the compiler: +, - and * act
 // on it lane by lane, and a double next to a v4d acts in every lane.
 //
-// The calls of this file:
+// The calls that recur in this file:
 //   - simde_mm256_loadu_pd(a) copies a[0], a[1], a[2], a[3] into the lanes
 //     0 to 3, and simde_mm256_storeu_pd(a, v) copies them back. The u stands
 //     for unaligned: the address a need not be a multiple of 32 bytes.
 //   - simde_mm256_set1_pd(x) puts x in all four lanes, and
 //     simde_mm256_setzero_pd() puts 0 in all four.
-//   - simde_mm256_sqrt_pd(v) and simde_mm256_max_pd(a, b) give the square
-//     root, and the larger of two numbers, in each lane.
+//   - simde_mm256_sqrt_pd(v) gives the square root in each lane, and
+//     simde_mm256_max_pd(a, b) and simde_mm256_min_pd(a, b) the larger and
+//     the smaller of two numbers.
+// The comments explain each other call where the file first uses it.
 //
 // What a lane holds depends on the place: a wavenumber in add_block, and a
 // sample everywhere else (fill_one_loop, place_two_loops, add_bispectrum, and
 // add_last). A comment at each loop says which, and shows the calculation for
 // a single number.
 //
-// The precision. The one-loop terms and the bispectrum use v4d only. At two
-// loops most samples use v8f, and the hard samples v4d. Every 64th point
-// that is not hard is computed in both, and the difference corrects the
-// 32-bit sum (place_two_loops; source/README.md, section The mixed 32-bit
-// and 64-bit calculation). A bucket with lambda/k_max > 250 computes every
-// sample in v4d.
+// The precision. The one-loop terms and the bispectrum use v4d only. In the
+// main rounds of two loops most samples use v8f, and the hard samples v4d.
+// Every 64th point that is not hard is computed in both, and the difference
+// corrects the 32-bit sum (place_two_loops; source/README.md, section The
+// mixed 32-bit and 64-bit calculation). The adaptation rounds, and every
+// round of a bucket with lambda/k_max > 250, compute every sample in v4d.
 //
 // REPRODUCIBLE SUMS
 // The sum of floating-point numbers depends on their order, because every
@@ -184,12 +187,12 @@
 // - P: (Mpc/h)^3. The results: (Mpc/h)^3 for the power spectrum, (Mpc/h)^6
 //   for the bispectrum, and (Mpc/h)^4 for its counterterm shapes.
 // - J: the volume of a sample, the factor that turns the integrand at the
-//   sample into its share of the integral. front: the constant part of J.
+//   sample into its share of the integral. front: a constant factor of J.
 // - L = lnr_hi - lnr_lo: the length of the range of ln r of a bucket.
 // - In the functions that place samples, the name r is taken by the number
-//   of a replicate. There the arrays q hold the momenta in units of k,
-//   r = q/k, and not q itself. add_bispectrum is the exception: it has no
-//   units of k, and its q is the loop momentum in h/Mpc.
+//   of a replicate. fill_one_loop therefore keeps r = q/k of each sample in
+//   the array q, and place_two_loops names the two momenta r1 and r2.
+//   add_bispectrum has no units of k: its q is the loop momentum in h/Mpc.
 // ---------------------------------------------------------------------------
 #include "batch.h"
 #include "batch_gpu.h"
@@ -256,7 +259,7 @@
 // The largest number of rows of the table of the samples (table_init). A row
 // takes 24 bytes, so this is 96 MB. An ordinary spectrum needs a few
 // thousand rows.
-#define MAX_TABLE_ROWS 4.0e6
+#define MAX_TABLE_ROWS 4.0e6              // most rows of a spectrum_table
 
 // The two-loop kernels in 32 bits. A sample needs 64 bits if a momentum is
 // very small or large in units of k, or if a sum of momenta nearly cancels.
@@ -269,17 +272,17 @@
 // slightly wrong value, a bias, that more samples do not remove. The points
 // in both precisions measure this bias.
 //
-// Why. A float holds about 7 significant digits. The kernels subtract terms
-// that grow with the ratios of the momenta, and the squared length of a sum
-// that nearly cancels has few digits left. which_need_64_bits applies these
-// bounds to each sample (source/README.md, section The mixed 32-bit and
-// 64-bit calculation).
+// Why some samples need 64 bits. A float holds about 7 significant digits.
+// The kernels subtract terms that grow with the ratios of the momenta, and
+// the squared length of a sum that nearly cancels has few digits left.
+// which_need_64_bits applies these bounds to each sample (source/README.md,
+// section The mixed 32-bit and 64-bit calculation).
 //
 // The cutoff. The 32-bit path pays only if most samples are not hard. Above
 // lambda/k = 250, most momenta are long in units of k, and the bucket uses
 // 64 bits for all samples (integrate).
-#define CORRECTION_STEP 64    // every 64th sample is computed in both
-                              // precisions
+#define CORRECTION_STEP 64    // every 64th point that is not hard is computed
+                              // in both precisions
 #define MIN_R1_F32 0.012      // smallest q1/k
 #define MAX_R2_F32 12.0       // largest q2/k
 #define MAX_RATIO_F32 100.0   // largest q2/q1
@@ -301,20 +304,20 @@
 // Each step is an odd integer, so the first 2^64 positions i alpha (modulo
 // 2^64) of an axis are all different.
 static const uint64_t ALPHA_2D[2] = {
-  0xC13FA9A902A6328FULL,
-  0x91E10DA5C79E7B1DULL
+  0xC13FA9A902A6328FULL,  // 1/g   = 0.75488, axis 0
+  0x91E10DA5C79E7B1DULL   // 1/g^2 = 0.56984, axis 1
 };
 static const uint64_t ALPHA_3D[3] = {
-  0xD1B54A32D192ED03ULL,
-  0xABC98388FB8FAC03ULL,
-  0x8CB92BA72F3D8DD7ULL
+  0xD1B54A32D192ED03ULL,  // 1/g   = 0.81917, axis 0
+  0xABC98388FB8FAC03ULL,  // 1/g^2 = 0.67104, axis 1
+  0x8CB92BA72F3D8DD7ULL   // 1/g^3 = 0.54970, axis 2
 };
 static const uint64_t ALPHA_5D[5] = {
-  0xE19B01AA9D42C633ULL,
-  0xC6D1D6C8ED0C9631ULL,
-  0xAF36D01EF7518DBBULL,
-  0x9A69443F36F710E7ULL,
-  0x881403B9339BD42DULL
+  0xE19B01AA9D42C633ULL,  // 1/g   = 0.88127, axis 0
+  0xC6D1D6C8ED0C9631ULL,  // 1/g^2 = 0.77664, axis 1
+  0xAF36D01EF7518DBBULL,  // 1/g^3 = 0.68443, axis 2
+  0x9A69443F36F710E7ULL,  // 1/g^4 = 0.60317, axis 3
+  0x881403B9339BD42DULL   // 1/g^5 = 0.53156, axis 4
 };
 
 // ---------------------------------------------------------------------------
@@ -331,10 +334,11 @@ static const uint64_t ALPHA_5D[5] = {
 // the lattice coordinate. The values are those of the straight lines of
 // cudeft_spectrum.
 //
-// The range. The rows start below the smallest loop momentum and end past
-// the largest momentum that a lane reads. A position outside them is
-// clamped to the first or the last row. There u grows with the distance,
-// and the exact exp takes over once |u| > 0.1 (linear_spectrum_v4d).
+// The range. The rows start at or below the smallest loop momentum and end
+// at or past the largest momentum that a lane reads. A position outside
+// them is clamped to the first or the last row. There u grows with the
+// distance, and exp of math.h takes over once |u| > 0.1
+// (linear_spectrum_v4d).
 //
 // Layout. Row i holds two numbers: rows[2 i] = P, and rows[2 i + 1] = the
 // change of ln P up to row i + 1. The position of ln k is (ln k - logk0)
@@ -359,7 +363,7 @@ typedef struct
 {
   double logk0;     // ln k of the first row
   double density;   // rows for one unit of ln k
-  int last;         // the last row
+  int last;         // number of the last row: the table has last + 1 rows
   double unit_f32;  // largest P of all rows, the unit of rows_f32
   double* rows;     // P, and the change of ln P up to the next row [last+1][2]
   float* rows_f32;  // the same in 32 bits [last+1][2]
@@ -373,9 +377,10 @@ typedef struct
 //   - pmm_buckets sets term, ndim, n and table.
 //   - bispectrum_one_loop sets ndim, n, table, triangle, lnq_lo and
 //     lnq_range. term stays 0.
-//   - integrate points lattice, grid and bucket to its own structs of the
-//     current round, and sets use_32_bits. The bispectrum never fills the
-//     bucket and never reads it.
+//   - integrate points lattice, grid and bucket to its own structs, sets
+//     use_32_bits, and lowers n to the number of active integrals during
+//     the main rounds. The bispectrum never fills the bucket and never
+//     reads it.
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -402,8 +407,11 @@ typedef struct
 // ---------------------------------------------------------------------------
 typedef struct
 {
-  double sum[CUDEFT_MAX_BATCH_K];                         // of each integral
-  double cells[CUDEFT_MAX_NDIM][CUDEFT_GRID_NCELLS];      // weight of each cell
+  double sum[CUDEFT_MAX_BATCH_K];  // sum of J f of each integral of the
+                                   // round, in the order of the active ones
+                                   // [f->n]
+  double cells[CUDEFT_MAX_NDIM][CUDEFT_GRID_NCELLS];  // weight of cell c on
+                                                      // axis d [d][c]
 } sample_sums;
 
 // The kernels and the blocks, twice. kernel_types.h, spt_kernels.h and
@@ -416,18 +424,18 @@ typedef struct
 // and P_UNIT(table) the unit of P in them (1 or unit_f32). They are
 // undefined after the first inclusion, so that the second one can define
 // them again.
-#define KERNEL_V4D
-#define ROWS rows
-#define P_UNIT(table) 1.0
+#define KERNEL_V4D                 // the next inclusion makes the v4d version
+#define ROWS rows                  // the 64-bit rows of spectrum_table
+#define P_UNIT(table) 1.0          // the rows hold P itself [(Mpc/h)^3]
 #include "kernel_types.h"
 #include "spt_kernels.h"
 #include "batch_samples.h"
 #undef ROWS
 #undef P_UNIT
 
-#define KERNEL_V8F
-#define ROWS rows_f32
-#define P_UNIT(table) ((table)->unit_f32)
+#define KERNEL_V8F                 // the next inclusion makes the v8f version
+#define ROWS rows_f32              // the 32-bit rows of spectrum_table
+#define P_UNIT(table) ((table)->unit_f32)  // the rows hold P/unit_f32
 #include "kernel_types.h"
 #include "spt_kernels.h"
 #include "batch_samples.h"
@@ -439,9 +447,9 @@ typedef struct
 // ---------------------------------------------------------------------------
 // The next number of the random generator splitmix64. The state is a
 // counter that grows by the odd number 0x9E3779B97F4A7C15 (2^64 divided by
-// the golden ratio) at each call. The result mixes its bits with shifts (>>),
-// exclusive ors (^) and products, so that nearby counters give unrelated
-// numbers. All arithmetic is modulo 2^64.
+// the golden ratio, rounded down) at each call. The result mixes its bits
+// with shifts (>>), exclusive ors (^) and products, so that nearby counters
+// give unrelated numbers. All arithmetic is modulo 2^64.
 //
 // Side effects: advances *state. Thread safety: any number of threads, each
 // with its own state.
@@ -552,7 +560,8 @@ void cudeft_make_uniform_grid(cudeft_grid* grid)
 //      ((1 - eta)/(-ln eta))^1.5.
 //   3. Move the edges, so that every cell gets the same damped weight.
 //
-// Nothing changes if the weights are all 0 or not finite.
+// Nothing changes if all weights are 0, or if one of them is infinite or
+// NaN.
 //
 // Side effects: writes edge. Thread safety: any number of threads, each
 // with its own edge.
@@ -615,28 +624,28 @@ void cudeft_refine_axis(
   }
 
   // --- 3. MOVE THE EDGES TO EQUAL SHARES ---
-  // A walk through the old cells. k is the next old cell to take, and rest
-  // the weight that the walk has taken but not yet given to new cells. For
-  // the new edge i, the walk takes old cells until rest reaches one share.
-  // The edge then lies inside the last old cell taken, k - 1: rest - share
-  // of its weight lies above the edge, and the weight is taken as even
-  // within the old cell.
+  // A walk through the input cells, those of edge. k is the next input cell
+  // to take, and rest the weight that the walk has taken but not yet given
+  // to the cells of new_edge. For the new edge i, the walk takes input cells
+  // until rest reaches one share. The edge then lies inside the last input
+  // cell taken, k - 1: rest - share of its weight lies above the edge, and
+  // the weight is taken as even within the input cell.
   //
-  // Example with 4 cells (the code has 64). Old edges 0, 0.25, 0.5, 0.75, 1
-  // with the damped weights 3, 1, 0, 0 give share = 1. The new edges 1, 2
-  // and 3 lie at 1/3, 2/3 and 3/3 of the old cell 0: 0.083, 0.167 and 0.25.
-  // The last new cell, from 0.25 to 1, gets the weight 1 of the old cells
-  // 1 to 3.
+  // Example with 4 cells (the code has 64). Input edges 0, 0.25, 0.5, 0.75,
+  // 1 with the damped weights 3, 1, 0, 0 give share = 1. The new edges 1, 2
+  // and 3 lie at 1/3, 2/3 and 3/3 of the input cell 0: 0.083, 0.167 and
+  // 0.25. The last new cell, from 0.25 to 1, gets the weight 1 of the input
+  // cells 1 to 3.
   //
   // The guard. An edge moves only to a place above the new place of the
-  // edge before it and below 1; otherwise it keeps its old place. So the
+  // edge before it and below 1; otherwise it keeps its place in edge. So the
   // guard refuses a new place that is out of order, at or above 1, or NaN.
   const double share = damped_total/(double) n;
   double new_edge[CUDEFT_GRID_NCELLS + 1];
   new_edge[0] = 0.0;
   new_edge[n] = 1.0;
 
-  int k = 0;          // the next old cell to take
+  int k = 0;          // the next input cell to take
   double rest = 0.0;  // weight taken but not yet given to new cells
   for (int i=1; i<n; i++) {
     while (share > rest && k < n) {
@@ -699,7 +708,8 @@ static int compare_logk(
 //
 // Steps.
 //   1. Pair each ln k with its position in the request, and sort the pairs
-//      by ln k with qsort.
+//      by ln k with qsort. malloc of stdlib.h reserves the memory of the
+//      pairs, and free returns it at the end.
 //   2. Walk through the sorted list. Wavenumber i starts a new bucket if it
 //      is the first one, if the bucket is full (CUDEFT_MAX_BATCH_K), or if
 //      its ln k is more than BUCKET_DLNK above the first ln k of the
@@ -780,7 +790,7 @@ int cudeft_make_buckets(
 //
 // Parameters:
 //   bucket     - output: the bucket
-//   logk       - ln k of all wavenumbers of the bucket
+//   logk       - ln k of all wavenumbers of the bucket, active or not
 //   P_k        - P(k) of the same wavenumbers [(Mpc/h)^3]
 //   active     - the positions of the active wavenumbers in logk [nactive]
 //   nactive    - number of active wavenumbers, 1 to CUDEFT_MAX_BATCH_K
@@ -840,6 +850,11 @@ void cudeft_fill_bucket(
 // a replicate, at least least_cap. Example at one loop: n_calls = 100000
 // gives 400,000, below the least cap, so max_points = 1048576.
 //
+// The member n_calls of the result. Where the least cap applies, it is
+// least_cap x 16/factor, 262,144 at one loop; else it is the n_calls of the
+// argument. Only a larger n_calls raises max_points, and cudeft_warn_missed
+// names this number.
+//
 // Side effects: none. Thread safety: any number of threads.
 //
 // Parameters:
@@ -854,7 +869,13 @@ cudeft_rounds cudeft_make_rounds(
     const int n_calls           // scales the largest number of points
   )
 {
-  // [2, 3, 5 variables]: one loop, bispectrum, two loops
+  // One column for each kind of integral, [2, 3, 5 variables]: one loop,
+  // bispectrum, two loops.
+  //   - nadapt: the adaptation rounds;
+  //   - first_goal: the points of a replicate after the first main round;
+  //   - factor: max_points = n_calls factor/16;
+  //   - least_cap: the smallest max_points;
+  //   - seed: the seed of the shifts of the lattice (cudeft_make_lattice).
   static const int nadapt[3] = {3, 4, 4};
   static const uint64_t first_goal[3] = {4096ULL, 8192ULL, 16384ULL};
   static const uint64_t factor[3] = {64ULL, 64ULL, 32ULL};
@@ -1033,7 +1054,7 @@ static void table_free(spectrum_table* table)
 //
 // Two stages:
 //   1. The spacing: parts rows in each input interval, enough rows before
-//      the input to reach k_min, and the last row past k_max and past the
+//      the input to reach k_min, and the last row at or past k_max and the
 //      last input row.
 //   2. The rows: P and the change of ln P of each row, then the 32-bit copy
 //      in units of the largest P.
@@ -1069,9 +1090,14 @@ static int table_init(
   // 1 + floor(steepest/0.1) makes the change in one row steepest/parts,
   // below MAX_SMALL_EXPONENT. before counts the rows of this table below the
   // first input row, just enough to reach k_min; it is 0 if the input starts
-  // below k_min. A whole input interval more could pass the largest double,
-  // where check_continuation of structs.c has not looked. last is the larger
-  // of the row that reaches k_max and the last input row.
+  // at or below k_min. last is the larger of the row that reaches k_max and
+  // the last input row.
+  //
+  // Why just enough. check_continuation of structs.c tests the first and
+  // the last line of the input only over the momenta that the calculation
+  // reads, a range that contains k_min and k_max of this table. A whole
+  // input interval further out, a line could climb past ln P = 709, where
+  // exp gives infinity.
   double steepest = 0.0;
   for (int i=0; i<=spec->max_idx; i++) {
     steepest = fmax(steepest, fabs(spec->slope[i]*spec->dk));
@@ -1183,6 +1209,10 @@ static inline v4d lattice_points(
     (int64_t) (first + alpha), (int64_t) first);
 
   // simde_mm256_srli_epi64(position, 12) is position >> 12 in each lane.
+  // simde_mm256_castpd_si256 reads the bits of four doubles (here 2^52) as
+  // four 64-bit integers, simde_mm256_or_si256 is the OR of all 256 bits,
+  // and simde_mm256_castsi256_pd reads the bits as doubles again. The casts
+  // convert nothing and cost no instruction.
   const v4d two52 = simde_mm256_set1_pd(4503599627370496.0);
   const v4d sum   = simde_mm256_castsi256_pd(simde_mm256_or_si256(
     simde_mm256_srli_epi64(position, 12), simde_mm256_castpd_si256(two52)));
@@ -1196,17 +1226,33 @@ static inline v4d lattice_points(
 // s - c inside the cell maps linearly into [edge[c], edge[c+1]]. The Jacobian
 // of the map is 64 (edge[c+1] - edge[c]): a narrow cell gets as many points as
 // a wide one, so each of its points stands for a smaller volume. The clamp
-// of c to 63 is a guard; lattice_points never gives u = 1.
+// of c to 63 is a guard: lattice_points never gives u = 1, and the mirror
+// point 1 - u of fill_one_loop is never 1 either.
 //
 // Example. u = 0.51 gives s = 32.64 and c = 32. With edge[32] = 0.4 and
 // edge[33] = 0.41, the variable is 0.4 + 0.64 x 0.01 = 0.4064, with the
 // Jacobian 64 x 0.01 = 0.64.
 //
+// The cell as an integer. simde_mm256_floor_pd gives floor(s) in each lane.
+// simde_mm256_cvttpd_epi32 turns the four lanes into 32-bit integers,
+// truncated toward zero (exact here, because c is a whole number), in a
+// vector of 128 bits, and simde_mm_storeu_si128 writes them to cell[0] ...
+// cell[3].
+//
 // The two edges of a cell are neighbors in memory. simde_mm_loadu_pd reads
-// both with one load of 128 bits. The loads of the lanes 0 and 2 form the
-// vector ab, those of the lanes 1 and 3 the vector cd, and
-// simde_mm256_unpacklo_pd and _unpackhi_pd collect the lower and the upper
-// edges of all lanes, as in read_pairs_v4d of kernel_types.h.
+// both with one load of 128 bits. simde_mm256_castpd128_pd256 makes such a
+// pair the low half of a v4d, and simde_mm256_insertf128_pd(v, w, 1) puts
+// the pair w into its high half. So the loads of the lanes 0 and 2 form the
+// vector ab, and those of the lanes 1 and 3 the vector cd.
+//
+// simde_mm256_unpacklo_pd(ab, cd) and simde_mm256_unpackhi_pd(ab, cd) then
+// collect the lower and the upper edges of all lanes, as in read_pairs_v4d
+// of kernel_types.h. With low_l = edge[c_l] and high_l = edge[c_l + 1] the
+// edges of the cell c_l of lane l:
+//
+//   ab = (low0, high0 | low2, high2)    cd = (low1, high1 | low3, high3)
+//   unpacklo = (low0, low1 | low2, low3)
+//   unpackhi = (high0, high1 | high2, high3)
 //
 // Side effects: writes cell and *jacobian. Thread safety: any number of
 // threads.
@@ -1317,8 +1363,9 @@ static inline void add_cells(
 // coordinate u of axis 1 maps to the cosine mu in [0, 1], and the mirror
 // point 1 - u to a second cosine. On a uniform grid the second cosine is
 // 1 - mu; on an adapted grid it is the map of 1 - u. Both are estimates of
-// the same integral over mu, and their pair cancels much of the variance
-// of a single one.
+// the same integral over mu. Where the integrand rises or falls along mu,
+// one value of the pair lies above the mean and the other below, so the
+// pair scatters less than two independent samples.
 //
 // The two branches. kernels_one_loop_v4d (spt_kernels.h) returns, for each
 // variable mu:
@@ -1386,7 +1433,12 @@ static void fill_one_loop(
   // --- 1. THE VARIABLES OF EACH SAMPLE ---
   // One iteration maps the samples i ... i + 3, one in each lane: ln r and
   // its volume, and the two cosines. LOOP_BLOCK is a multiple of NLANES, so
-  // the lanes after the last sample stay inside the arrays.
+  // the lanes after the last sample stay inside the arrays. In one lane,
+  //
+  //   ln r = lnr_lo + L x_0,   r = e^(ln r),   J = front L J_r r^3,
+  //
+  // with x_0 and J_r from the grid, and the two cosines with their own
+  // Jacobians. exp_v4d of kernel_types.h gives e^x in each lane.
   const v4d L  = simde_mm256_set1_pd(f->bucket->L);
   const v4d lo = simde_mm256_set1_pd(f->bucket->lnr_lo);
   for (int i=0; i<n; i+=NLANES) {
@@ -1477,11 +1529,12 @@ static void fill_one_loop(
 // triple takes the shortest of the four signs of |k +- r1 +- r2|^2. |A| is the
 // larger one of A and -A.
 //
-// The answer as bits. Each comparison gives a mask, with all bits of a lane 1
-// if it holds there (if_larger_v4d of kernel_types.h). simde_mm256_or_pd joins
-// the masks, and simde_mm256_movemask_pd takes one bit of each lane: bit l of
-// the result is 1 if the sample in lane l is hard. Example: hard samples in
-// the lanes 0 and 2 give 0b0101 = 5.
+// The answer as bits. simde_mm256_cmp_pd(a, b, SIMDE_CMP_GT_OQ) compares
+// lane by lane and gives a mask: all 64 bits of a lane 1 where a > b, and 0
+// elsewhere, also where a or b is NaN (if_larger_v4d of kernel_types.h).
+// simde_mm256_or_pd joins the masks, and simde_mm256_movemask_pd takes the
+// highest bit of each lane: bit l of the result is 1 if the sample in lane l
+// is hard. Example: hard samples in the lanes 0 and 2 give 0b0101 = 5.
 //
 // Side effects: none. Thread safety: any number of threads.
 //
@@ -1545,7 +1598,7 @@ static inline int which_need_64_bits(
 // The variables (source/README.md, section The two-loop samples):
 //   - x0 and x1 map to ln r_a and ln r_b over the range of the bucket. They
 //     are sorted: r1 is the shorter momentum and r2 the longer one. The two
-//     axes therefore share one grid (integrate).
+//     axes play the same role, so they share one grid (integrate).
 //   - x2 is the cosine mu1 of r1 with k, in [0, 1].
 //   - x3 maps to the cosine mu2 = 2 x3 - 1 of r2 with k, in [-1, 1].
 //   - x4 maps to the angle phi = pi x4 between the planes (k, r1) and
@@ -1602,7 +1655,9 @@ static inline int which_need_64_bits(
 //
 // Four samples at a time. The lattice points, the maps, the square roots, the
 // exponentials and the cosine are computed for four samples at once, one in
-// each lane. Then a loop over the lanes appends each sample to its list.
+// each lane: exp_v4d gives e^x, and cos_pi_v4d gives cos(pi x), in each lane
+// (kernel_types.h). Then a loop over the lanes appends each sample to its
+// list (append_v4d and append_v8f of batch_samples.h).
 //
 // The names. Here r is the replicate, and r1, r2 (with lnr1, lnr2) are the
 // loop momenta in units of k.
@@ -1759,10 +1814,10 @@ static void place_two_loops(
 // twice the 6 of B321b and the 12 of B411 (source/README.md, section The
 // bispectrum; cudeft_make_triangle, spt_kernels.h).
 //
-// The contribution of a sample (the local value) is J front q^3 P(q)
-// inner, with inner the sum of the closed terms at q and the open terms at
-// q and at -q. Here J is the Jacobian of the importance grid, and front q^3
-// the rest of the volume.
+// The contribution of a sample (the local value) is J P(q) inner, with
+// inner the sum of the closed terms at q and the open terms at q and at
+// -q. The volume of the sample is J = jacobian front q^3, with jacobian
+// the Jacobian of the importance grid (map_points).
 //
 // Side effects: adds to out. Thread safety: any number of threads, each
 // with its own out.
@@ -1835,8 +1890,8 @@ static void add_bispectrum(
     // The vector q of each lane, in the frame of the triangle: k1 along z,
     // the sides in the x-z plane. q has the components qx = q s cos(phi)
     // and qz = q mu, with s = sqrt(1 - mu^2) the sine of the angle of q
-    // with k1. Its y component enters no dot product, because every side
-    // has y = 0.
+    // with k1 (here s is this sine, not an open momentum). Its y component
+    // enters no dot product, because every side has y = 0.
     const v4d q2  = vq*vq;
     const v4d s   = simde_mm256_sqrt_pd(
       simde_mm256_max_pd(one - vmu*vmu, zero));
@@ -1852,8 +1907,9 @@ static void add_bispectrum(
     plus.dot[2] = -plus.dot[0] - plus.dot[1];
     // One iteration handles side j. if_larger_v4d(a, b, x, y) of
     // kernel_types.h gives x in the lanes where a > b, else y; log_v4d is
-    // the natural logarithm of each lane. The position of a momentum s in
-    // the table is (ln s - logk0) density, with ln s = ln(s^2)/2.
+    // the natural logarithm of each lane. A length p has the position
+    // (ln p - logk0) density in the table, with ln p = ln(p^2)/2, and
+    // linear_spectrum_v4d of batch_samples.h gives P at that position.
     for (int j=0; j<3; j++) {
       const v4d minus2 = k2[j] + q2 - 2.0*plus.dot[j];
       const v4d plus2  = k2[j] + q2 + 2.0*plus.dot[j];
@@ -1872,19 +1928,21 @@ static void add_bispectrum(
                           (0.5*log_v4d(b2) - table->logk0)*table->density);
     }
     // The point -q exchanges k_j - q and k_j + q, so it needs no new
-    // spectrum. P(q) is the same for both.
+    // spectrum (opposite_point_v4d of spt_kernels.h). P(q) is the same for
+    // both.
     const loop_point_v4d minus = opposite_point_v4d(&plus);
     const v4d P_q = linear_spectrum_v4d(table,
       (lnq - table->logk0)*table->density);
 
-    // The integrand: the closed terms at q, and the open terms at q and -q.
+    // The integrand: the closed terms at q, and the open terms at q and -q
+    // (bispectrum_closed_v4d and bispectrum_open_v4d of spt_kernels.h).
     v4d inner = bispectrum_closed_v4d(&sides, &plus);
     inner += bispectrum_open_v4d(&sides, &plus);
     inner += bispectrum_open_v4d(&sides, &minus);
 
-    // value = J front q^3 P(q) inner for each lane, then added lane by lane
-    // in a fixed order, up to the last sample of the block. In an adaptation
-    // round, value^2 goes to the cells.
+    // value = J P(q) inner = jacobian front q^3 P(q) inner for each lane,
+    // then added lane by lane in a fixed order, up to the last sample of the
+    // block. In an adaptation round, value^2 goes to the cells.
     double value[NLANES];
     simde_mm256_storeu_pd(value, jacobian*(front*(q2*vq)*P_q*inner));
     for (int l=0; l<NLANES && start + l<n; l++) {
@@ -1912,10 +1970,11 @@ static void add_bispectrum(
 //     add_block_v4d the 64-bit one;
 //   - one loop and quad: fill_one_loop, then add_block_v4d.
 //
-// Adaptation. With do_adapt, add_block_v4d returns the weight of each
-// sample, the sum over the wavenumbers of (J f/allowed error)^2, and
-// add_cells adds it to the cells of the sample. The adaptation rounds use
-// 64 bits only, so the 32-bit list is empty there and never needs weights.
+// Adaptation. With do_adapt, add_block_v4d writes the weight of each
+// sample into weight: the sum over the wavenumbers of (J f/allowed
+// error)^2. add_cells then adds it to the cells of the sample. The
+// adaptation rounds use 64 bits only, so the 32-bit list is empty there and
+// never needs weights.
 //
 // Side effects: adds to out. Thread safety: any number of threads, each
 // with its own out. Each call uses about 150 KB of the stack of its thread.
@@ -1965,6 +2024,8 @@ static void add_samples(
     }
     add_block_v4d(f->table, f->bucket, &block, do_adapt ? weight : NULL,
                   out->sum);
+    // In an adaptation round, one iteration adds the weight of the 64-bit
+    // sample i to its cell on every axis. cell has the order of block.
     for (int i=0; i<block.n && do_adapt; i++) {
       add_cells(f, cell[i], weight[i], out);
     }
@@ -1991,12 +2052,14 @@ static void add_samples(
 // and divides the next loop among them. collapse(2) makes one list of all
 // pairs (r, p) out of the two loops. schedule(dynamic,1) gives the next
 // pair to the first thread that is free. The parts differ in cost, because
-// samples out of range are skipped, so a fixed division among the threads
-// would leave some of them idle.
+// samples out of range are skipped and hard samples cost more, so a fixed
+// division among the threads would leave some of them idle.
 //
-// No waiting. Each part has its own sums, first in part on the stack of its
+// No locks. Each part has its own sums, first in part on the stack of its
 // thread and then at parts[r*nparts + p]. No two threads write to the same
-// place, so no thread waits for another one.
+// place, so they need no lock and no atomic operation. The threads wait for
+// each other only at the end of the loop, where OpenMP joins them before
+// stage 2 begins.
 //
 // Fixed order. After the loop, one thread adds the parts of each replicate
 // in the order p = 0, 1, ..., and the cells of all parts in the order of r
@@ -2006,12 +2069,12 @@ static void add_samples(
 //
 // Example. A round of one loop from first = 4096 to last = 16384 has 12288
 // points per replicate: 16 parts of 768 samples, three blocks each. On 8
-// threads, each
-// thread takes a part, and the first one that finishes takes the next. On
-// 1 thread the 256 parts run one after the other. Both add the same parts
-// in the same order, so they give the same bits. A round of 100 points
-// gives parts of 6 or 7 samples, and a round of fewer than 16 points has
-// empty parts, which add nothing.
+// threads, each thread takes a part, and the first one that finishes takes
+// the next. On 1 thread the 256 parts run one after the other. Both add the
+// same parts in the same order, so they give the same bits.
+//
+// Short rounds. A round of 100 points gives parts of 6 or 7 samples, and a
+// round of fewer than 16 points has empty parts, which add nothing.
 //
 // Side effects: writes parts, sums and all.
 // Thread safety: several threads may call it at the same time, each with
@@ -2113,7 +2176,8 @@ static void add_round(
 // thread.
 //
 // Parameters:
-//   f          - the integrand, with term, ndim, n and table set
+//   f          - the integrand, with term, ndim, n and table set, and for the
+//                bispectrum also triangle, lnq_lo and lnq_range
 //   rounds     - the numbers of points of the rounds, and the seed
 //   logk       - ln k of the bucket, increasing [f->n], or NULL for the
 //                bispectrum
@@ -2154,9 +2218,9 @@ static int integrate(
   double total[CUDEFT_NREP*CUDEFT_MAX_BATCH_K] = {0.0};  // of all main rounds
                                                          // [CUDEFT_NREP][n]
   sample_sums all;             // the weights of the cells of a round
-  cudeft_bucket bucket;
-  cudeft_grid grid;
-  cudeft_lattice lattice;
+  cudeft_bucket bucket;        // the active wavenumbers (power spectrum)
+  cudeft_grid grid;            // the importance grid, moved by stage 1
+  cudeft_lattice lattice;      // the points of the current round
   // The main rounds of two loops have the most parts.
   const size_t nparts = CUDEFT_NREP*((CUDEFT_PMM_2LOOP == f->term)
                                      ? NPARTS_2LOOP : NPARTS);
@@ -2184,16 +2248,18 @@ static int integrate(
   // a + 1:
   //   - add_round measures the weight of every cell on every axis;
   //   - cudeft_refine_axis moves the edges of each axis;
-  //   - the values of this round give the allowed error of each integral,
-  //     and with it the weight 1/(allowed error)^2 of each wavenumber in the
-  //     next round.
+  //   - power spectrum only: the values of this round give the allowed
+  //     error of each integral, and with it the weight 1/(allowed error)^2
+  //     of each wavenumber in the next round. The bispectrum weighs each
+  //     sample by (J f)^2 (add_bispectrum).
   for (int a=0; a<rounds->nadapt; a++) {
     cudeft_make_lattice(&lattice, f->ndim, rounds->seed, (uint64_t) (a + 1));
     add_round(f, 0ULL, rounds->npoints, 1, parts, sums, &all);
 
-    int d = 0;
+    int d = 0;  // the first axis that the loop below moves
     if (CUDEFT_PMM_2LOOP == f->term) {
-      // The two radial variables are alike and share one axis of the grid.
+      // The two radial variables are alike and share one axis of the grid:
+      // axis 0 gets the mean of the weights of both, and its edges move.
       // memcpy of string.h copies the bytes of one array into another: here
       // the edges of axis 0 into axis 1.
       for (int c=0; c<CUDEFT_GRID_NCELLS; c++) {
@@ -2231,8 +2297,9 @@ static int integrate(
   //   - add_round adds the points done ... goal - 1 of every replicate;
   //   - each active integral adds the round to total, and gets its value,
   //     its error and its allowed error. It finishes if its error is
-  //     allowed, unless its error and its value are both 0: then every
-  //     sample so far gave exactly 0 for it, and it stays active;
+  //     allowed, unless its error and its value are both 0: then the sums
+  //     of all 16 replicates are 0, in practice because no sample so far
+  //     added to it, and it stays active;
   //   - the others stay in the list, in their order, and the largest
   //     error/allowed error among them sets the points of the next round.
   // The loop ends when no integral is active, or the points reach
@@ -2257,6 +2324,9 @@ static int integrate(
 
     double max_excess = 0.0;  // largest error/allowed error of the active
     int nnext = 0;            // integrals that stay active
+    // One iteration is the active integral a, at the place i of the bucket:
+    // its sums of this round (column a of sums) go to column i of total.
+    // The integrals that stay active move to the front of active, in order.
     for (int a=0; a<nactive; a++) {
       const int i = active[a];
       for (int r=0; r<CUDEFT_NREP; r++) {
@@ -2450,11 +2520,15 @@ static int pmm_buckets(
   cudeft_rounds rounds = cudeft_make_rounds(ndim, options->n_calls);
   if (CUDEFT_PMM_2LOOP == request->term) {
     // The mixed sum corrects every CORRECTION_STEP-th point, so every round,
-    // also one that ends at the cap, has a multiple of CORRECTION_STEP.
+    // also one that ends at the cap, has a multiple of CORRECTION_STEP
+    // points (source/README.md, section The mixed 32-bit and 64-bit
+    // calculation).
     rounds.max_points -= rounds.max_points % CORRECTION_STEP;
   }
   // An open momentum is at most k + 2 lambda. The lanes of a vector go up to
   // 4 times further, because the wavenumbers of a bucket differ by up to 4.
+  // k_last is the largest k of the request, and k_max the largest momentum
+  // of the table [h/Mpc].
   const double k_last = exp(request->logk_eval[order[request->nk - 1]]);
   const double k_max  = 4.0*(k_last + 2.0*request->lambda);
   spectrum_table table;
@@ -2475,6 +2549,8 @@ static int pmm_buckets(
     f.ndim = ndim;
     f.n    = first[b + 1] - first[b];
     f.table = &table;
+    // One iteration fills the wavenumber j of the bucket, in increasing k:
+    // ln k, P(k) from the lines of the input, and its allowed absolute error.
     for (int j=0; j<f.n; j++) {
       logk[j]   = request->logk_eval[order[first[b] + j]];
       P_k[j]    = exp(cudeft_spectrum_logp(spec, logk[j]));
@@ -2483,6 +2559,8 @@ static int pmm_buckets(
     }
     status = integrate(&f, &rounds, logk, P_k, log(request->lambda),
                        options->epsrel, epsabs, result, &nmissed);
+    // Each result goes back to the position of its wavenumber in the
+    // request.
     for (int j=0; j<f.n; j++) {
       results[order[first[b] + j]] = result[j];
     }
@@ -2667,7 +2745,8 @@ static int bispectrum_one_loop(
 //   request - what to compute
 //   options - the accuracy and the number of samples
 //   device  - "auto", "cpu", "gpu" or NULL; used for the one-loop term only
-//   results - output: the term of each triangle [ntri]
+//   results - output: the term of each triangle [(Mpc/h)^6, the shapes
+//             (Mpc/h)^4] [ntri]
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr

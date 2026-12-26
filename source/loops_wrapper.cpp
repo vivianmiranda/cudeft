@@ -22,17 +22,18 @@
 // (source/README.md, FAQ Which arrays does a call copy?).
 // ---------------------------------------------------------------------------
 #include "loops_wrapper.hpp"
-#include "batch.h"
+#include "batch.h"                // cudeft_pmm_batch, cudeft_bispec_batch
 
-#include <pybind11/pybind11.h>
-#include <spdlog/spdlog.h>
+#include <pybind11/pybind11.h>    // pybind11::gil_scoped_release
+#include <spdlog/spdlog.h>        // spdlog::debug
 
-#include <stdexcept>
-#include <string_view>
+#include <stdexcept>              // std::invalid_argument
+#include <string_view>            // std::string_view
 
 // A short name for the Armadillo type of this file: a column vector of
 // 64-bit numbers. debug writes a message of the level debug with the default
-// logger of spdlog.
+// logger of spdlog. The two using lines let the code below write vector and
+// debug(...) in place of arma::Col<double> and spdlog::debug(...).
 using vector = arma::Col<double>;
 using spdlog::debug;
 
@@ -41,8 +42,10 @@ namespace cudeft_interface
 // ---------------------------------------------------------------------------
 // The accuracy settings of one call, in a cudeft_options (structs.h). The
 // values pass unchanged. cudeft_check_pmm_request and
-// cudeft_check_bispec_request (structs.c) refuse negative tolerances, two
-// tolerances of 0 and n_calls below 1.
+// cudeft_check_bispec_request (structs.c) refuse tolerances that are
+// negative or not a number, two tolerances of 0 and n_calls below 1. Of the
+// bispectrum terms, only the one-loop term checks them, because the others
+// have no integral.
 //
 // The struct stores epsabs_scale as an int, so the C++ bool becomes 1 or 0.
 // static gives the function internal linkage: no other file sees its name.
@@ -84,7 +87,8 @@ static cudeft_options make_options(
 // cuda/cuda_batch.cu), and the reason, such as
 // "cudeft: n_calls = 0 must be 1 or larger".
 //
-// Side effects: none if status is CUDEFT_OK.
+// Side effects: none if status is CUDEFT_OK; else it throws
+// std::invalid_argument.
 // Thread safety: any number of threads may call it.
 //
 // Parameters:
@@ -106,7 +110,12 @@ static void check_status(const int status)
 // table, the triangles) and reads every array of the group as far. A shorter
 // array would be read past its end.
 //
-// Side effects: none if the lengths agree.
+// The message of the exception names the vector and the two lengths, and
+// becomes the text of the Python ValueError. std::to_string writes a number
+// as text, and + joins two texts.
+//
+// Side effects: none if the lengths agree; else it throws
+// std::invalid_argument.
 // Thread safety: any number of threads may call it.
 //
 // Parameters:
@@ -136,8 +145,9 @@ static void check_length(
 // cudeft_check_pmm_request (structs.c) checks the numbers.
 //
 // Side effects: debug messages with spdlog, shown only after
-// set_log_level_debug (interface.cpp), and on an error the line of the C
-// code on stderr.
+// set_log_level_debug (interface.cpp). On stderr, the line of the C code
+// for an error, or one warning line for integrals above their allowed
+// error (cudeft_warn_missed).
 // Thread safety: releases the Python interpreter lock during the
 // calculation, so other Python threads run meanwhile.
 //
@@ -170,7 +180,9 @@ vector p_mm_cpp(
   )
 {
   // The name of this function in the debug messages. A string_view refers to
-  // the text of the literal and copies nothing.
+  // the text of the literal and copies nothing. static constexpr makes it
+  // one constant, fixed at compilation, for all calls. In "{}: begins",
+  // spdlog writes fname in place of {}.
   static constexpr std::string_view fname = "p_mm_cpp";
   debug("{}: begins", fname);
   check_length("log_plin", log_plin.n_elem, log_klin.n_elem);
@@ -199,8 +211,9 @@ vector p_mm_cpp(
 
   // --- 2. THE RESULTS ---
   // One number for each wavenumber, in the order of logk_eval. fill::zeros
-  // sets every element to 0, so the vector holds defined numbers also after
-  // a failure, which throws below. An empty logk_eval gives an empty vector,
+  // sets every element to 0, so every element is a defined number also if
+  // the C code stops early. After a failure, check_status throws below, and
+  // the vector is not returned. An empty logk_eval gives an empty vector,
   // and the C code returns at once.
   vector results(logk_eval.n_elem, arma::fill::zeros);
 
@@ -241,8 +254,9 @@ vector p_mm_cpp(
 // (structs.c) checks the numbers.
 //
 // Side effects: debug messages with spdlog, shown only after
-// set_log_level_debug (interface.cpp), and on an error the line of the C
-// code on stderr.
+// set_log_level_debug (interface.cpp). On stderr, the line of the C code
+// for an error, or one warning line for integrals above their allowed
+// error (cudeft_warn_missed).
 // Thread safety: releases the Python interpreter lock during the
 // calculation, so other Python threads run meanwhile.
 //
@@ -278,6 +292,7 @@ vector b_mmm_cpp(
     const std::string& device     // "auto", "cpu" or "gpu"
   )
 {
+  // The name in the debug messages, as in p_mm_cpp
   static constexpr std::string_view fname = "b_mmm_cpp";
   debug("{}: begins", fname);
   check_length("log_plin", log_plin.n_elem, log_klin.n_elem);

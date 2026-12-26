@@ -23,7 +23,8 @@
 // defines the function that Python runs once, when it imports the module.
 // Each m.def in that function adds one Python function to the module:
 //   - the first argument is the Python name;
-//   - the second is the C or C++ function that the call runs;
+//   - the second is the C or C++ function that the call runs: its address,
+//     &name, or a lambda written in place (section 4);
 //   - the text is the docstring, which help() shows in Python;
 //   - py::arg names the arguments, so that Python can pass them by name.
 //
@@ -45,11 +46,12 @@
 // loops_wrapper.hpp comes first: it includes carma.h before Armadillo, as
 // CARMA requires.
 #include "loops_wrapper.hpp"
-#include "batch.h"
+#include "batch.h"               // cudeft_has_batch_gpu
 
-#include <pybind11/pybind11.h>
-#include <spdlog/spdlog.h>
+#include <pybind11/pybind11.h>   // PYBIND11_MODULE, py::arg, py::kw_only
+#include <spdlog/spdlog.h>       // spdlog::set_level
 
+// A second, short name of the namespace pybind11: py::arg is pybind11::arg.
 namespace py = pybind11;
 
 // ---------------------------------------------------------------------------
@@ -71,6 +73,7 @@ namespace py = pybind11;
 // ---------------------------------------------------------------------------
 PYBIND11_MODULE(_cudeft, m)
 {
+  // The docstring of the module, which help(cudeft._cudeft) shows.
   m.doc() = "Compiled part of cudeft";
 
   // --- 1. THE POWER SPECTRUM ---
@@ -134,6 +137,7 @@ PYBIND11_MODULE(_cudeft, m)
   m.def("has_batch_gpu", &cudeft_has_batch_gpu,
       "1 if the module contains GPU code and a GPU is present, else 0");
 
+  // --- 4. THE MESSAGES ---
   // More messages. spdlog is the library of the messages of the C++ layer. It
   // shows messages of the level info and higher. After this call it also
   // shows the debug messages, which mark the start of every p_mm_cpp and
@@ -142,7 +146,8 @@ PYBIND11_MODULE(_cudeft, m)
   // stderr and do not change. The setting holds for the rest of the process.
   //
   // The function is a lambda, a function without a name that is written in
-  // place. It takes no argument and returns nothing.
+  // place. It takes no argument and returns nothing. The empty brackets []
+  // say that it uses no variable of the code around it.
   m.def("set_log_level_debug", []() {
       spdlog::set_level(spdlog::level::debug);
     }, "Show the debug messages of the C++ layer for the rest of the process");

@@ -1,52 +1,105 @@
-"""One-loop and two-loop EFT matter power spectrum producer and interpolator.
+"""The EFT matter power spectrum at one or two loops, without Cobaya.
 
-This module computes the effective field theory of large-scale structure
-(EFTofLSS) matter power spectrum P_EFT(k, z) independently of Cobaya, so it
-can be used both in standalone Python scripts and behind the optional
-``cudeft_pk`` Cobaya Theory block.
+How to read this module
+-----------------------
+This module computes P_EFT(k, z), the matter power spectrum of the
+effective field theory of large-scale structure, from a linear spectrum.
+The Cobaya class of cudeft_pk.py reads its inputs from Cobaya and calls
+this module; a script without Cobaya can call it directly. Cobaya is the
+Python framework for Bayesian analyses that Cocoa uses. Read the module in
+this order:
 
-The main components of this module:
-  PowerSpectrumInterpolator = 2D spline on (z, ln k) -> ln P with CAMB/Cobaya-
-                              compatible .P(z, k, grid=None) and
-                              .logP(z, k, grid=None) methods and log-linear
-                              power-law continuation to extrap_kmin/extrap_kmax.
-  EFTPowerProducer          = computes 1-loop or 2-loop EFT matter power spectra
-                              using cudeft.p_mm once at z = 0, rescales by the
-                              Einstein-de Sitter growth powers D(z)^4 and
-                              D(z)^6, optionally applies real-space BAO IR
-                              resummation, adds constant / cubic B-spline / PCA
-                              counterterms on top of optional background
-                              counterterms c_bg(z), and optionally attaches
-                              continuity-matched UV completion above k_uv / D(z).
-  NonPositivePowerError     = ValueError subclass raised when the assembled
-                              EFT spectrum contains non-positive or non-finite
-                              values so callers (such as MCMC samplers) can
-                              reject unphysical counterterm points cleanly.
+  - EFTPowerProducer.prepare: the whole calculation, in seven stages.
+    Start here.
+  - EFTPowerProducer._compute_z0_loops: the calls of cudeft.p_mm.
+  - PowerSpectrumInterpolator: a spline of the result, with the methods P
+    and logP of the interpolators of Cobaya.
+  - load_pca_basis and the helpers at the top: the checks and copies of
+    the arguments, the cache keys and the caches.
 
-Two-level SHA-256 caching
--------------------------
-EFTPowerProducer maintains two bounded LRU caches keyed on cryptographic
-SHA-256 digests of every input array byte (with shape and dtype) and every
-numerical control:
+The page python/cudeft/theory/README.md explains the physics and the
+options (section The matter power spectrum block, cudeft_pk, and the
+sections under it). The functions of the physics are in
+python/cudeft/theory/ir_resummation.py.
 
-  Level 1 (loop cache)   = caches the expensive z = 0 cudeft.p_mm loop integrals
-                           and no-wiggle IR ingredients. Varying counterterms,
-                           PCA amplitudes, UV matching, or redshifts at fixed
-                           linear spectrum reuses the loops in under 1 ms.
-  Level 2 (output cache) = caches the assembled output arrays keyed on all
-                           inputs, counterterms, background calibration, and
-                           UV completion. Every return hands out independently
-                           owned array copies so caller mutations cannot affect
-                           cached entries, and alternating cosmologies
-                           (A -> A -> B -> A) stay safe and fast.
+The terms
+---------
+  - EFT. Standard perturbation theory (SPT) writes P(k) as the linear
+    spectrum P_lin plus loop integrals, which cudeft.p_mm computes. The
+    effective field theory of large-scale structure (EFT, or EFTofLSS)
+    adds counterterms to them.
+  - Counterterm. A known shape in k, such as k^2 P_lin, times a free
+    coefficient. The loops include momenta up to the cutoff Lambda, where
+    perturbation theory fails. The counterterms remove the effect of these
+    momenta and describe the effect of small-scale physics on large
+    scales. An analysis fits the coefficients to data.
+  - BAO and the no-wiggle spectrum. The baryon acoustic oscillations (BAO)
+    are wiggles of P_lin(k) with a period of about 0.06 h/Mpc. The
+    no-wiggle spectrum P_nw(k) has the broad shape of P_lin without them.
+  - IR resummation. Flows of matter on large scales (the infrared, IR)
+    damp the wiggles by about exp(-k^2 Sigma^2), with Sigma a distance of
+    a few Mpc/h. IR resummation keeps the whole exponential for the
+    wiggles, which a loop expansion of fixed order does not.
+  - UV completion. Above k_UV/D(z) (the ultraviolet, UV) the EFT is not
+    trusted. There the result is the nonlinear spectrum of another model,
+    times a factor A(z) that makes the two meet.
+  - B-spline. A cubic polynomial on each interval between two knots,
+    nonzero on at most four neighboring intervals. The mode "spline" writes
+    each coefficient as a sum of B-splines in z.
+  - PCA. Principal component analysis. The mode "pca" writes the spline
+    coefficients as the first n_pca columns of a matrix U times sampled
+    amplitudes gamma. U holds, for example, the eigenvectors of the Fisher
+    matrix F = J^T C^-1 J of the coefficients, in the order of decreasing
+    eigenvalue: J holds the derivatives of the data with respect to the
+    coefficients, and C is the covariance of the data. The first columns
+    are then the combinations that the data measure best.
+
+What prepare computes
+---------------------
+For one table of P_lin(k, 0) and a grid of redshifts z:
+
+  1. cudeft.p_mm at z = 0, on the wavenumbers of the results k_eval_h: the
+     term "1" at one loop, and "1", "2" and "quad" at two loops. With IR
+     resummation, each term a second time from P_nw.
+  2. The loops at each z: D(z)^4 times the one loop and quad, D(z)^6 times
+     the two loops. The kernels of cudeft do not depend on time, so a term
+     with m factors P_lin scales as D(z)^(2m), exactly if D does not depend
+     on k (python/examples/README.md, section The rescaling and the
+     tables).
+  3. IR resummation of each piece.
+  4. The coefficients c(z) = c_bg(z) + delta_c(z): a background c_bg,
+     fitted or given, plus the sampled deviation delta_c of the mode
+     "constant", "spline" or "pca".
+  5. P_EFT = P_SPT + sum_a c_a T_a, with the shapes T_a of
+     counterterm_templates, then the UV completion.
+  6. The refusal of a P_EFT that is not positive: NonPositivePowerError.
+
+The two caches
+--------------
+A cache key is the SHA-256 digest of every input of a calculation. SHA-256
+maps any sequence of bytes to 256 bits. Equal inputs give equal digests,
+and different inputs give different digests in practice. Each cache keeps
+at most 8 entries by default. When it is full, it removes the entry used
+least recently: a least-recently-used (LRU) cache.
+
+  - The loop cache. Its key covers the table of P_lin(k, 0), the
+    wavenumbers of the results and the settings of the loops. It keeps the
+    results of p_mm and Sigma^2(0). A call that changes only the
+    counterterms, the redshifts, D(z) or the UV matching finds its loops
+    there and makes no call of p_mm.
+  - The output cache. Its key adds every other input of prepare. It keeps
+    the final arrays, so a state that comes back, such as A in A -> B -> A,
+    costs no calculation.
+
+Every array of a result is a new copy, so a caller that writes into it
+does not change the cache (section Two-level caching and negative-power
+rejection of the README).
 
 Units
 -----
-EFTPowerProducer operates internally in h-units: wavenumbers k in h/Mpc and
-power spectra P in (Mpc/h)^3, matching cudeft.p_mm and
-cudeft.theory.ir_resummation. PowerSpectrumInterpolator documents its unit
-system explicitly (defaulting to Cobaya physical units: k in 1/Mpc and P in
-Mpc^3 when built for Cobaya consumers).
+EFTPowerProducer works in h-units, as cudeft.p_mm: k in h/Mpc and P in
+(Mpc/h)^3, with h = H_0/(100 km/s/Mpc). A PowerSpectrumInterpolator holds
+either these units or those of Cobaya, k in 1/Mpc and P in Mpc^3.
 """
 
 from __future__ import annotations
@@ -79,56 +132,77 @@ from cudeft.theory.ir_resummation import (
 )
 
 
-# Allowed discrete selectors.
-VALID_LOOP_ORDERS = (1, 2)                           # supported EFT loop orders
-VALID_COUNTERTERM_MODES = ("constant", "spline", "pca")  # counterterm bases
-VALID_DEVICES = ("auto", "cpu", "gpu")               # cudeft execution targets
-VALID_INTERP_UNITS = ("Mpc", "Mpc/h")                # documented unit systems
-NPZ_PCA_BASIS_KEYS = ("pca_basis", "U", "basis")     # recognized .npz keys
+# The values that the options may take. The units "Mpc" of an interpolator
+# mean k in 1/Mpc and P in Mpc^3; "Mpc/h" means k in h/Mpc and P in
+# (Mpc/h)^3.
+VALID_LOOP_ORDERS = (1, 2)                           # the loop order N
+VALID_COUNTERTERM_MODES = ("constant", "spline", "pca")  # forms of delta_c
+VALID_DEVICES = ("auto", "cpu", "gpu")               # device of cudeft.p_mm
+VALID_INTERP_UNITS = ("Mpc", "Mpc/h")                # units of interpolators
+NPZ_PCA_BASIS_KEYS = ("pca_basis", "U", "basis")     # names of U in a .npz
 
-# Default loop-evaluation grid and cudeft.p_mm accuracy controls.
+# The defaults of the loops: the wavenumbers of the results, and the cutoff
+# and the accuracy of cudeft.p_mm, which are the defaults of p_mm itself.
 DEFAULT_LAMBDA_CUTOFF = 10.0   # largest loop momentum Lambda [h/Mpc]
-DEFAULT_EVAL_KMIN = 1.0e-3     # smallest loop evaluation wavenumber [h/Mpc]
-DEFAULT_EVAL_KMAX = 5.0        # largest loop evaluation wavenumber [h/Mpc]
-DEFAULT_EVAL_NK = 96           # uniform ln(k) nodes for loop evaluation
-DEFAULT_EPSREL = 1.0e-3        # allowed relative error for cudeft.p_mm
-DEFAULT_EPSABS = 5.0e-4        # allowed absolute error for cudeft.p_mm
-DEFAULT_EPSABS_SCALE = True    # True: epsabs scaled by P_lin(k)
-DEFAULT_DEVICE = "auto"        # cudeft device selector
+DEFAULT_EVAL_KMIN = 1.0e-3     # first wavenumber of the results [h/Mpc]
+DEFAULT_EVAL_KMAX = 5.0        # last wavenumber of the results [h/Mpc]
+DEFAULT_EVAL_NK = 96           # wavenumbers of the results, even in ln k
+DEFAULT_EPSREL = 1.0e-3        # allowed relative error of cudeft.p_mm
+DEFAULT_EPSABS = 5.0e-4        # allowed absolute error of cudeft.p_mm
+DEFAULT_EPSABS_SCALE = True    # True: epsabs in units of P_lin(k)
+DEFAULT_DEVICE = "auto"        # the GPU if there is one, else the processor
 
-# Default real-space IR-resummation and Eisenstein-Hu broadband settings.
-DEFAULT_IR_R_LO = 60.0         # lower BAO notch bound [Mpc/h]
-DEFAULT_IR_R_HI = 220.0        # upper BAO notch bound [Mpc/h]
-DEFAULT_IR_N_DST = 1024        # uniform DST-I grid count for no-wiggle split
-DEFAULT_IR_N_Q = 192           # Gauss-Legendre nodes for Sigma^2(0)
-DEFAULT_EH_OMEGAM = 0.315      # fallback Omega_m for smooth EH baseline
-DEFAULT_EH_OMEGAB = 0.049      # fallback Omega_b for smooth EH baseline
-DEFAULT_EH_H = 0.674           # fallback H0/100 for smooth EH baseline
-DEFAULT_EH_NS = 0.965          # fallback n_s for smooth EH baseline
+# The defaults of IR resummation (section IR resummation of
+# python/cudeft/theory/README.md). The no-wiggle split divides P_lin by the
+# smooth fit P_EH of Eisenstein and Hu, arXiv:astro-ph/9709112. The values
+# DEFAULT_EH_* enter P_EH when the argument cosmo_ir of prepare leaves them
+# out; the Cobaya class always passes those of the provider.
+DEFAULT_IR_R_LO = 60.0         # lower edge of the band of r_n cut [Mpc/h]
+DEFAULT_IR_R_HI = 220.0        # upper edge of the band of r_n cut [Mpc/h]
+DEFAULT_IR_N_DST = 1024        # points of the sine transform of the split
+DEFAULT_IR_N_Q = 192           # Gauss-Legendre points of Sigma^2(0)
+DEFAULT_EH_OMEGAM = 0.315      # Omega_m of P_EH
+DEFAULT_EH_OMEGAB = 0.049      # Omega_b of P_EH
+DEFAULT_EH_H = 0.674           # h = H_0/(100 km/s/Mpc) of P_EH
+DEFAULT_EH_NS = 0.965          # spectral index n_s of P_EH
 
-# Default background counterterm fit parameters (arXiv:2603.13031 Eq. 4).
-DEFAULT_FIT_KMIN = 0.01        # minimum wavenumber in background fit [h/Mpc]
-DEFAULT_FIT_LAMBDA = 0.01      # sequential smoothing penalty lambda
-DEFAULT_K_GROWTH_H = 0.05      # default k [h/Mpc] when deriving D(z) from P_lin
+# The defaults of the background fit (section The background counterterms of
+# the README), and the wavenumber at which prepare measures D(z) when the
+# caller gives no growth.
+DEFAULT_FIT_KMIN = 0.01        # smallest wavenumber of the fit [h/Mpc]
+DEFAULT_FIT_LAMBDA = 0.01      # weight lambda of the smoothness term
+DEFAULT_K_GROWTH_H = 0.05      # k of D(z) from p_linear_zk [h/Mpc]
 
-# Numerical bounds and tolerances matching cudeft's C engine and splines.
-MIN_LOOP_MOMENTUM_H = 1.0e-4   # lower loop momentum bound of cudeft [h/Mpc]
-MAX_ABS_LOGK = 50.0            # engine limit on |ln k|
-MAX_LOGP = 50.0                # engine limit on ln P_lin
-UNIFORM_LOGK_RTOL = 1.0e-3     # step-size uniformity tolerance of cudeft.p_mm
-GROWTH_Z0_TOL = 1.0e-6         # tolerance for checking D(z=0) == 1
-MIN_AXIS_NODES = 2             # minimum nodes for a valid 1D k table
-MIN_IR_GRID_NODES = 8          # minimum nodes for DST / Gauss-Legendre grids
-RANGE_CHECK_RTOL = 1.0e-5      # relative tolerance at interpolator boundaries
-RANGE_CHECK_ATOL = 1.0e-8      # absolute tolerance at interpolator boundaries
+# The bounds of the C engine (the docstring of cudeft.p_mm) and the
+# tolerances of the checks of this module.
+MIN_LOOP_MOMENTUM_H = 1.0e-4   # smallest loop momentum of cudeft [h/Mpc]
+MAX_ABS_LOGK = 50.0            # largest |ln k| that cudeft takes
+MAX_LOGP = 50.0                # largest ln P_lin that cudeft takes
+UNIFORM_LOGK_RTOL = 1.0e-3     # largest |step - first step|/first step
+GROWTH_Z0_TOL = 1.0e-6         # rtol and atol of the check D(0) = 1
+MIN_AXIS_NODES = 2             # fewest points of an axis of k
+MIN_IR_GRID_NODES = 8          # smallest ir_n_dst and ir_n_q
+RANGE_CHECK_RTOL = 1.0e-5      # rtol of a query just outside a range
+RANGE_CHECK_ATOL = 1.0e-8      # atol of a query just outside a range
 
-# Bounded LRU cache sizes (sufficient for A -> A -> B -> A and MCMC jumps).
-DEFAULT_LOOP_CACHE_SIZE = 8    # max cached z = 0 loop bundles
-DEFAULT_OUTPUT_CACHE_SIZE = 8  # max cached full EFT outputs
+# The sizes of the two caches (section Two-level caching and
+# negative-power rejection of the README).
+DEFAULT_LOOP_CACHE_SIZE = 8    # most entries of the loop cache
+DEFAULT_OUTPUT_CACHE_SIZE = 8  # most entries of the output cache
 
 
 class NonPositivePowerError(ValueError):
-    """Raised when P_EFT(k, z) has non-positive or non-finite values."""
+    """P_EFT(k, z) has a value that is zero, negative or not finite.
+
+    Large counterterms cause it, because a counterterm such as
+    2 pi^2 c (k/k_NL)^2 P_lin can exceed P_lin (section Counterterm modes
+    and parameter names of python/cudeft/theory/README.md).
+    EFTPowerProducer.prepare raises it, and the Cobaya class cudeft_pk
+    raises it as well for a ratio of baryon_suppression that is not
+    positive. It is a subclass of ValueError, so a caller that catches
+    ValueError catches it too. cudeft_pk catches it to reject the point
+    when its option reject_negative_pk is True.
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -136,10 +210,16 @@ class NonPositivePowerError(ValueError):
 # ---------------------------------------------------------------------------
 
 def _require_scipy_splines():
-    """Import SciPy spline classes lazily so importing model needs NumPy only.
+    """Import two spline classes of SciPy when a spline is first built.
+
+    The import sits in a function, so importing this module needs NumPy
+    only. RectBivariateSpline is a spline of two variables on a rectangular
+    grid. InterpolatedUnivariateSpline is a spline of one variable that
+    passes through every point.
 
     Returns:
-      tuple (RectBivariateSpline, InterpolatedUnivariateSpline).
+      tuple (RectBivariateSpline, InterpolatedUnivariateSpline), the two
+      classes of scipy.interpolate.
 
     Raises:
       ModuleNotFoundError if SciPy is not installed.
@@ -158,7 +238,19 @@ def _require_scipy_splines():
 
 
 def _is_finite_real(value) -> bool:
-    """Return True for a finite real scalar that is not a Boolean."""
+    """Tell whether a value is one finite real number, and not a bool.
+
+    numbers.Real covers the int and the float of Python and the scalars of
+    NumPy, such as np.float64. A bool is an int in Python, so it is refused
+    explicitly: True would else count as 1. A string, None and an array,
+    also an array of one element, give False.
+
+    Arguments:
+      value = the value to test.
+
+    Returns:
+      True for a finite real number that is not a bool, else False.
+    """
     return (
         isinstance(value, Real)
         and not isinstance(value, (bool, np.bool_))
@@ -170,7 +262,22 @@ def _reject_masked(
     value,      # candidate array or sequence to inspect
     name: str,  # argument name for diagnostics
 ) -> None:
-    """Raise ValueError for a masked array, whose mask np.asarray drops."""
+    """Refuse a masked array of NumPy.
+
+    A masked array (np.ma) marks some of its entries as invalid. np.array
+    and np.asarray drop this mask and keep the numbers under it, so the
+    invalid entries would enter the calculation as values.
+
+    Arguments:
+      value = the argument to test.
+      name  = its name, for the message of the error.
+
+    Returns:
+      None.
+
+    Raises:
+      ValueError if value is a masked array.
+    """
     if np.ma.isMaskedArray(value):
         raise ValueError(f"cudeft_pk: {name} cannot be a masked array.")
 
@@ -179,7 +286,22 @@ def _require_bool(
     value,      # candidate Boolean control
     name: str,  # argument name for diagnostics
 ) -> bool:
-    """Validate an explicit Boolean (rejecting strings and numbers)."""
+    """Give a bool, and refuse every other type.
+
+    A caller can pass a string or a number where a bool is meant, and
+    bool("False") is True, because the string is not empty. Only True and
+    False pass, of Python or of NumPy (np.bool_).
+
+    Arguments:
+      value = the value of the option.
+      name  = its name, for the message of the error.
+
+    Returns:
+      the value as a bool of Python.
+
+    Raises:
+      ValueError if value is not a bool.
+    """
     if not isinstance(value, (bool, np.bool_)):
         raise ValueError(
             f"cudeft_pk: {name} must be an explicit bool (got {value!r})."
@@ -192,7 +314,25 @@ def _require_integer(
     name: str,     # argument name for diagnostics
     minimum: int,  # smallest permitted integer value
 ) -> int:
-    """Validate an exact integer within [minimum, 2^31 - 1]."""
+    """Give an int of at least minimum that fits a 32-bit C int.
+
+    A float with an integer value, such as 3.0, passes and becomes 3. A bool
+    does not pass (_is_finite_real). The bound 2^31 - 1 is the largest
+    32-bit C int, the bound of n_calls in cudeft.p_mm; the other counts
+    checked here share it.
+
+    Arguments:
+      value   = the value of the option.
+      name    = its name, for the message of the error.
+      minimum = the smallest allowed value.
+
+    Returns:
+      the value as an int of Python.
+
+    Raises:
+      ValueError if value is not a finite real number, is not an integer,
+      is below minimum, or is above 2^31 - 1.
+    """
     if (
         not _is_finite_real(value)
         or int(value) != value
@@ -214,7 +354,19 @@ def _require_positive_real(
     value,      # candidate strictly positive scalar
     name: str,  # argument name for diagnostics
 ) -> float:
-    """Validate a finite strictly positive real number."""
+    """Give a float that is finite and above 0.
+
+    Arguments:
+      value = the value of the option: an int, a float or a NumPy scalar.
+      name  = its name, for the message of the error.
+
+    Returns:
+      the value as a float of Python.
+
+    Raises:
+      ValueError if value is a bool, is not a finite real number, or is 0
+      or below.
+    """
     if not _is_finite_real(value) or 0.0 >= float(value):
         raise ValueError(
             f"cudeft_pk: {name} must be finite and strictly positive "
@@ -227,7 +379,19 @@ def _require_nonnegative_real(
     value,      # candidate nonnegative scalar
     name: str,  # argument name for diagnostics
 ) -> float:
-    """Validate a finite nonnegative real number."""
+    """Give a float that is finite and 0 or above.
+
+    Arguments:
+      value = the value of the option: an int, a float or a NumPy scalar.
+      name  = its name, for the message of the error.
+
+    Returns:
+      the value as a float of Python.
+
+    Raises:
+      ValueError if value is a bool, is not a finite real number, or is
+      below 0.
+    """
     if not _is_finite_real(value) or 0.0 > float(value):
         raise ValueError(
             f"cudeft_pk: {name} must be finite and nonnegative "
@@ -243,21 +407,27 @@ def _axis(
     positive: bool = False,        # True: require all entries > 0
     nonnegative: bool = False,     # True: require all entries >= 0
 ) -> np.ndarray:
-    """Copy and validate a finite strictly increasing 1D float64 axis.
+    """Copy a coordinate axis and check it.
+
+    The copy owns its memory, so a later change of the array of the caller
+    reaches neither the calculation nor a cache key.
 
     Arguments:
-      values      = 1D coordinate sequence.
-      name        = name of the axis for error messages.
-      minimum     = minimum required number of nodes.
-      positive    = require strictly positive coordinates when True.
-      nonnegative = require nonnegative coordinates when True.
+      values      = the coordinates: a 1D array, a list or another
+                    sequence [n].
+      name        = the name of the axis, for the message of an error.
+      minimum     = the fewest points allowed.
+      positive    = True: every coordinate must be above 0.
+      nonnegative = True: every coordinate must be 0 or above.
 
     Returns:
-      newly owned C-contiguous float64 array [n].
+      the new float64 array [n], in one block of memory (order "C").
 
     Raises:
-      ValueError if masked, non-1D, too short, non-finite, non-increasing,
-      or violating positivity constraints.
+      ValueError for a masked array, an array without exactly one axis,
+      fewer than minimum points, a value that is not finite, coordinates
+      that do not increase strictly, or a coordinate that breaks positive
+      or nonnegative.
     """
     _reject_masked(values, name)
     axis = np.array(values, dtype=np.float64, order="C", copy=True)
@@ -283,21 +453,29 @@ def _check_uniform_logk(
     k_h: np.ndarray,  # strictly increasing positive wavenumbers [h/Mpc]
     name: str,        # axis name for diagnostics
 ) -> np.ndarray:
-    """Return ln(k_h) after verifying equal ln k spacing for cudeft.p_mm.
+    """Compute ln k and check the rules of a table of cudeft.p_mm.
 
-    cudeft computes table row indices by arithmetic without searching, so
-    every step in ln k must agree with the mean step within UNIFORM_LOGK_RTOL
-    (1e-3), and |ln k| must remain within MAX_ABS_LOGK (50).
+    The C engine finds the row of a wavenumber by arithmetic, from its
+    distance to the first row in units of the step, without a search. The
+    rows must therefore be evenly spaced in ln k. Here every step may differ
+    from the first step by at most UNIFORM_LOGK_RTOL (1e-3) times the first
+    step. An axis of two points has one step and passes. |ln k| must also
+    be at most MAX_ABS_LOGK (50), the limit of the engine.
+
+    __init__ applies the same rules to the wavenumbers of the results,
+    k_eval_h, although p_mm takes those in any order and spacing.
 
     Arguments:
-      k_h  = validated strictly increasing positive 1D wavenumber array.
-      name = argument name for diagnostics.
+      k_h  = the wavenumbers [h/Mpc] [n], already checked by _axis:
+             increasing and above 0.
+      name = the name of the axis, for the message of an error.
 
     Returns:
-      newly owned float64 array ln(k_h).
+      the new float64 array ln(k_h) [n].
 
     Raises:
-      ValueError if |ln k| exceeds 50 or spacing in ln k is non-uniform.
+      ValueError if a |ln k| exceeds 50, or if a step of ln k differs from
+      the first step by more than 1e-3 times the first step.
     """
     lnk = np.log(k_h)
     if np.any(MAX_ABS_LOGK < np.abs(lnk)):
@@ -324,7 +502,22 @@ def _values(
     name: str,               # name for diagnostics
     positive: bool = False,  # require strictly positive entries when True
 ) -> np.ndarray:
-    """Copy and validate a finite C-contiguous float64 array of exact shape."""
+    """Copy an array of numbers and check its shape and its values.
+
+    Arguments:
+      values   = the array, a nested list or another sequence.
+      shape    = the shape that the array must have, such as (nz, nk).
+      name     = its name, for the message of an error.
+      positive = True: every value must be above 0.
+
+    Returns:
+      the new float64 array of the given shape, in one block of memory
+      (order "C").
+
+    Raises:
+      ValueError for a masked array, another shape, a value that is not
+      finite, or a value of 0 or below when positive is True.
+    """
     _reject_masked(values, name)
     array = np.array(values, dtype=np.float64, order="C", copy=True)
     if shape != array.shape:
@@ -344,12 +537,23 @@ def _loglog_interp_linear(
     log_k_tab: np.ndarray,   # strictly increasing tabulated ln k [nk_tab]
     log_p_tab: np.ndarray,   # tabulated ln P [nk_tab]
 ) -> np.ndarray:
-    """Interpolate ln P linearly in ln k with linear continuation at both ends.
+    """Interpolate ln P on straight lines in ln k, by the rule of the engine.
 
-    Matches cudeft's C table rule: linear interpolation between adjacent rows
-    and straight-line continuation of the first and last segment outside the
-    table (exact power-law continuation instead of flat clamping).
+    Between two rows the value lies on the straight line through them.
+    Outside the table the first and the last line continue, so P continues
+    as a power law. This is the rule of the C engine (the docstring of
+    cudeft.p_mm, paragraph The linear spectrum).
+
+    Arguments:
+      log_k_eval = ln k of the results [n_eval].
+      log_k_tab  = ln k of the rows, increasing, 2 or more [n_tab].
+      log_p_tab  = ln P at the rows [n_tab].
+
+    Returns:
+      a new float64 array of ln P at log_k_eval [n_eval].
     """
+    # np.interp holds the end values constant outside the table. The two
+    # masks below replace those entries by the continued lines.
     out = np.interp(log_k_eval, log_k_tab, log_p_tab)
     lo = log_k_eval < log_k_tab[0]
     if np.any(lo):
@@ -368,19 +572,42 @@ def _input_hashes(
     arrays: Mapping[str, np.ndarray],  # named arrays to hash byte-for-byte
     settings: Mapping[str, object],    # JSON-serializable scalar controls
 ) -> tuple[dict[str, str], str]:
-    """Compute per-input SHA-256 hex digests and a combined canonical digest.
+    """Compute the SHA-256 digest of each input and one digest of them all.
 
-    Every array digest includes its shape, dtype string, and raw C-contiguous
-    bytes. Settings are serialized with sorted keys and allow_nan=False so no
-    insertion-order or NaN ambiguity can enter a cache key.
+    SHA-256 maps any sequence of bytes to 256 bits, written here as 64
+    hexadecimal characters. Equal inputs give equal digests, and different
+    inputs give different digests in practice, so a digest serves as the
+    key of a cache.
+
+    - An array. Its digest covers its shape, its type (dtype.str, such as
+      "<f8", a little-endian 64-bit float) and its bytes in C order. The
+      same numbers with another shape or type give another digest.
+    - The settings. json.dumps writes them as one text with sorted keys, so
+      the order in which a dictionary got its keys does not matter.
+      allow_nan=False refuses NaN and infinity, which standard JSON cannot
+      write.
+    - The combined digest is that of the JSON text of all the digests.
+
+    Numbers of equal value with other bytes, such as 0.0 and -0.0, give
+    other keys: one calculation more, never a wrong result.
 
     Arguments:
-      arrays   = mapping from input name to NumPy array.
-      settings = mapping from control name to JSON-serializable value.
+      arrays   = the arrays, by name. A masked array is refused.
+      settings = the settings, by name: numbers, strings, bools, None, and
+                 dictionaries of them.
 
     Returns:
-      tuple (per_entry_digests, combined_sha256_hex).
+      tuple (digests, combined). digests maps each name of arrays, and the
+      name "settings", to its digest; combined is the key of the cache.
+
+    Raises:
+      ValueError for a masked array, or for a setting that is NaN or
+      infinite.
+      TypeError for a setting that json.dumps cannot write, such as a
+      np.int64.
     """
+    # One iteration: one array, in the order of the sorted names. hashlib
+    # reads the header and then the bytes as one stream.
     per_entry: dict[str, str] = {}
     for name in sorted(arrays):
         _reject_masked(arrays[name], name)
@@ -409,7 +636,19 @@ def _input_hashes(
 def _freeze_dict_arrays(
     record: Mapping[str, object],  # dictionary containing arrays and scalars
 ) -> dict[str, object]:
-    """Return a shallow dict copy whose NumPy array entries are read-only."""
+    """Copy a dictionary for a cache, with read-only copies of its arrays.
+
+    Each NumPy array becomes a new copy whose flag "writeable" is off, so a
+    later write into it raises a ValueError. A dictionary inside, such as
+    the metadata, is copied one level deep: the dictionaries inside it stay
+    shared with the record. Other values are kept as they are.
+
+    Arguments:
+      record = the dictionary of arrays, dictionaries and scalars.
+
+    Returns:
+      the new dictionary.
+    """
     frozen: dict[str, object] = {}
     for key, value in record.items():
         if isinstance(value, np.ndarray):
@@ -427,7 +666,20 @@ def _lru_get(
     cache: OrderedDict,  # bounded LRU dictionary
     key: str,            # SHA-256 digest key
 ):
-    """Look up key in an OrderedDict LRU cache, marking it most-recent on hit."""
+    """Look up a key in an LRU cache, and mark it as the one used last.
+
+    An LRU (least recently used) cache removes, when it is full, the entry
+    used least recently. An OrderedDict keeps its keys in order: the first
+    key is the one used least recently, and move_to_end puts a key at the
+    end, the place of the one used last.
+
+    Arguments:
+      cache = the cache, an OrderedDict from digests to entries.
+      key   = the digest to look up.
+
+    Returns:
+      the entry itself, not a copy, or None if the key is absent.
+    """
     if key not in cache:
         return None
     cache.move_to_end(key)
@@ -440,7 +692,21 @@ def _lru_put(
     value,               # immutable / frozen cached payload
     maxsize: int,        # maximum entries kept in cache
 ) -> None:
-    """Insert (key, value) into a bounded LRU cache, evicting oldest entry."""
+    """Add an entry to an LRU cache, and keep at most maxsize entries.
+
+    The entry goes to the end, as the one used last. While the cache holds
+    more than maxsize entries, popitem(last=False) removes the first one,
+    the entry used least recently.
+
+    Arguments:
+      cache   = the cache, an OrderedDict from digests to entries.
+      key     = the digest of the entry.
+      value   = the entry, with read-only arrays (_freeze_dict_arrays).
+      maxsize = the most entries that the cache keeps, 1 or more.
+
+    Returns:
+      None.
+    """
     cache[key] = value
     cache.move_to_end(key)
     while maxsize < len(cache):
@@ -452,30 +718,44 @@ def load_pca_basis(
     expected_rows: int | None = None,   # required row count n_ct * n_b
     n_pca: int | None = None,           # leading PCs to retain (None = all)
 ) -> np.ndarray:
-    """Load and validate a PCA counterterm basis matrix U of shape (n_ct*n_b, n_pca).
+    """Read the matrix U of the mode "pca" and check it.
 
-    Rows follow C-order counterterm-major stacking: counterterm index a in
-    0..n_ct-1 and B-spline basis index j in 0..n_b-1 occupy row a * n_b + j.
-    Columns are orthonormal or scaled principal modes multiplied by the
-    sampled amplitude vector gamma.
+    In the mode "pca" the spline coefficients c_{a,j} are the first n_pca
+    columns of U times the sampled amplitudes gamma_i (section Counterterm
+    modes and parameter names of python/cudeft/theory/README.md). The rows
+    of U go by coefficient, then by B-spline: coefficient a = 0 ... n_ct - 1
+    at B-spline j = 0 ... n_b - 1 is row a*n_b + j. Example at two loops
+    with n_b = 9: rows 0 to 8 hold c_bar_s_sq, rows 9 to 17 hold c_s1_sq,
+    and row 37 holds c_bar_stoch (a = 4) at the second B-spline (j = 1).
+    The columns may have any finite values; the Roman example and the tests
+    use orthonormal ones.
 
     Arguments:
-      source        = 2D array-like or path (str / Path) to a .npy or .npz file.
-                      For .npz files, one of the keys 'pca_basis', 'U', or
-                      'basis' is loaded, or the sole array if the archive has
-                      exactly one entry.
-      expected_rows = if not None, verify basis.shape[0] == expected_rows.
-      n_pca         = if not None, verify basis.shape[1] >= n_pca and retain
-                      the leading n_pca columns basis[:, :n_pca].
+      source        = U [rows, columns] as an array or a nested list, or the
+                      path (str or Path) of a .npy or .npz file. A .npz
+                      file gives the array of the one key among
+                      "pca_basis", "U" and "basis" that it holds, or its
+                      only array if it holds none of these keys.
+      expected_rows = the number of rows that U must have, n_ct*n_b, or
+                      None for no check.
+      n_pca         = the number of leading columns to keep, 1 or more and
+                      at most the columns of U, or None to keep all.
 
     Returns:
-      newly owned C-contiguous float64 array of shape (rows, n_pca_eff).
+      a new float64 array [rows, n_pca] (all the columns if n_pca is None),
+      in one block of memory.
 
     Raises:
-      ValueError for unsupported file types, ambiguous .npz archives, wrong
-      dimensions, non-finite entries, or insufficient PC columns.
-      FileNotFoundError if a filesystem path does not exist.
+      FileNotFoundError if source is a path that is not a file.
+      ValueError for a suffix other than .npy or .npz; a .npz file with two
+      or more of the keys, or with none of them and not exactly one array;
+      a file that holds Python objects (np.load with allow_pickle=False); a
+      masked array; a matrix without two axes or with an empty axis; a
+      value that is not finite; a row count other than expected_rows; an
+      n_pca that is not an integer of at least 1, or exceeds the columns.
     """
+    # Read U from a file, or take the array of the caller. The suffix
+    # chooses the reader; a .npz archive is closed again by the with block.
     if isinstance(source, (str, Path)):
         path = Path(source)
         if not path.is_file():
@@ -507,6 +787,7 @@ def load_pca_basis(
         _reject_masked(source, "pca_basis")
         raw = source
 
+    # Copy U, check its shape and its values, then keep the leading columns.
     basis = np.array(raw, dtype=np.float64, order="C", copy=True)
     if 2 != basis.ndim or 0 == basis.shape[0] or 0 == basis.shape[1]:
         raise ValueError(
@@ -536,21 +817,31 @@ def load_pca_basis(
 # ---------------------------------------------------------------------------
 
 class PowerSpectrumInterpolator:
-    """2D spline of ln P(z, k) on (z, ln k) with CAMB/Cobaya-compatible API.
+    """A spline of ln P(z, k), with the methods P and logP of Cobaya.
 
-    Internally stores a SciPy ``RectBivariateSpline`` on ``(z, ln k) -> ln P``
-    (with cubic degree whenever at least four nodes are available along an
-    axis, or a 1D spline in ``ln k`` when constructed for a single redshift).
-    For wavenumbers outside ``[input_kmin, input_kmax]`` and within
-    ``[extrap_kmin, extrap_kmax]``, ``ln P`` continues linearly in ``ln k``
-    (exact power-law continuation) using the boundary secant slope at each
-    redshift, avoiding cubic-spline overshoot in the UV or IR tails.
+    The class holds a cubic spline of ln P on the grid of (z, ln k), a
+    RectBivariateSpline of SciPy. Along an axis of fewer than 4 points the
+    degree drops to the number of points minus 1. With one redshift it is a
+    spline of ln k alone, and a query must ask for that redshift.
 
-    Units:
-      - When ``units == "Mpc"`` (the default for Cobaya consumers), ``k`` is
-        in ``1/Mpc`` and ``P`` is in ``Mpc^3``.
-      - When ``units == "Mpc/h"`` (standalone h-unit consumers), ``k`` is in
-        ``h/Mpc`` and ``P`` is in ``(Mpc/h)^3``.
+    Beyond the table. Between the end of the table (input_kmin or
+    input_kmax) and the limit extrap_kmin or extrap_kmax, ln P continues as
+    a straight line in ln k: a power law. Its slope is that between the
+    first two (or the last two) points of ln k, at the redshift of the
+    query. A cubic spline continued beyond its points can bend away; the
+    straight line cannot. A query outside [kmin, kmax] or [zmin, zmax]
+    raises a ValueError (check_ranges).
+
+    The methods P(z, k, grid) and logP(z, k, grid) take the arguments of
+    those of Cobaya's PowerSpectrumInterpolator, so a likelihood reads this
+    spectrum as it reads the spectra of Cobaya. The attribute islog is
+    True, as in Cobaya, because the spline holds ln P.
+
+    Units. The label units names the units of k and P:
+      - "Mpc": k in 1/Mpc and P in Mpc^3, the units of Cobaya;
+      - "Mpc/h": k in h/Mpc and P in (Mpc/h)^3, the units of cudeft.
+    The class converts nothing: the label enters only the messages of the
+    errors. EFTPowerProducer.build_interpolator converts.
     """
 
     def __init__(
@@ -563,25 +854,30 @@ class PowerSpectrumInterpolator:
         logP: bool = False,        # True: pk already contains ln P(z, k)
         units: str = "Mpc",        # "Mpc" (1/Mpc, Mpc^3) or "Mpc/h" (h/Mpc, (Mpc/h)^3)
     ) -> None:
-        """Build the 2D (z, ln k) -> ln P interpolator from owned array copies.
+        """Build the spline from copies of the arrays.
 
         Arguments:
-          z           = 1D strictly increasing redshift array [nz] (nz >= 1).
-          k           = 1D strictly increasing positive wavenumber array [nk]
-                        (nk >= 2).
-          pk          = 2D power spectrum array [nz, nk]. Must be strictly
-                        positive when logP is False, and finite always.
-          extrap_kmin = optional positive lower wavenumber limit below k[0]
-                        for log-linear power-law continuation.
-          extrap_kmax = optional positive upper wavenumber limit above k[-1]
-                        for log-linear power-law continuation.
-          logP        = if True, pk holds ln P; if False (default), pk holds P.
-          units       = unit label, either "Mpc" or "Mpc/h".
+          z           = the redshifts [nz]: 0 or above, increasing, 1 or
+                        more.
+          k           = the wavenumbers [nk], in the units of units: above
+                        0, increasing, 2 or more.
+          pk          = P(z, k) [nz, nk], above 0, if logP is False; ln P
+                        if logP is True. Finite in both cases.
+          extrap_kmin = the lower limit of the power law, or None. A value
+                        at or above k[0] counts as None: no continuation
+                        below k[0].
+          extrap_kmax = the upper limit of the power law, or None. A value
+                        at or below k[-1] counts as None.
+          logP        = True: pk holds ln P. False: pk holds P.
+          units       = "Mpc" or "Mpc/h" (the docstring of the class).
 
         Raises:
-          ValueError for invalid shapes, non-positive k or P, non-finite
-          inputs, or unsupported unit labels.
+          ValueError for an unknown units, a logP that is not a bool, axes or
+          a pk that break the rules above, a limit that is not a finite
+          number above 0, or a ln P that is not finite.
+          ModuleNotFoundError if SciPy is not installed.
         """
+        # Check and copy the arguments. ln_p [nz, nk] is ln P at the nodes.
         if units not in VALID_INTERP_UNITS:
             raise ValueError(
                 f"cudeft_pk: units must be one of {VALID_INTERP_UNITS} "
@@ -600,6 +896,8 @@ class PowerSpectrumInterpolator:
         if not np.all(np.isfinite(ln_p)):
             raise ValueError("cudeft_pk: ln P must be finite at all nodes.")
 
+        # The limits of the power law. A limit inside the table gives no
+        # continuation on its side (None).
         emin = None
         if extrap_kmin is not None:
             emin = _require_positive_real(extrap_kmin, "extrap_kmin")
@@ -613,23 +911,31 @@ class PowerSpectrumInterpolator:
 
         RectBivariateSpline, InterpolatedUnivariateSpline = _require_scipy_splines()
 
-        self.z = z_arr
-        self.k = k_arr
-        self.zmin = float(z_arr[0])
-        self.zmax = float(z_arr[-1])
-        self.extrap_kmin = emin
-        self.extrap_kmax = emax
-        self.islog = True
-        self.units = units
+        # The attributes of Cobaya's interpolator, with the same names, and
+        # the label units.
+        self.z = z_arr                # redshifts of the nodes [nz]
+        self.k = k_arr                # wavenumbers of the nodes [nk]
+        self.zmin = float(z_arr[0])   # smallest z of a query
+        self.zmax = float(z_arr[-1])  # largest z of a query
+        self.extrap_kmin = emin       # lower limit of the power law, or None
+        self.extrap_kmax = emax       # upper limit of the power law, or None
+        self.islog = True             # the spline holds ln P
+        self.units = units            # "Mpc" or "Mpc/h"
 
-        self._lnk = np.log(k_arr)
-        self._lnk_0 = float(self._lnk[0])
-        self._lnk_1 = float(self._lnk[1])
-        self._lnk_m2 = float(self._lnk[-2])
-        self._lnk_m1 = float(self._lnk[-1])
-        self._dlnk_lo = self._lnk_1 - self._lnk_0
-        self._dlnk_hi = self._lnk_m1 - self._lnk_m2
+        # The end points of ln k, kept as floats for the power law.
+        self._lnk = np.log(k_arr)                    # ln k of the nodes [nk]
+        self._lnk_0 = float(self._lnk[0])            # first ln k
+        self._lnk_1 = float(self._lnk[1])            # second ln k
+        self._lnk_m2 = float(self._lnk[-2])          # second-to-last ln k
+        self._lnk_m1 = float(self._lnk[-1])          # last ln k
+        self._dlnk_lo = self._lnk_1 - self._lnk_0    # first step of ln k
+        self._dlnk_hi = self._lnk_m1 - self._lnk_m2  # last step of ln k
 
+        # The spline. One redshift: a spline of ln k alone. Otherwise a
+        # spline on the grid (z, ln k). The degree is 3, or the number of
+        # points minus 1 along a shorter axis, because a spline of degree d
+        # needs d + 1 points. Both pass through every node (no smoothing).
+        # Exactly one of _spline_1d and _spline_2d is None.
         if 1 == z_arr.size:
             ky = min(3, k_arr.size - 1)
             self._spline_1d = InterpolatedUnivariateSpline(
@@ -652,24 +958,24 @@ class PowerSpectrumInterpolator:
 
     @property
     def input_kmin(self) -> float:
-        """Minimum tabulated wavenumber (excluding low-k continuation)."""
+        """The first wavenumber of the table, in the units of units."""
         return float(self.k[0])
 
     @property
     def input_kmax(self) -> float:
-        """Maximum tabulated wavenumber (excluding high-k continuation)."""
+        """The last wavenumber of the table, in the units of units."""
         return float(self.k[-1])
 
     @property
     def kmin(self) -> float:
-        """Smallest allowed query wavenumber (including extrap_kmin)."""
+        """The smallest k of a query: extrap_kmin, or input_kmin without it."""
         if self.extrap_kmin is None:
             return self.input_kmin
         return float(self.extrap_kmin)
 
     @property
     def kmax(self) -> float:
-        """Largest allowed query wavenumber (including extrap_kmax)."""
+        """The largest k of a query: extrap_kmax, or input_kmax without it."""
         if self.extrap_kmax is None:
             return self.input_kmax
         return float(self.extrap_kmax)
@@ -679,15 +985,25 @@ class PowerSpectrumInterpolator:
         z,  # redshift scalar or array
         k,  # wavenumber scalar or array
     ) -> None:
-        """Verify that queried z and k lie within the interpolator domain.
+        """Refuse a query outside the redshifts and wavenumbers of the spline.
+
+        A value just outside [zmin, zmax] or [kmin, kmax] passes when it is
+        within RANGE_CHECK_ATOL + RANGE_CHECK_RTOL |edge| of the edge
+        (np.isclose), so that the rounding of a caller does not raise. logP
+        then holds such a z at the edge, and continues the power law to such
+        a k. An empty z or an empty k passes without a check.
 
         Arguments:
-          z = scalar or array of redshifts.
-          k = scalar or array of positive wavenumbers.
+          z = the redshifts of the query: a number or an array of any shape.
+          k = the wavenumbers of the query, in the units of units: a number
+              or an array of any shape.
+
+        Returns:
+          None.
 
         Raises:
-          ValueError if any value is non-finite, non-positive (for k), or
-          outside [zmin, zmax] / [kmin, kmax].
+          ValueError for a masked array, a z that is not finite, a k that is
+          not finite or not above 0, or a value outside the ranges.
         """
         _reject_masked(z, "z")
         _reject_masked(k, "k")
@@ -752,7 +1068,18 @@ class PowerSpectrumInterpolator:
         z_flat: np.ndarray,    # 1D redshifts [n]
         lnk_flat: np.ndarray,  # 1D clamped ln k [n]
     ) -> np.ndarray:
-        """Evaluate the underlying spline pairwise on equal-length 1D arrays."""
+        """Evaluate the spline at the points (z_flat[i], lnk_flat[i]).
+
+        The method ev of RectBivariateSpline takes the points one by one, not
+        as a grid. The spline of one redshift ignores z.
+
+        Arguments:
+          z_flat   = the redshifts of the points [n].
+          lnk_flat = ln k of the points, inside the table [n].
+
+        Returns:
+          a float64 array of ln P [n].
+        """
         if self._spline_1d is not None:
             return np.asarray(self._spline_1d(lnk_flat), dtype=np.float64)
         return np.asarray(
@@ -765,15 +1092,33 @@ class PowerSpectrumInterpolator:
         z_1d: np.ndarray,    # 1D redshifts [nz_q]
         lnk_1d: np.ndarray,  # 1D clamped ln k [nk_q]
     ) -> np.ndarray:
-        """Evaluate the underlying spline on the outer grid (z_1d, lnk_1d).
+        """Evaluate the spline at every z of z_1d with every ln k of lnk_1d.
 
-        SciPy's RectBivariateSpline(x, y, grid=True) requires sorted inputs;
-        unsorted queries are sorted temporarily and restored to caller order.
+        With grid=True, RectBivariateSpline needs both axes in increasing
+        order. For an axis in another order, the code sorts both axes,
+        evaluates, and puts the rows and the columns back in the order of
+        the caller with the inverse permutation. Example: z_1d = [2, 0, 1]
+        gives iz = [1, 2, 0], the order that sorts it, and inv_z = [2, 0, 1].
+        The rows of the sorted result, taken in the order inv_z, are then
+        those of z = 2, 0 and 1. mergesort is a stable sort: equal values
+        keep their order.
+
+        Arguments:
+          z_1d   = the redshifts [nz_q], in any order.
+          lnk_1d = ln k, inside the table [nk_q], in any order.
+
+        Returns:
+          a new float64 array of ln P [nz_q, nk_q] that the caller may
+          write into.
         """
+        # One redshift: the same row for every z. np.broadcast_to repeats
+        # the row as a read-only view; copy makes it an array of its own.
         if self._spline_1d is not None:
             row = np.asarray(self._spline_1d(lnk_1d), dtype=np.float64)
             return np.broadcast_to(row[None, :], (z_1d.size, lnk_1d.size)).copy()
 
+        # Axes in increasing order, equal neighbors allowed, go to the spline
+        # as they are. Else inv_z and inv_k undo the sorts iz and ik.
         z_sorted = 1 >= z_1d.size or bool(np.all(0.0 <= np.diff(z_1d)))
         k_sorted = 1 >= lnk_1d.size or bool(np.all(0.0 <= np.diff(lnk_1d)))
         if z_sorted and k_sorted:
@@ -799,24 +1144,36 @@ class PowerSpectrumInterpolator:
         k,                  # wavenumber scalar or array
         grid: bool | None = None,  # True: outer grid [nz, nk]; False: pairwise
     ):
-        """Return ln P(z, k) with CAMB/Cobaya-compatible broadcasting.
+        """Return ln P(z, k), with the arguments of Cobaya's interpolator.
 
-        When ``grid`` is None, ``grid`` defaults to True if both ``z`` and
-        ``k`` are non-scalar (returning shape ``(len(z), len(k))``), and False
-        otherwise (matching ``camb`` and ``cobaya`` ``PowerSpectrumInterpolator``).
+        The two forms of a query:
+          - grid=True: every z with every k, a result [z.size, k.size]. The
+            code flattens z and k first.
+          - grid=False: the pairs (z[i], k[i]), after NumPy broadcasts z and
+            k against each other. The result has the broadcast shape, or is
+            a float when z and k are both numbers.
+        grid=None chooses True when z and k both have one axis or more, and
+        False otherwise. Cobaya makes the same choice with np.isscalar,
+        which differs only for an array of zero axes.
+
+        A z just outside [zmin, zmax] (check_ranges) is held at the edge. A
+        k beyond the table gets the power law of the docstring of the class.
 
         Arguments:
-          z    = redshift scalar or array.
-          k    = wavenumber scalar or array (positive, in self.units).
-          grid = optional grid evaluation flag.
+          z    = the redshifts: a number or an array.
+          k    = the wavenumbers, in the units of units, above 0: a number
+                 or an array.
+          grid = True, False or None, as above.
 
         Returns:
-          float scalar (when both z and k are scalar and grid is False) or
-          float64 ndarray of ln P(z, k).
+          ln P, with P in the units of units: a float, or a new float64
+          array.
 
         Raises:
-          ValueError if z or k is out of range, non-finite, or non-positive.
+          ValueError if z or k is outside its range or not finite, if a k
+          is not above 0, or if grid is not a bool or None.
         """
+        # A number has 0 axes (ndim 0); it decides grid=None.
         self.check_ranges(z, k)
         z_arr = np.asarray(z, dtype=np.float64)
         k_arr = np.asarray(k, dtype=np.float64)
@@ -827,6 +1184,10 @@ class PowerSpectrumInterpolator:
         else:
             use_grid = _require_bool(grid, "grid")
 
+        # The grid. First the spline at ln k clipped into the table, then,
+        # for each k below (above) the table, the line through the first
+        # (last) two nodes of ln k at each z. edges [nz_q, 2] holds ln P at
+        # those two nodes, and slope [nz_q] is d ln P/d ln k between them.
         if use_grid:
             z_1d = np.clip(
                 np.atleast_1d(z_arr).ravel(),
@@ -861,6 +1222,8 @@ class PowerSpectrumInterpolator:
                 )
             return out
 
+        # The pairs: the same two steps, one point at a time. The lines below
+        # and above the table use the two end nodes at the z of each point.
         z_clamped = np.clip(z_arr, self.zmin, self.zmax)
         lnk_arr = np.log(k_arr)
         z_b, lnk_b = np.broadcast_arrays(z_clamped, lnk_arr)
@@ -897,7 +1260,20 @@ class PowerSpectrumInterpolator:
         k,                  # wavenumber scalar or array
         grid: bool | None = None,  # True: outer grid [nz, nk]; False: pairwise
     ):
-        """Return the matter power spectrum P(z, k) = exp(logP(z, k))."""
+        """Return the matter power spectrum P(z, k) = exp(logP(z, k)).
+
+        Arguments:
+          z    = the redshifts: a number or an array.
+          k    = the wavenumbers, in the units of units, above 0: a number
+                 or an array.
+          grid = True, False or None, as in logP.
+
+        Returns:
+          P in the units of units: a float, or a new float64 array.
+
+        Raises:
+          ValueError as logP.
+        """
         ln_val = self.logP(z, k, grid=grid)
         if np.isscalar(ln_val):
             return float(np.exp(ln_val))
@@ -909,19 +1285,25 @@ class PowerSpectrumInterpolator:
 # ---------------------------------------------------------------------------
 
 class EFTPowerProducer:
-    """Compute one-loop or two-loop EFT matter power spectra with 2-level caching.
+    """The EFT matter power spectrum at one or two loops, with two caches.
 
-    At each cosmology, ``cudeft.p_mm`` computes the loop integrals once at
-    z = 0 on the uniform ``ln k`` evaluation grid ``k_eval_h`` (in ``h/Mpc``),
-    and rescales them to all requested redshifts via the Einstein-de Sitter
-    growth factors ``D(z)^4`` (one-loop and ``quad``) and ``D(z)^6`` (two-loop).
+    A producer holds the settings that stay fixed during a chain: the loop
+    order, the cutoff, the wavenumbers of the results k_eval_h [h/Mpc], the
+    mode of the counterterms, the settings of IR resummation and the
+    accuracy of cudeft.p_mm. Its method prepare takes what changes from
+    point to point, the linear spectrum, D(z) and the counterterms, and
+    returns P_EFT(k, z) on the grid (z, k_eval_h). The module docstring
+    lists the stages of prepare and explains the two caches.
 
-    When ``use_ir_resummation`` is True, the z = 0 linear spectrum is split
-    into smooth no-wiggle and BAO wiggle parts via ``nowiggle_spectrum``,
-    the isotropic IR displacement variance ``Sigma^2(0)`` is integrated via
-    ``ir_damping_sigma2``, ``cudeft.p_mm`` evaluates loops on both the full
-    and no-wiggle spectra, and ``ir_resum_piece`` damps each perturbative
-    order with ``Sigma^2(z) = D(z)^2 Sigma^2(0)``.
+    With IR resummation, nowiggle_spectrum gives P_nw(k, 0),
+    ir_damping_sigma2 gives the damping scale Sigma^2(0) [(Mpc/h)^2], p_mm
+    computes every loop from P_lin and from P_nw, and ir_resum_piece damps
+    the wiggles of each piece with Sigma^2(z) = D(z)^2 Sigma^2(0) (section
+    IR resummation of python/cudeft/theory/README.md).
+
+    build_interpolator turns a result into a PowerSpectrumInterpolator.
+    Side effects: prepare changes the caches and the counters of the
+    producer.
     """
 
     def __init__(
@@ -932,14 +1314,14 @@ class EFTPowerProducer:
         eval_nk: int = DEFAULT_EVAL_NK,        # node count if k_eval_h is None
         loop_order: int = 2,                   # 1 or 2
         lambda_cutoff: float = DEFAULT_LAMBDA_CUTOFF,  # loop cutoff Lambda [h/Mpc]
-        use_ir_resummation: bool = True,       # apply real-space BAO IR resummation
+        use_ir_resummation: bool = True,       # True: IR resummation
         counterterm_mode: str = "constant",    # "constant", "spline", or "pca"
         n_spline: int = DEFAULT_SPLINE_NB,     # cubic B-spline basis count n_B
         spline_zmin: float = DEFAULT_SPLINE_ZMIN,  # lower B-spline domain z_min
         spline_zmax: float = DEFAULT_SPLINE_ZMAX,  # upper B-spline domain z_max
         n_pca: int | None = None,              # leading PCA columns (None = all)
         pca_basis=None,                        # 2D matrix or .npy / .npz path
-        calibrate_background: bool = False,    # fit c_bg(z) to p_uv_zk via Eq. (4)
+        calibrate_background: bool = False,    # True: fit c_bg(z) to p_uv_zk
         k_fit_z0: float | None = None,         # max fit k at z=0 [h/Mpc]
         k_min_fit: float = DEFAULT_FIT_KMIN,   # min fit k [h/Mpc]
         fit_lambda: float = DEFAULT_FIT_LAMBDA,  # continuity penalty lambda
@@ -959,7 +1341,93 @@ class EFTPowerProducer:
         loop_cache_size: int = DEFAULT_LOOP_CACHE_SIZE,      # Level 1 LRU size
         output_cache_size: int = DEFAULT_OUTPUT_CACHE_SIZE,  # Level 2 LRU size
     ) -> None:
-        """Validate model controls and allocate empty two-level caches."""
+        """Check the settings, and start with two empty caches.
+
+        Every argument is checked here, so a wrong setting raises before any
+        calculation. The exceptions: eval_kmin, eval_kmax and eval_nk are
+        read only when k_eval_h is None, and pca_basis only in the mode
+        "pca". The settings of IR resummation are checked also without it.
+
+        Arguments:
+          k_eval_h             = the wavenumbers of the results [h/Mpc]
+                                 [nk_eval]: increasing, above 0, evenly
+                                 spaced in ln k, 2 or more. None: eval_nk
+                                 points from eval_kmin to eval_kmax, evenly
+                                 spaced in ln k (np.geomspace).
+          eval_kmin            = the first wavenumber when k_eval_h is None
+                                 [h/Mpc].
+          eval_kmax            = the last wavenumber when k_eval_h is None
+                                 [h/Mpc], above eval_kmin.
+          eval_nk              = the number of wavenumbers when k_eval_h is
+                                 None, 2 or more.
+          loop_order           = the loop order N, 1 or 2.
+          lambda_cutoff        = the cutoff Lambda of the loops [h/Mpc],
+                                 above 1e-4 h/Mpc.
+          use_ir_resummation   = True: IR resummation of the BAO wiggles.
+          counterterm_mode     = "constant", "spline" or "pca": the form of
+                                 the sampled deviation delta_c(z).
+          n_spline             = the number n_B of cubic B-splines in z, 1
+                                 or more (modes "spline" and "pca").
+          spline_zmin          = the first redshift of the B-splines.
+          spline_zmax          = the last redshift of the B-splines, above
+                                 spline_zmin. Outside [spline_zmin,
+                                 spline_zmax] every B-spline is 0.
+          n_pca                = the number of leading columns of U that the
+                                 mode "pca" keeps, or None for all. In the
+                                 other modes it is checked and stored, but
+                                 not used.
+          pca_basis            = U, the matrix or the path of its .npy or
+                                 .npz file (load_pca_basis), with
+                                 n_ct*n_spline rows. Needed in the mode
+                                 "pca"; not read in the other modes.
+          calibrate_background = True: fit c_bg(z) at each redshift to the
+                                 spectrum p_uv_zk of prepare.
+          k_fit_z0             = the largest wavenumber of the fit at z = 0
+                                 [h/Mpc], or None for 0.15 at one loop and
+                                 0.70 at two loops. The fit at z goes up to
+                                 k_fit_z0/D(z).
+          k_min_fit            = the smallest wavenumber of the fit [h/Mpc].
+          fit_lambda           = the weight lambda, 0 or above, of the term
+                                 of the fit that ties c_bg(z_i) to
+                                 c_bg(z_{i-1}). 0 fits each z alone.
+          k_uv                 = the matching wavenumber k_UV of the UV
+                                 completion at z = 0 [h/Mpc], or None for no
+                                 completion unless prepare gets a k_uv. The
+                                 match at z is at k_UV/D(z).
+          k_nl                 = the pivot k_NL of the counterterms [h/Mpc],
+                                 which makes the coefficients pure numbers.
+          epsrel               = the allowed relative error of p_mm, 0 or
+                                 above.
+          epsabs               = the allowed absolute error of p_mm, 0 or
+                                 above. epsrel and epsabs must not both
+                                 be 0.
+          epsabs_scale         = True: epsabs in units of P_lin(k).
+          n_calls              = sets the largest number of samples of p_mm,
+                                 1 to 2^31 - 1, or None for the default of
+                                 p_mm for each term.
+          device               = "auto", "cpu" or "gpu": the device of p_mm.
+          ir_r_bao_h           = the scale r_BAO of the BAO peak in the
+                                 damping scale Sigma^2 [Mpc/h].
+          ir_k_s               = the wavenumber k_s that separates the long
+                                 flows in Sigma^2 [h/Mpc].
+          ir_r_lo              = the lower edge of the band of frequencies
+                                 r_n that the no-wiggle split cuts out of
+                                 the discrete sine transform (DST) [Mpc/h].
+          ir_r_hi              = the upper edge of that band [Mpc/h], above
+                                 ir_r_lo.
+          ir_n_dst             = the number of points of the DST, 8 or more.
+          ir_n_q               = the number of Gauss-Legendre points of
+                                 Sigma^2(0), 8 or more.
+          loop_cache_size      = the most entries of the loop cache, 1 or
+                                 more.
+          output_cache_size    = the most entries of the output cache, 1 or
+                                 more.
+
+        Raises:
+          ValueError for a setting that breaks the rules above.
+          FileNotFoundError if pca_basis names a file that does not exist.
+        """
+        # The choices: the loop order, the mode and the device.
         order = _require_integer(loop_order, "loop_order", minimum=1)
         if order not in VALID_LOOP_ORDERS:
             raise ValueError(
@@ -977,6 +1445,8 @@ class EFTPowerProducer:
                 f"(got {device!r})."
             )
 
+        # The cutoff must exceed the smallest loop momentum of cudeft, so that
+        # the range of the loop momenta is not empty.
         lam_cut = _require_positive_real(lambda_cutoff, "lambda_cutoff")
         if MIN_LOOP_MOMENTUM_H >= lam_cut:
             raise ValueError(
@@ -984,6 +1454,8 @@ class EFTPowerProducer:
                 f"h/Mpc (got {lam_cut})."
             )
 
+        # The wavenumbers of the results, given or evenly spaced in ln k.
+        # Both pass the rules of the tables of p_mm (_check_uniform_logk).
         if k_eval_h is None:
             kmin_e = _require_positive_real(eval_kmin, "eval_kmin")
             kmax_e = _require_positive_real(eval_kmax, "eval_kmax")
@@ -1002,17 +1474,22 @@ class EFTPowerProducer:
             )
         eval_logk = _check_uniform_logk(eval_grid, "k_eval_h")
 
-        self.loop_order = order
+        # The loops and the counterterms. counterterm_names are the names
+        # of the coefficients in the order of the vector c: ("c_s1_sq",) at
+        # one loop, and ("c_bar_s_sq", "c_s1_sq", "c_quad", "c_bar_4",
+        # "c_bar_stoch") at two loops (ir_resummation.py). n_spline is the
+        # number n_B of B-splines.
+        self.loop_order = order                    # N, 1 or 2
         self.counterterm_names = (
             COUNTERTERM_NAMES_1LOOP if 1 == order else COUNTERTERM_NAMES_2LOOP
         )
-        self.n_ct = len(self.counterterm_names)
-        self.lambda_cutoff = lam_cut
+        self.n_ct = len(self.counterterm_names)    # n_ct: 1 or 5
+        self.lambda_cutoff = lam_cut               # Lambda [h/Mpc]
         self.use_ir_resummation = _require_bool(
             use_ir_resummation,
             "use_ir_resummation",
         )
-        self.counterterm_mode = counterterm_mode
+        self.counterterm_mode = counterterm_mode   # "constant", "spline", "pca"
         self.n_spline = _require_integer(n_spline, "n_spline", minimum=1)
         if not _is_finite_real(spline_zmin) or not _is_finite_real(spline_zmax):
             raise ValueError(
@@ -1022,9 +1499,12 @@ class EFTPowerProducer:
             raise ValueError(
                 "cudeft_pk: spline_zmin must be strictly less than spline_zmax."
             )
-        self.spline_zmin = float(spline_zmin)
-        self.spline_zmax = float(spline_zmax)
+        self.spline_zmin = float(spline_zmin)      # first z of the B-splines
+        self.spline_zmax = float(spline_zmax)      # last z of the B-splines
 
+        # The background fit and the UV completion, in h/Mpc. None for
+        # k_fit_z0 takes the default of fit_background_counterterms, and
+        # None for k_uv means no UV completion.
         self.calibrate_background = _require_bool(
             calibrate_background,
             "calibrate_background",
@@ -1041,8 +1521,9 @@ class EFTPowerProducer:
             if k_uv is None
             else _require_positive_real(k_uv, "k_uv")
         )
-        self.k_nl = _require_positive_real(k_nl, "k_nl")
+        self.k_nl = _require_positive_real(k_nl, "k_nl")  # k_NL [h/Mpc]
 
+        # The accuracy and the device of cudeft.p_mm, passed as they are.
         self.epsrel = _require_nonnegative_real(epsrel, "epsrel")
         self.epsabs = _require_nonnegative_real(epsabs, "epsabs")
         if 0.0 == self.epsrel and 0.0 == self.epsabs:
@@ -1055,8 +1536,12 @@ class EFTPowerProducer:
             if n_calls is None
             else _require_integer(n_calls, "n_calls", minimum=1)
         )
-        self.device = device
+        self.device = device                       # "auto", "cpu" or "gpu"
 
+        # The settings of IR resummation, in one dictionary, because the key
+        # of the loop cache takes them as one setting: r_bao_h [Mpc/h], k_s
+        # [h/Mpc], the band r_lo to r_hi [Mpc/h], and the numbers of points
+        # n_dst and n_q.
         r_lo = _require_positive_real(ir_r_lo, "ir_r_lo")
         r_hi = _require_positive_real(ir_r_hi, "ir_r_hi")
         if r_lo >= r_hi:
@@ -1080,6 +1565,9 @@ class EFTPowerProducer:
             ),
         }
 
+        # The matrix U of the mode "pca", read once. setflags(write=False)
+        # makes it read-only, so no code can change it after its check. In
+        # the other modes n_pca is 0 when None.
         if "pca" == self.counterterm_mode:
             if pca_basis is None:
                 raise ValueError(
@@ -1091,8 +1579,8 @@ class EFTPowerProducer:
                 n_pca=n_pca,
             )
             basis.setflags(write=False)
-            self._pca_basis: np.ndarray | None = basis
-            self.n_pca = int(basis.shape[1])
+            self._pca_basis: np.ndarray | None = basis  # U [n_ct*n_B, n_pca]
+            self.n_pca = int(basis.shape[1])            # columns of U kept
         else:
             self._pca_basis = None
             self.n_pca = (
@@ -1101,11 +1589,14 @@ class EFTPowerProducer:
                 else _require_integer(n_pca, "n_pca", minimum=1)
             )
 
-        self._k_eval_h = eval_grid
+        # The wavenumbers of the results, read-only for the same reason.
+        self._k_eval_h = eval_grid           # k_eval_h [h/Mpc] [nk_eval]
         self._k_eval_h.setflags(write=False)
-        self._log_k_eval_h = eval_logk
+        self._log_k_eval_h = eval_logk       # ln k_eval_h [nk_eval]
         self._log_k_eval_h.setflags(write=False)
 
+        # The two caches, OrderedDicts from digests to entries, and the
+        # counters of hits and misses that cache_stats reports.
         self._loop_cache_size = _require_integer(
             loop_cache_size,
             "loop_cache_size",
@@ -1118,30 +1609,43 @@ class EFTPowerProducer:
         )
         self._loop_cache: OrderedDict[str, dict[str, object]] = OrderedDict()
         self._output_cache: OrderedDict[str, dict[str, object]] = OrderedDict()
-        self._loop_hits = 0
-        self._loop_misses = 0
-        self._output_hits = 0
-        self._output_misses = 0
+        self._loop_hits = 0        # calls of prepare that found their loops
+        self._loop_misses = 0      # calls that computed their loops
+        self._output_hits = 0      # calls that found their output
+        self._output_misses = 0    # calls that went past the output cache
 
     @property
     def k_eval_h(self) -> np.ndarray:
-        """Return an owned copy of the loop evaluation wavenumber grid [h/Mpc]."""
+        """A new copy of the wavenumbers of the results [h/Mpc] [nk_eval]."""
         return np.array(self._k_eval_h, dtype=np.float64, copy=True)
 
     @property
     def pca_basis(self) -> np.ndarray | None:
-        """Return an owned copy of the PCA basis matrix U, or None."""
+        """A new copy of U [n_ct*n_spline, n_pca], or None without "pca"."""
         if self._pca_basis is None:
             return None
         return np.array(self._pca_basis, dtype=np.float64, copy=True)
 
     def clear_cache(self) -> None:
-        """Clear both the Level 1 loop cache and Level 2 output cache."""
+        """Empty the loop cache and the output cache.
+
+        The counters of cache_stats keep their values.
+
+        Returns:
+          None.
+        """
         self._loop_cache.clear()
         self._output_cache.clear()
 
     def cache_stats(self) -> dict[str, int]:
-        """Return entry counts and hit/miss counters for both cache levels."""
+        """Return the sizes of the caches and the counters of hits and misses.
+
+        Returns:
+          a new dict: loop_entries and output_entries, the entries that each
+          cache holds; loop_hits, loop_misses, output_hits and
+          output_misses, the counts of the calls of prepare since the
+          producer was built.
+        """
         return {
             "loop_entries": len(self._loop_cache),
             "output_entries": len(self._output_cache),
@@ -1155,7 +1659,25 @@ class EFTPowerProducer:
         self,
         cosmo_ir: Mapping[str, float] | None,  # optional omegam, omegab, h, ns
     ) -> dict[str, float]:
-        """Validate Eisenstein-Hu broadband parameters used for no-wiggle split."""
+        """Check the parameters of the Eisenstein-Hu fit of the no-wiggle split.
+
+        The no-wiggle split divides P_lin by P_EH, the smooth fit without
+        wiggles of arXiv:astro-ph/9709112, which needs Omega_m, Omega_b, h
+        and n_s. A missing key takes its DEFAULT_EH_* value; other keys are
+        ignored.
+
+        Arguments:
+          cosmo_ir = None, or a mapping with the keys "omegam", "omegab", "h"
+                     and "ns". None gives every DEFAULT_EH_* value.
+
+        Returns:
+          a new dict with the four keys and float values.
+
+        Raises:
+          ValueError if cosmo_ir is neither a mapping nor None, if omegam,
+          omegab or h is not a finite number above 0, if omegab is not below
+          omegam, or if ns is not finite.
+        """
         if cosmo_ir is None:
             return {
                 "omegam": DEFAULT_EH_OMEGAM,
@@ -1195,13 +1717,36 @@ class EFTPowerProducer:
         self,
         counterterms,  # None, dict, or array matching self.counterterm_mode
     ) -> np.ndarray:
-        """Convert caller counterterms to a validated canonical float64 array.
+        """Turn the counterterms of a call into one checked float64 array.
 
-        Shapes returned:
-          - "constant": (n_ct,)
-          - "spline":   (n_ct, n_spline)
-          - "pca":      (n_pca,)
+        The array enters the key of the output cache and delta_c(z), so a
+        dict and an array with the same numbers give the same key. The
+        names are those of counterterm_names, without the prefix cudeft_ of
+        the Cobaya parameters. The forms, by mode:
+
+          - "constant": a dict {name: value} with every name, or an array
+            [n_ct]. Result [n_ct], in the order of counterterm_names.
+          - "spline": a dict {name: [n_spline]}; a dict with the keys
+            name_b1 ... name_b<n_spline> (j counted from 1); an array
+            [n_ct, n_spline]; or an array [n_ct*n_spline] in C order, whose
+            entry a*n_spline + j becomes (a, j). Result [n_ct, n_spline].
+          - "pca": a dict with the keys gamma_1 ... gamma_<n_pca>, or an
+            array [n_pca]. Result [n_pca].
+
+        None gives zeros of the shape of the result. A dict must have
+        exactly the keys of its form.
+
+        Arguments:
+          counterterms = None, a dict or an array, in a form above.
+
+        Returns:
+          a new float64 array, of the shape of the result of the mode.
+
+        Raises:
+          ValueError for other keys, another shape, a masked array, or a
+          value that is not a finite real number.
         """
+        # The mode "constant": one value per coefficient.
         if "constant" == self.counterterm_mode:
             if counterterms is None:
                 return np.zeros(self.n_ct, dtype=np.float64)
@@ -1222,6 +1767,7 @@ class EFTPowerProducer:
                 return np.array(vals, dtype=np.float64, order="C")
             return _values(counterterms, (self.n_ct,), "counterterms")
 
+        # The mode "spline": one value per coefficient and B-spline.
         if "spline" == self.counterterm_mode:
             target_shape = (self.n_ct, self.n_spline)
             if counterterms is None:
@@ -1279,7 +1825,7 @@ class EFTPowerProducer:
                 )
             return arr
 
-        # "pca" mode
+        # The mode "pca": one amplitude gamma_i per column of U.
         if counterterms is None:
             return np.zeros(self.n_pca, dtype=np.float64)
         if isinstance(counterterms, Mapping):
@@ -1307,9 +1853,55 @@ class EFTPowerProducer:
         p_linear0: np.ndarray,         # P_lin(k, z=0) [(Mpc/h)^3]
         cosmo_ir: dict[str, float],    # EH broadband parameters
     ) -> dict[str, object]:
-        """Evaluate z = 0 cudeft.p_mm loop terms and IR ingredients once."""
+        """Compute the loops at z = 0 and the ingredients of IR resummation.
+
+        This is the expensive part of prepare, which keeps its result in
+        the loop cache. One call of cudeft.p_mm computes one term at every
+        wavenumber of k_eval_h at once. The steps:
+
+          1. P_lin(k_eval, 0) from the table, by the rule of the engine
+             (_loglog_interp_linear).
+          2. The term "1" of p_mm, and at two loops also "2" and "quad".
+          3. With IR resummation: P_nw on the rows of the table
+             (nowiggle_spectrum), the damping scale Sigma^2(0)
+             (ir_damping_sigma2), P_nw(k_eval, 0), and the terms of step 2
+             again, with ln P_nw as the table.
+
+        So the method calls p_mm once at one loop and three times at two
+        loops, and twice as often with IR resummation.
+
+        Arguments:
+          k_lin_h     = the wavenumbers of the table [h/Mpc] [nk_lin],
+                        evenly spaced in ln k.
+          log_k_lin_h = ln k_lin_h [nk_lin].
+          p_linear0   = P_lin(k, 0) at the rows [(Mpc/h)^3] [nk_lin].
+          cosmo_ir    = Omega_m, Omega_b, h and n_s of the Eisenstein-Hu fit
+                        (_normalize_cosmo_ir).
+
+        Returns:
+          a new dict, with read-only arrays [nk_eval] in (Mpc/h)^3 at z = 0:
+            p_lin0_eval  = P_lin(k_eval, 0);
+            p1_full_0    = the term "1", P22 + P13;
+            p2_full_0    = the term "2", or None at one loop;
+            pquad_full_0 = the term "quad", or None at one loop;
+            p_nw0_eval   = P_nw(k_eval, 0), or None without IR resummation;
+            p1_nw_0, p2_nw_0, pquad_nw_0
+                         = the same three terms from P_nw, or None;
+          and sigma2_0, Sigma^2(0) [(Mpc/h)^2], 0.0 without IR resummation.
+
+        Raises:
+          ValueError if ln P_lin or ln P_nw exceeds 50 at a row, or if P_nw
+          has a value that is not finite or not above 0; the ValueError of
+          nowiggle_spectrum and of cudeft.p_mm.
+          ModuleNotFoundError from the no-wiggle split if SciPy is not
+          installed.
+        """
+        # The import of cudeft.theory.ir_resummation at the top of this
+        # module has loaded cudeft already; this line binds the name here.
         import cudeft
 
+        # Step 1. ln P_lin of the table, and P_lin at the wavenumbers of the
+        # results. p_mm checks the continued lines itself.
         log_p_lin0 = np.log(p_linear0)
         if np.any(MAX_LOGP < log_p_lin0):
             raise ValueError(
@@ -1319,6 +1911,8 @@ class EFTPowerProducer:
         p_lin0_eval = np.exp(
             _loglog_interp_linear(self._log_k_eval_h, log_k_lin_h, log_p_lin0),
         )
+
+        # Step 2. The loops of P_lin, each at every k of k_eval_h [nk_eval].
         p1_full_0 = cudeft.p_mm(
             logk_eval=self._log_k_eval_h,
             log_plin=log_p_lin0,
@@ -1359,6 +1953,9 @@ class EFTPowerProducer:
                 device=self.device,
             )
 
+        # Step 3. IR resummation: P_nw on the rows [nk_lin], Sigma^2(0) from
+        # P_nw, and the loops again from ln P_nw. Without it, these entries
+        # stay None, and sigma2_0 stays 0.
         p_nw0_eval = None
         sigma2_0 = 0.0
         p1_nw_0 = None
@@ -1434,6 +2031,7 @@ class EFTPowerProducer:
                     device=self.device,
                 )
 
+        # The entry of the loop cache, with read-only copies of the arrays.
         bundle: dict[str, object] = {
             "p_lin0_eval": p_lin0_eval,
             "p1_full_0": p1_full_0,
@@ -1453,7 +2051,22 @@ class EFTPowerProducer:
         loop_cache_hit: bool,          # whether Level 1 hit on this call
         output_cache_hit: bool,        # whether Level 2 hit on this call
     ) -> dict[str, object]:
-        """Return a fresh dict of owned mutable array copies from a cached record."""
+        """Return an entry of the output cache as new arrays of the caller.
+
+        Each array is copied, and the copy may be written, so the caller can
+        change it without changing the cache. The metadata is copied one
+        level deep and gets the two flags of this call: whether the loops
+        and the output came from the caches. The dictionaries inside the
+        metadata, the digests of the inputs, stay shared with the cache.
+
+        Arguments:
+          cached           = the entry, from _freeze_dict_arrays.
+          loop_cache_hit   = True if this call found its loops in the cache.
+          output_cache_hit = True if this call found its output there.
+
+        Returns:
+          the new dict, with the keys of the entry.
+        """
         out: dict[str, object] = {}
         for key, value in cached.items():
             if isinstance(value, np.ndarray):
@@ -1482,63 +2095,95 @@ class EFTPowerProducer:
         k_growth_h: float | None = None,       # wavenumber [h/Mpc] if deriving D(z) from p_linear_zk
         reject_nonpositive: bool = True,       # raise NonPositivePowerError if any P_EFT <= 0
     ) -> dict[str, object]:
-        """Compute P_EFT(k, z) on (z, k_eval_h) using the two-level SHA-256 cache.
+        """Compute P_EFT(k, z) on the grid of z and k_eval_h, with the caches.
+
+        The banners below number the seven stages. A call that finds its
+        output in the output cache returns at stage 3, and a call that finds
+        its loops in the loop cache makes no call of cudeft.p_mm.
+
+        Side effects: prepare changes the caches and their counters. A call
+        that raises at stage 7 keeps its loops in the loop cache, but adds
+        nothing to the output cache.
 
         Arguments:
-          k_lin_h            = strictly increasing positive wavenumbers [h/Mpc],
-                               evenly spaced in ln k, covering cudeft's loop
-                               momenta.
-          p_linear0          = positive linear matter power spectrum at z = 0
-                               on k_lin_h [(Mpc/h)^3].
-          z                  = strictly increasing nonnegative redshifts [nz].
-          growth             = linear growth factor D(z) [nz] with D(0) = 1.
-                               If None, derived from p_linear_zk at k_growth_h
-                               when z[0] == 0.
-          p_linear_zk        = optional exact linear spectrum on (z, k_eval_h)
-                               [(Mpc/h)^3]. When omitted, D(z)^2 P_lin(k, 0)
-                               is used.
-          counterterms       = counterterm parameters matching counterterm_mode:
-                               constant dict/1D array, spline 2D/flat array or
-                               dict, or PCA gamma vector/dict. None means zero.
-          c_bg               = optional user background counterterms [n_ct] or
-                               [nz, n_ct]. Cannot be combined with
-                               calibrate_background=True.
-          p_uv_zk            = optional positive nonlinear spectrum on
-                               (z, k_eval_h) [(Mpc/h)^3], required when
-                               calibrate_background=True and used for UV
-                               completion when k_uv is set.
-          cosmo_ir           = optional dict with omegam, omegab, h, ns for the
-                               Eisenstein-Hu broadband baseline of IR
-                               resummation.
-          k_uv               = optional per-call UV matching scale [h/Mpc],
-                               defaulting to self.k_uv.
-          k_growth_h         = wavenumber [h/Mpc] for inferring D(z) when
-                               growth is None (defaults to 0.05 h/Mpc).
-          reject_nonpositive = when True (default), raise NonPositivePowerError
-                               if any entry of the final P_EFT is <= 0 or
-                               non-finite.
+          k_lin_h            = the wavenumbers of the table of P_lin [h/Mpc]
+                               [nk_lin]: increasing, evenly spaced in ln k,
+                               2 or more. The table should reach from 1e-4
+                               h/Mpc to max(k_eval_h) + 2 lambda_cutoff at
+                               two loops (+ lambda_cutoff at one loop);
+                               beyond its rows cudeft continues P_lin as a
+                               power law.
+          p_linear0          = P_lin(k, 0) at the rows [(Mpc/h)^3] [nk_lin],
+                               above 0.
+          z                  = the redshifts [nz]: 0 or above, increasing,
+                               1 or more.
+          growth             = the linear growth factor D(z) [nz], above 0
+                               and normalized to D(0) = 1, because the loops
+                               of z = 0 are multiplied by its powers. The
+                               check |D(0) - 1| <= 2e-6 runs only when
+                               z[0] = 0. None: D(z) from p_linear_zk at
+                               k_g = k_growth_h, as the square root of
+                               P(k_g, z)/P(k_g, 0); this needs p_linear_zk
+                               and z[0] = 0.
+          p_linear_zk        = P_lin(z, k_eval_h) [(Mpc/h)^3] [nz, nk_eval],
+                               above 0, or None for D(z)^2 P_lin(k_eval, 0).
+          counterterms       = the sampled deviation delta_c, in a form of
+                               _canonical_counterterms for the mode; None
+                               gives zeros.
+          c_bg               = a fixed background c_bg: [n_ct], the same at
+                               every z, or [nz, n_ct]; None gives zeros.
+                               Not allowed with calibrate_background.
+          p_uv_zk            = a nonlinear spectrum on (z, k_eval_h)
+                               [(Mpc/h)^3] [nz, nk_eval], above 0: the
+                               target of the background fit and P_UV of the
+                               UV completion. Needed with
+                               calibrate_background. Without it there is no
+                               UV completion, also with k_uv set.
+          cosmo_ir           = Omega_m, Omega_b, h and n_s of the
+                               Eisenstein-Hu fit (_normalize_cosmo_ir), or
+                               None for the DEFAULT_EH_* values.
+          k_uv               = k_UV for this call [h/Mpc], or None for the
+                               k_uv of the producer.
+          k_growth_h         = k_g of D(z) when growth is None [h/Mpc],
+                               inside the range of k_eval_h; None gives
+                               0.05 h/Mpc.
+          reject_nonpositive = True: raise NonPositivePowerError if a value
+                               of P_EFT is 0 or below.
 
         Returns:
-          dictionary of freshly owned arrays and metadata:
-            z            = redshifts [nz]
-            k_h          = evaluation wavenumbers [h/Mpc] [nk_eval]
-            p_eft        = final EFT power spectrum [(Mpc/h)^3] [nz, nk_eval]
-            p_linear     = linear spectrum on (z, k_eval_h) [(Mpc/h)^3]
-            p_linear_ir  = IR-resummed linear spectrum [(Mpc/h)^3]
-            growth       = D(z) [nz]
-            counterterms = total c(z) = c_bg(z) + delta_c(z) [nz, n_ct]
-            c_bg         = background counterterms c_bg(z) [nz, n_ct]
-            metadata     = controls, cache hit flags, and SHA-256 digests.
+          a new dict of new arrays:
+            z            = the redshifts [nz];
+            k_h          = k_eval_h [h/Mpc] [nk_eval];
+            p_eft        = P_EFT, after the UV completion [(Mpc/h)^3]
+                           [nz, nk_eval];
+            p_linear     = P_lin(z, k_eval_h) without IR resummation
+                           [(Mpc/h)^3] [nz, nk_eval];
+            p_linear_ir  = P_lin with IR resummation, or the values of
+                           p_linear without it [(Mpc/h)^3] [nz, nk_eval];
+            growth       = D(z) [nz];
+            counterterms = c(z) = c_bg(z) + delta_c(z) [nz, n_ct];
+            c_bg         = c_bg(z) [nz, n_ct];
+            metadata     = a dict: the settings, sigma2_0, whether the UV
+                           completion was applied, the SHA-256 digests of
+                           the two keys and of their inputs, and the flags
+                           loop_cache_hit and output_cache_hit.
 
         Raises:
-          ValueError for invalid inputs, shapes, modes, or missing p_uv_zk
-          under calibrate_background=True.
-          NonPositivePowerError when reject_nonpositive is True and the final
-          EFT spectrum is non-positive or non-finite.
+          ValueError for an input that breaks the rules above, a c_bg with
+          calibrate_background, calibrate_background without p_uv_zk, a
+          k_growth_h outside k_eval_h, and the errors of _compute_z0_loops.
+          NonPositivePowerError if P_EFT has a value that is not finite
+          (always), or that is 0 or below (with reject_nonpositive True).
         """
         reject_nonpos = _require_bool(reject_nonpositive, "reject_nonpositive")
 
         # --- 1. VALIDATE COSMOLOGY AND GRID INPUTS ---
+        # Copy and check every input, so that the keys of the caches hash
+        # exactly what the calculation uses. The stage hands on: the table
+        # (k_lin, log_k_lin, p_lin0), the redshifts z_arr, D(z) as d_z, the
+        # optional arrays p_lin_zk_arr, p_uv_arr and c_bg_input (None when
+        # absent), the counterterms ct_canon, the parameters cosmo_ir_norm
+        # and effective_k_uv.
         k_lin = _axis(k_lin_h, "k_lin_h", minimum=MIN_AXIS_NODES, positive=True)
         log_k_lin = _check_uniform_logk(k_lin, "k_lin_h")
         p_lin0 = _values(p_linear0, (k_lin.size,), "p_linear0", positive=True)
@@ -1555,6 +2200,10 @@ class EFTPowerProducer:
                 positive=True,
             )
 
+        # D(z): given, or from p_linear_zk at k_g. np.interp of ln P against
+        # ln k gives ln P(k_g, z) on the straight line between the two
+        # neighbors in k_eval_h, at each z; the first row is z = 0, so
+        # P(k_g, z)/P(k_g, 0) = D(z)^2.
         if growth is None:
             if p_lin_zk_arr is None or 0.0 != float(z_arr[0]):
                 raise ValueError(
@@ -1606,6 +2255,10 @@ class EFTPowerProducer:
         if p_uv_zk is not None:
             p_uv_arr = _values(p_uv_zk, (nz, nk_eval), "p_uv_zk", positive=True)
 
+        # The background: fitted at stage 5 (needs p_uv_zk, refuses c_bg),
+        # given as c_bg, or absent. A row c_bg [n_ct] is repeated at every z:
+        # np.broadcast_to makes the read-only view [nz, n_ct], and copy an
+        # array of its own.
         if self.calibrate_background:
             if c_bg is not None:
                 raise ValueError(
@@ -1638,6 +2291,12 @@ class EFTPowerProducer:
             c_bg_input = None
 
         # --- 2. LEVEL 1 SHA-256 LOOP CACHE ---
+        # The key of the loops: the table, the wavenumbers of the results,
+        # and every setting that changes p_mm or the no-wiggle split. The
+        # settings of IR resummation and cosmo_ir enter only with IR
+        # resummation, because the loops do not depend on them without it.
+        # On a miss, _compute_z0_loops runs and its result enters the cache.
+        # The stage hands loop_bundle and the key loop_sha to the next ones.
         loop_settings = {
             "loop_order": self.loop_order,
             "lambda_cutoff": self.lambda_cutoff,
@@ -1678,6 +2337,12 @@ class EFTPowerProducer:
             )
 
         # --- 3. LEVEL 2 SHA-256 OUTPUT CACHE ---
+        # The key of the output: the loop key loop_sha, the arrays of the
+        # call that enter after the loops (z, D(z), the counterterms, and
+        # p_linear_zk, c_bg, p_uv_zk and U where present), and the settings
+        # of the counterterms, of the fit and of the UV completion. The
+        # flags has_* record which optional arrays the call has. On a hit
+        # the call returns copies of the stored arrays here.
         output_arrays: dict[str, np.ndarray] = {
             "z": z_arr,
             "growth": d_z,
@@ -1725,6 +2390,19 @@ class EFTPowerProducer:
         self._output_misses += 1
 
         # --- 4. RESCALE LOOPS BY D(z)^4, D(z)^6 AND APPLY IR RESUMMATION ---
+        # The loops of z = 0 become loops at every z: D(z)^4 times the one
+        # loop and quad, D(z)^6 times the two loops. d2, d4 and d6 have the
+        # shape [nz, 1], so a product with a row [None, :] of shape
+        # [1, nk_eval] gives [nz, nk_eval] by the broadcasting of NumPy.
+        #
+        # With IR resummation each piece X becomes X_nw + (X - X_nw) D_{N-L},
+        # with D_n = exp(-S) sum_{m=0}^{n} S^m/m! and S = k^2 Sigma^2(z),
+        # Sigma^2(z) = D(z)^2 Sigma^2(0) (section IR resummation of the
+        # README). The order L of a piece is 0 for P_lin, 1 for the one
+        # loop, and 2 for the two loops and quad. The no-wiggle P_lin at z is
+        # P_lin(k, z) P_nw(k, 0)/P_lin(k, 0). The stage hands p_lin_use,
+        # p1_use, p2_use and pquad_use [nz, nk_eval] to the next ones; the
+        # last two are None at one loop.
         d2 = (d_z * d_z)[:, None]
         d4 = d2 * d2
         d6 = d4 * d2
@@ -1780,8 +2458,9 @@ class EFTPowerProducer:
                     piece_order=2,
                 )
                 pquad_nw_zk = d4 * loop_bundle["pquad_nw_0"][None, :]
-                # k^2 P_quad enters at two-loop EFT order, so its BAO wiggles
-                # receive the leading exp(-k^2 Sigma^2) damping (piece_order=2).
+                # The counterterm k^2 P_quad enters at two loops, so quad is
+                # a piece of order L = 2: its wiggles get D_0 = exp(-S), as
+                # those of the two loops do.
                 pquad_use = ir_resum_piece(
                     x_full=pquad_full_zk,
                     x_nw=pquad_nw_zk,
@@ -1800,6 +2479,17 @@ class EFTPowerProducer:
             pquad_use = pquad_full_zk
 
         # --- 5. BACKGROUND AND PARAMETERIZED COUNTERTERMS ---
+        # c(z) = c_bg(z) + delta_c(z), each [nz, n_ct] (section Counterterm
+        # modes and parameter names of the README).
+        #   - c_bg: the fit of fit_background_counterterms to p_uv_zk at each
+        #     z, from the IR-resummed pieces; or the given c_bg; or 0.
+        #   - delta_c, by mode. "constant": the same row at every z.
+        #     "spline": delta_c[z, a] = sum_j B[z, j] c[a, j], with the
+        #     B-splines B [nz, n_spline] of bspline_basis, as the product of
+        #     matrices B @ c.T. "pca": first the coefficients
+        #     c[a, j] = (U gamma)[a*n_spline + j] (load_pca_basis), then the
+        #     same sum.
+        # The stage hands c_total_zk [nz, n_ct] to the assembly.
         if self.calibrate_background:
             c_bg_zk = fit_background_counterterms(
                 k_h=self._k_eval_h,
@@ -1820,6 +2510,8 @@ class EFTPowerProducer:
         else:
             c_bg_zk = np.zeros((nz, self.n_ct), dtype=np.float64)
 
+        # The row of "constant" repeated as a read-only view; the sum below
+        # makes c_total_zk an array of its own.
         if "constant" == self.counterterm_mode:
             delta_c_zk = np.broadcast_to(
                 ct_canon[None, :],
@@ -1834,8 +2526,8 @@ class EFTPowerProducer:
             )
             delta_c_zk = basis @ ct_canon.T
         else:
-            # "pca": delta_flat = U @ gamma has length n_ct * n_spline,
-            # reshaped to (n_ct, n_spline) in C order (counterterm-major).
+            # "pca": U @ gamma has the length n_ct*n_spline. The reshape in
+            # C order makes entry a*n_spline + j the coefficient (a, j).
             basis = bspline_basis(
                 z_eval=z_arr,
                 n_b=self.n_spline,
@@ -1851,6 +2543,13 @@ class EFTPowerProducer:
         c_total_zk = c_bg_zk + delta_c_zk
 
         # --- 6. ASSEMBLE EFT SPECTRUM AND OPTIONAL UV COMPLETION ---
+        # P_EFT = P_lin + P_1 (+ P_2 at two loops) + sum_a c_a(z) T_a(k, z),
+        # from the pieces of stage 4. The shapes T_a of counterterm_templates
+        # come from the same pieces and carry the minus sign of the
+        # counterterms (section The EFT matter power spectrum and
+        # counterterms of the README). With k_UV and p_uv_zk both present,
+        # the values above k_UV/D(z) become A(z) P_UV, with the A(z) that
+        # makes P continuous there (section The UV completion).
         p_eft = assemble_eft_pk(
             k_h=self._k_eval_h,
             p_lin=p_lin_use,
@@ -1873,6 +2572,11 @@ class EFTPowerProducer:
             uv_applied = True
 
         # --- 7. VALIDATE POSITIVITY AFTER UV COMPLETION ---
+        # A value that is not finite always raises. A value of 0 or below
+        # raises when reject_nonpos is True, with the place of the smallest
+        # value in the message: np.unravel_index turns the flat index of
+        # np.argmin into (iz, ik). The check comes after the UV completion,
+        # so it covers the values that the completion replaced.
         if not np.all(np.isfinite(p_eft)):
             raise NonPositivePowerError(
                 "cudeft_pk: assembled EFT power spectrum contains non-finite "
@@ -1887,6 +2591,8 @@ class EFTPowerProducer:
                 f"k = {float(self._k_eval_h[min_idx[1]]):.4f} h/Mpc)."
             )
 
+        # The result: the metadata and the arrays. A read-only copy enters
+        # the output cache, and the caller gets new copies of it.
         metadata = {
             "loop_order": self.loop_order,
             "lambda_cutoff": self.lambda_cutoff,
@@ -1938,21 +2644,30 @@ class EFTPowerProducer:
         extrap_kmin: float | None = None,  # lower continuation limit
         extrap_kmax: float | None = None,  # upper continuation limit
     ) -> PowerSpectrumInterpolator:
-        """Build a PowerSpectrumInterpolator from a prepare() result.
+        """Build a PowerSpectrumInterpolator of P_EFT from a result of prepare.
+
+        With h, the interpolator is in the units of Cobaya: k = h k_h in
+        1/Mpc and P = P_h/h^3 in Mpc^3, because the same spectrum in h-units
+        has P_h(k_h) = h^3 P(h k_h). Without h it keeps the h-units.
 
         Arguments:
-          result      = dictionary returned by EFTPowerProducer.prepare().
-          h           = dimensionless Hubble parameter H0 / 100. When supplied,
-                        converts k_phys = h * k_h [1/Mpc] and
-                        P_phys = P_h / h^3 [Mpc^3] (units="Mpc"). When None,
-                        keeps h-units (units="Mpc/h").
-          extrap_kmin = optional lower wavenumber continuation limit (in the
-                        interpolator's unit system).
-          extrap_kmax = optional upper wavenumber continuation limit (in the
-                        interpolator's unit system).
+          result      = a dict with the entries z, k_h and p_eft, such as
+                        the result of prepare.
+          h           = H_0/(100 km/s/Mpc), above 0, or None.
+          extrap_kmin = the lower limit of the power law, in the units of
+                        the interpolator, or None
+                        (PowerSpectrumInterpolator).
+          extrap_kmax = the upper limit of the power law, or None.
 
         Returns:
-          PowerSpectrumInterpolator instance.
+          a new PowerSpectrumInterpolator, with units "Mpc" if h is given
+          and "Mpc/h" otherwise.
+
+        Raises:
+          ValueError for an h that is not a finite number above 0, and the
+          ValueError of PowerSpectrumInterpolator, for example for a p_eft
+          with a value of 0 or below (from prepare with reject_nonpositive
+          False).
         """
         z_arr = np.asarray(result["z"], dtype=np.float64)
         k_h = np.asarray(result["k_h"], dtype=np.float64)

@@ -1,15 +1,21 @@
-"""Tree-level matter bispectrum producer and optional Cobaya Theory block.
+"""The tree-level matter bispectrum: its producer and its Cobaya class.
 
-This subpackage exposes two public interfaces without importing Cobaya eagerly:
+The package holds two names:
 
-  - ``TreeBispectrumProducer`` (``model.py``): standalone producer that fills
-    the uniform 4D ``(z, ln r, ln u, v)`` matter bispectrum table using
-    ``cudeft.b_mmm(..., term="0")`` on physical triangles and an exact
-    cancellation-free log-space evaluation on squeezed, infrared and
-    ultraviolet corners.
-  - ``cudeft_bispectrum`` (``cudeft_bispectrum.py``): optional Cobaya Theory
-    block loaded lazily on attribute access so standalone callers do not
-    require Cobaya.
+  - TreeBispectrumProducer (model.py) computes the table of ln B_tree on
+    the triangle coordinates (z, ln r, ln u, v), without Cobaya. It calls
+    cudeft.b_mmm(..., term="0") for most triangles, and a form of the same
+    formula without cancellations for squeezed triangles and extreme
+    wavenumbers (python/cudeft/theory/README.md, section How the table is
+    filled).
+  - cudeft_bispectrum (cudeft_bispectrum.py) is the Cobaya theory block.
+    The package imports it, and so Cobaya, only when a program first asks
+    for the name (__getattr__ below). A program without Cobaya can
+    therefore use the producer.
+
+The imports are relative to this folder. The package therefore also loads
+as cobaya.theories.cudeft_bispectrum, through a link in Cocoa's Cobaya
+(README, section Using the theory blocks in Cobaya and Cocoa).
 """
 
 from __future__ import annotations
@@ -18,6 +24,8 @@ import importlib
 
 from .model import TreeBispectrumProducer
 
+# The names that `from cudeft.theory.cudeft_bispectrum import *` imports.
+# The second one goes through __getattr__, so this import needs Cobaya.
 __all__ = [
     "TreeBispectrumProducer",
     "cudeft_bispectrum",
@@ -25,17 +33,30 @@ __all__ = [
 
 
 def __getattr__(name: str):
-    """Lazily load the Cobaya Theory class without importing Cobaya eagerly.
+    """Import the Cobaya class cudeft_bispectrum when a program asks for it.
+
+    Python calls the function __getattr__ of a module only when the normal
+    lookup of an attribute fails. The first access to the name
+    cudeft_bispectrum of this package therefore lands here, also when
+    Cobaya looks up the class. The function imports the module
+    cudeft_bispectrum.py, and with it Cobaya.
+
+    The import binds the name cudeft_bispectrum of this package to the new
+    module, because Python binds every imported submodule in its parent.
+    The line with globals() puts the class in its place. Later lookups find
+    the class at once and do not call this function.
 
     Arguments:
-      name = attribute name requested on this package.
+      name = the name of the attribute.
 
     Returns:
-      the ``cudeft_bispectrum`` Theory class when ``name`` is
-      ``"cudeft_bispectrum"``.
+      the class cudeft_bispectrum of cudeft_bispectrum.py, for the name
+      "cudeft_bispectrum".
 
     Raises:
-      AttributeError for any unknown attribute name.
+      AttributeError for any other name, as for a module without
+      __getattr__.
+      ModuleNotFoundError if Cobaya is not installed.
     """
     if "cudeft_bispectrum" == name:
         module = importlib.import_module(".cudeft_bispectrum", __name__)
@@ -46,5 +67,13 @@ def __getattr__(name: str):
 
 
 def __dir__() -> list[str]:
-    """List package symbols including the lazily exposed Theory class."""
+    """List the names of the package for dir(), the Cobaya class included.
+
+    dir() of the package calls this function. Before its first use, the
+    class cudeft_bispectrum is not in globals(), so the list adds the names
+    of __all__.
+
+    Returns:
+      the sorted list of the names.
+    """
     return sorted(set(globals()) | set(__all__))

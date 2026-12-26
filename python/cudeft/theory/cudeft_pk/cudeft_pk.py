@@ -1,29 +1,57 @@
-"""Cobaya Theory adapter for the 1-loop and 2-loop EFT matter power spectrum.
+"""The Cobaya theory block cudeft_pk: the EFT matter power spectrum.
 
-The class ``cudeft_pk`` is a Cobaya Theory block wrapping ``EFTPowerProducer``
-(model.py). At each cosmology it reads the linear matter power spectrum (and
-optional nonlinear reference spectrum), ``H0``, and matter density fractions
-from the Cobaya provider, converts units once at the Cobaya boundary
-(``k_phys = h * k_h``, ``P_h = h^3 * P_phys``), evaluates the EFT matter power
-spectrum in ``h``-units via ``cudeft``, and converts back to physical Cobaya
-units (``1/Mpc``, ``Mpc^3``) for downstream consumers.
+How to read this module
+-----------------------
+Cobaya is the Python framework for Bayesian analyses that Cocoa uses. A
+theory block is a class derived from cobaya.theory.Theory. Its class
+attributes are the options of the YAML file, and Cobaya calls its methods
+in this order:
 
-Products provided
------------------
-  eft_matter_power    = dictionary containing ``Pk_interpolator`` (in 1/Mpc
-                        and Mpc^3), ``z``, ``k_h``, ``p_eft``, ``p_linear``,
-                        ``growth``, ``counterterms``, and ``metadata``.
-  baryon_suppression  = dictionary ``{z_i: S(k_req, z_i)}`` of the ratio
-                        ``P_EFT(k, z) / P_NL_base(k, z)`` on the exact
-                        ``(z, k)`` grid requested in ``must_provide`` (with
-                        ``k`` in ``1/Mpc``), matching the Cocoa / CosmoLike
-                        ``external_baryon_suppression`` contract.
+  - initialize: once, at the start. Here it checks the options, builds the
+    grids of z and k and the EFTPowerProducer of model.py, and declares the
+    Cobaya parameters of the counterterms.
+  - get_requirements and must_provide: what the block needs from the
+    provider, the object through which a block reads the results of the
+    other blocks (here those of CAMB or of the emulators), and which of its
+    products the other blocks ask for. A product is a named result of a
+    block, such as eft_matter_power.
+  - calculate: at each point of parameter space. It reads the provider,
+    calls EFTPowerProducer.prepare and writes the products into the state,
+    the dictionary that Cobaya keeps for the point.
 
-Import rule for Cocoa symlink discovery
----------------------------------------
-Cocoa exposes this package to Cobaya through a symlink at
-``cobaya/cobaya/theories/cudeft_pk``. This module therefore avoids parent
-relative imports and imports only ``.model`` plus absolute ``cudeft`` paths.
+All the physics is in model.py and ir_resummation.py; this class reads,
+converts and writes (python/cudeft/theory/README.md, section The matter
+power spectrum block, cudeft_pk).
+
+Units
+-----
+Cobaya gives k in 1/Mpc and P in Mpc^3. cudeft works in h/Mpc and
+(Mpc/h)^3, with h = H_0/(100 km/s/Mpc). The class converts once, where it
+reads the provider: k = h k_h and P_h = h^3 P. The interpolator of the
+product eft_matter_power is in the units of Cobaya again.
+
+The products
+------------
+  eft_matter_power   = a dict: Pk_interpolator, the spline of P_EFT (k in
+                       1/Mpc, P in Mpc^3), and the arrays z, k_h, p_eft,
+                       p_linear, growth and counterterms of the grid, in
+                       h-units, and the metadata (section Products and unit
+                       conventions of the README).
+  baryon_suppression = a dict {z: S} with S = P_EFT/P_NL,base at the z and k
+                       (in 1/Mpc) that a likelihood requests, where P_NL,base
+                       is the nonlinear spectrum of the provider. Cocoa's
+                       likelihoods multiply their own nonlinear spectrum by
+                       S (FAQ: How does baryon_suppression drop into existing
+                       Cocoa likelihoods?).
+
+The imports
+-----------
+Cocoa can expose this package to Cobaya through a symbolic link at
+cobaya/cobaya/theories/cudeft_pk. Under that name the package is
+cobaya.theories.cudeft_pk, so a relative import of a parent package would
+fail. This module therefore imports its neighbor with "from .model import"
+and all other code with absolute imports of cudeft (section Using the
+theory blocks in Cobaya and Cocoa of the README).
 """
 
 from __future__ import annotations
@@ -63,18 +91,34 @@ from .model import (
 )
 
 
-# Linear power-table defaults covering cudeft's loop momenta up to k + 2 Lambda.
-DEFAULT_POWER_KMAX_H = 25.0       # minimum upper k of the z=0 linear table [h/Mpc]
-DEFAULT_EXTRAP_KMIN_MPC = 1.0e-6  # default lower continuation limit [1/Mpc]
-DEFAULT_EXTRAP_KMAX_MPC = 250.0   # default upper continuation limit [1/Mpc]
-HUBBLE_UNIT_KM_S_MPC = 100.0      # conversion H0 [km/s/Mpc] -> little h
-EXTRAP_LO_MARGIN = 0.99           # margin below min physical k for provider spline
-EXTRAP_HI_MARGIN = 1.01           # margin above max physical k for provider spline
-MIN_GRID_NODES = 4                # minimum nodes for cubic 2D spline axes
+# The table of P_lin(k, 0) reaches at least DEFAULT_POWER_KMAX_H, so that it
+# covers the momenta of the loops up to k + 2 Lambda (initialize). The
+# interpolator of P_EFT continues as a power law from
+# min(DEFAULT_EXTRAP_KMIN_MPC, 0.1 k_min) to max(DEFAULT_EXTRAP_KMAX_MPC,
+# 10 k_max), with k_min and k_max the ends of k_eval in 1/Mpc. The
+# interpolators of the provider get limits 0.99 times the smallest and 1.01
+# times the largest k that calculate reads, so that rounding never puts a k
+# outside them. With 4 points or more along z and ln k, the splines of this
+# block are cubic along both.
+DEFAULT_POWER_KMAX_H = 25.0       # smallest last row of the table [h/Mpc]
+DEFAULT_EXTRAP_KMIN_MPC = 1.0e-6  # largest lower limit of P_EFT [1/Mpc]
+DEFAULT_EXTRAP_KMAX_MPC = 250.0   # smallest upper limit of P_EFT [1/Mpc]
+HUBBLE_UNIT_KM_S_MPC = 100.0      # h = H_0/(100 km/s/Mpc) [km/s/Mpc]
+EXTRAP_LO_MARGIN = 0.99           # lower limit of the provider, per k
+EXTRAP_HI_MARGIN = 1.01           # upper limit of the provider, per k
+MIN_GRID_NODES = 4                # fewest nz, power_nk and eval_nk
 
 
 def _require_scipy_rbs():
-    """Import scipy.interpolate.RectBivariateSpline lazily."""
+    """Import RectBivariateSpline of SciPy when baryon_suppression needs it.
+
+    Returns:
+      the class scipy.interpolate.RectBivariateSpline, a spline of two
+      variables on a rectangular grid.
+
+    Raises:
+      ModuleNotFoundError if SciPy is not installed.
+    """
     try:
         from scipy.interpolate import RectBivariateSpline
     except ModuleNotFoundError as exc:
@@ -86,61 +130,103 @@ def _require_scipy_rbs():
 
 
 class cudeft_pk(Theory):
-    """Cobaya Theory block for the 1-loop / 2-loop EFT matter power spectrum.
+    """The Cobaya theory block of the EFT matter power spectrum.
 
-    Each class attribute below is a Cobaya YAML option under
-    ``theory: cudeft_pk``. Counterterm input parameters are declared
-    dynamically in ``initialize()`` based on ``counterterm_mode`` and
-    ``loop_order``.
+    Each class attribute below is an option of the block in the YAML file,
+    under theory: cudeft_pk:, with its default. The page
+    python/cudeft/theory/README.md lists them in the section Configuration
+    options of The matter power spectrum block, cudeft_pk. Cobaya sets the
+    attributes from the YAML file before it calls initialize. The Cobaya
+    parameters of the counterterms depend on counterterm_mode and
+    loop_order, so initialize declares them (section Counterterm modes and
+    parameter names).
     """
 
-    # EFT physics and loop-engine options
-    loop_order = 2
-    lambda_cutoff = DEFAULT_LAMBDA_CUTOFF
-    use_ir_resummation = True
+    # The loops (sections The EFT matter power spectrum and counterterms,
+    # and IR resummation, of the README).
+    loop_order = 2                         # loop order N: 1 or 2
+    lambda_cutoff = DEFAULT_LAMBDA_CUTOFF  # cutoff Lambda [h/Mpc]
+    use_ir_resummation = True              # True: IR resummation
 
-    # Counterterm parameterization options
-    counterterm_mode = "constant"
-    n_spline = DEFAULT_SPLINE_NB
-    spline_zmin = DEFAULT_SPLINE_ZMIN
-    spline_zmax = DEFAULT_SPLINE_ZMAX
-    n_pca = 5
-    pca_basis_file = None
-    pca_basis = None
+    # The counterterms: the form of delta_c(z), the B-splines in z and the
+    # matrix U of the mode "pca" (one of pca_basis_file and pca_basis).
+    counterterm_mode = "constant"          # "constant", "spline" or "pca"
+    n_spline = DEFAULT_SPLINE_NB           # number n_B of B-splines
+    spline_zmin = DEFAULT_SPLINE_ZMIN      # first z of the B-splines
+    spline_zmax = DEFAULT_SPLINE_ZMAX      # last z of the B-splines
+    n_pca = 5                              # columns of U that "pca" keeps
+    pca_basis_file = None                  # path of U: .npy or .npz
+    pca_basis = None                       # U as a matrix in the YAML file
 
-    # Optional dark-matter-only background calibration and UV completion
-    calibrate_background = False
-    k_fit_z0 = None
-    fit_lambda = DEFAULT_FIT_LAMBDA
-    k_uv = None
-    k_nl = DEFAULT_K_NL
+    # The background fit and the UV completion, both against the nonlinear
+    # spectrum of the provider, and the pivot of the counterterms. k_fit_z0
+    # None takes 0.15 h/Mpc at one loop and 0.70 h/Mpc at two loops.
+    calibrate_background = False           # True: fit c_bg(z)
+    k_fit_z0 = None                        # k_fit at z = 0 [h/Mpc]
+    fit_lambda = DEFAULT_FIT_LAMBDA        # weight of the smoothness term
+    k_uv = None                            # k_UV [h/Mpc]; None: no completion
+    k_nl = DEFAULT_K_NL                    # pivot k_NL [h/Mpc]
 
-    # Internal redshift and wavenumber grids
-    zmax = 4.5
-    nz = 64
-    power_nk = 512
-    eval_nk = DEFAULT_EVAL_NK
-    eval_kmin = DEFAULT_EVAL_KMIN
-    eval_kmax = DEFAULT_EVAL_KMAX
-    kmax_boltzmann = 10.0
-    growth_k = 0.05
+    # The grids of the block, and what it reads from the provider.
+    zmax = 4.5                             # last redshift of the grid
+    nz = 64                                # redshifts, from 0 to zmax
+    power_nk = 512                         # rows of the table of P_lin(k, 0)
+    eval_nk = DEFAULT_EVAL_NK              # wavenumbers of the results
+    eval_kmin = DEFAULT_EVAL_KMIN          # first of them [h/Mpc]
+    eval_kmax = DEFAULT_EVAL_KMAX          # last of them [h/Mpc]
+    kmax_boltzmann = 10.0                  # k_max of the provider [1/Mpc]
+    growth_k = 0.05                        # k of D(z) [1/Mpc]
 
-    # Provider route: 0 = CAMB (Omega_b/cdm/nu_massive), 2 = EMUL2 (omegam/omegab)
+    # The provider: 0 is CAMB (the densities Omega_b, Omega_cdm and
+    # Omega_nu_massive), 2 is EMUL2 (the parameters omegam and omegab).
     use_emulator = 0
 
-    # cudeft.p_mm quadrature accuracy controls
+    # The accuracy and the device of cudeft.p_mm (README.md, section The
+    # functions p_mm and b_mmm). n_calls None takes the default of p_mm for
+    # each term.
     epsrel = DEFAULT_EPSREL
     epsabs = DEFAULT_EPSABS
     epsabs_scale = DEFAULT_EPSABS_SCALE
     n_calls = None
     device = DEFAULT_DEVICE
 
-    # When True, return False in calculate() if P_EFT <= 0 so Cobaya rejects
-    # unphysical counterterm samples cleanly instead of aborting the chain.
+    # True: calculate returns False for a point with P_EFT <= 0, and Cobaya
+    # gives the point zero likelihood. False: the NonPositivePowerError
+    # reaches Cobaya, which stops if the option stop_at_error of the block
+    # is True, and else also gives the point zero likelihood (section
+    # Two-level caching and negative-power rejection).
     reject_negative_pk = True
 
     def initialize(self):
-        """Validate options, build internal grids/producer, and declare params."""
+        """Check the options, build the grids and the producer, declare params.
+
+        Cobaya calls it once, after it has set the options as attributes.
+        The grids, in h/Mpc:
+          - z: nz redshifts from 0 to zmax, evenly spaced. The first is 0,
+            so D(0) = 1 holds exactly in calculate.
+          - the wavenumbers of the results: eval_nk from eval_kmin to
+            eval_kmax, evenly spaced in ln k.
+          - the table of P_lin(k, 0): power_nk rows, evenly spaced in ln k,
+            from min(1e-4, eval_kmin/2) to max(25, eval_kmax +
+            2 lambda_cutoff), so that it covers every momentum of the loops
+            (the docstring of cudeft.p_mm).
+        The options of the loops, of the counterterms, of the fit and of
+        the accuracy go to EFTPowerProducer, which checks them.
+
+        Returns:
+          None.
+
+        Raises:
+          LoggedError, the error class of Cobaya that also writes its
+          message to the log, for a use_emulator other than 0 or 2, an
+          eval_kmin not below eval_kmax, and, in the mode "pca", for both or
+          neither of pca_basis and pca_basis_file.
+          ValueError for the other invalid options, from the checks of
+          model.py and from EFTPowerProducer.
+          FileNotFoundError if pca_basis_file is not a file.
+        """
+        # The options that this class uses itself. use_emulator 2.0 passes
+        # and becomes 2; a bool does not pass (_is_finite_real).
         if (
             not _is_finite_real(self.use_emulator)
             or self.use_emulator not in (0, 2)
@@ -181,6 +267,8 @@ class cudeft_pk(Theory):
         )
         self.growth_k = _require_positive_real(self.growth_k, "growth_k")
 
+        # The source of U in the mode "pca": exactly one of the matrix and
+        # the file. load_pca_basis reads it in EFTPowerProducer.
         basis_source = None
         if "pca" == self.counterterm_mode:
             if self.pca_basis is not None and self.pca_basis_file is not None:
@@ -200,7 +288,9 @@ class cudeft_pk(Theory):
                     "pca_basis_file.",
                 )
 
-        # Uniform redshift axis starting at z = 0 so D(0) = 1 is exact.
+        # The redshifts [nz], evenly spaced from z = 0, so that D(0) = 1 is
+        # exact, and the wavenumbers of the results [eval_nk] in h/Mpc,
+        # evenly spaced in ln k (np.geomspace).
         self._z_grid = np.linspace(0.0, self.zmax, self.nz, dtype=np.float64)
         self._eval_k_h = np.geomspace(
             self.eval_kmin,
@@ -208,10 +298,11 @@ class cudeft_pk(Theory):
             self.eval_nk,
             dtype=np.float64,
         )
-        self._log_eval_k_h = np.log(self._eval_k_h)
+        self._log_eval_k_h = np.log(self._eval_k_h)  # ln k_eval [eval_nk]
 
-        # Linear z = 0 table covers cudeft's full loop momentum range
-        # [1e-4, k + 2 * Lambda] h/Mpc evenly spaced in ln k.
+        # The table of P_lin(k, 0) [power_nk] in h/Mpc, evenly spaced in ln k
+        # from at most 1e-4 h/Mpc, the smallest loop momentum, to at least
+        # eval_kmax + 2 Lambda, the longest momentum of the two loops.
         k_lin_min = min(MIN_LOOP_MOMENTUM_H, 0.5 * self.eval_kmin)
         k_lin_max = max(
             DEFAULT_POWER_KMAX_H,
@@ -224,6 +315,9 @@ class cudeft_pk(Theory):
             dtype=np.float64,
         )
 
+        # The producer of model.py, which keeps the caches for the whole
+        # run. The settings of IR resummation and the sizes of the caches
+        # keep the defaults of EFTPowerProducer.
         self._producer = EFTPowerProducer(
             k_eval_h=self._eval_k_h,
             loop_order=self.loop_order,
@@ -247,8 +341,15 @@ class cudeft_pk(Theory):
             device=self.device,
         )
 
-        # Declare Cobaya sampled/fixed input parameters dynamically based on
-        # counterterm_mode and loop_order.
+        # The Cobaya parameters of the counterterms, by mode (section
+        # Counterterm modes and parameter names of the README):
+        #   - "constant": cudeft_<name>, such as cudeft_c_s1_sq;
+        #   - "spline": cudeft_<name>_b<j>, j = 1 ... n_spline;
+        #   - "pca": cudeft_gamma_<i>, i = 1 ... n_pca.
+        # Cobaya reads the dict params after initialize and passes each of
+        # these parameters to calculate as a keyword argument. The value
+        # None marks an input parameter; the YAML file gives its prior or
+        # its fixed value.
         ct_names = (
             COUNTERTERM_NAMES_1LOOP
             if 1 == self._producer.loop_order
@@ -269,14 +370,25 @@ class cudeft_pk(Theory):
             )
         self.params = {name: None for name in self._param_names}
 
-        # Product demand state updated by must_provide().
+        # What the other blocks ask for, set by must_provide. calculate
+        # writes eft_matter_power at every point, so _provide_eft_power is
+        # recorded but not read. requested_z and requested_k are the grid of
+        # baryon_suppression: z, and k in 1/Mpc.
         self._provide_eft_power = False
         self._provide_baryon_suppression = False
         self.requested_z = np.array([], dtype=np.float64)
         self.requested_k = np.array([], dtype=np.float64)
 
     def _need_nonlinear(self) -> bool:
-        """Return True whenever a provider nonlinear P(k, z) is needed."""
+        """Tell whether calculate needs the nonlinear spectrum of the provider.
+
+        calculate needs it as P_UV of the UV completion (k_uv set), as the
+        target of the background fit (calibrate_background), and as
+        P_NL,base of baryon_suppression (requested through must_provide).
+
+        Returns:
+          True if any of the three holds, else False.
+        """
         return bool(
             self._producer.k_uv is not None
             or self._producer.calibrate_background
@@ -287,7 +399,20 @@ class cudeft_pk(Theory):
         self,
         need_nonlinear: bool,  # True -> request (False, True); False -> False
     ) -> dict[str, object]:
-        """Build the Cobaya Pk_interpolator requirement dictionary."""
+        """Build the request of the spectra of the provider, in Cobaya's form.
+
+        The requirement Pk_interpolator of Cobaya asks for interpolators of
+        P(k, z) at the redshifts z, computed up to k_max [1/Mpc]. The entry
+        nonlinear False asks for the linear spectrum alone, and (False, True)
+        for the linear and the nonlinear one. vars_pairs [["delta_tot",
+        "delta_tot"]] asks for the spectrum of the density of all matter.
+
+        Arguments:
+          need_nonlinear = True: ask for the nonlinear spectrum as well.
+
+        Returns:
+          the dict of options of the requirement.
+        """
         return {
             "z": self._z_grid.tolist(),
             "k_max": float(self.kmax_boltzmann),
@@ -296,28 +421,46 @@ class cudeft_pk(Theory):
         }
 
     def get_can_provide(self):
-        """Return the product names supplied by this Theory block."""
+        """Name the products that the other blocks can ask for.
+
+        A block reads such a product with provider.get_result(name). Cobaya
+        also counts each method get_<name> of the class as a product, so
+        eft_Pk_interpolator (get_eft_Pk_interpolator) is one as well.
+
+        Returns:
+          the list ["eft_matter_power", "baryon_suppression"].
+        """
         return ["eft_matter_power", "baryon_suppression"]
 
     def must_provide(self, **requirements):
-        """Record downstream product requests and return conditional needs.
+        """Record what the other blocks ask for, and ask the provider for more.
 
-        Handles ``eft_matter_power`` (or ``eft_Pk_interpolator``) and optional
-        ``baryon_suppression`` with ``{"z": ..., "k": ...}`` where ``k`` is in
-        ``1/Mpc`` (matching ``bfmt.py`` and CosmoLike likelihoods). When
-        ``baryon_suppression`` is requested, conditionally requests the
-        nonlinear ``Pk_interpolator`` from the Boltzmann/emulator provider so
-        ``S(k, z) = P_EFT / P_NL_base`` can be formed.
+        Cobaya calls it once for each request of a product of this block,
+        with one keyword argument: the name of the product and its options.
+          - eft_matter_power or eft_Pk_interpolator: no options are read.
+          - baryon_suppression: the options {"z": [...], "k": [...]}, the
+            redshifts and the wavenumbers [1/Mpc] of S, 1D, with z of 0 or
+            above and k above 0. An empty z or k passes and gives an empty
+            product. The block keeps copies of the two arrays and asks for
+            the nonlinear spectrum of the provider, which S needs. A second
+            request of baryon_suppression replaces the grid of the first.
+
+        Cobaya calls get_requirements before must_provide, so the request
+        of the nonlinear spectrum goes back to Cobaya here, as a
+        conditional requirement. The call of the method of the base class
+        empties the cache of states that Cobaya keeps for this block.
 
         Arguments:
-          **requirements = product requests mapped to their option dicts.
+          **requirements = the request: the name of the product and its
+                           options.
 
         Returns:
-          optional dict of conditional requirements for Cobaya, or None.
+          {"Pk_interpolator": ...} for baryon_suppression, else None.
 
         Raises:
-          LoggedError if baryon_suppression omits 'z' or 'k', or passes
-          invalid grids.
+          LoggedError if the options of baryon_suppression are not a dict
+          with z and k, are not 1D, or break the rules above.
+          ValueError if z or k is a masked array.
         """
         super().must_provide(**requirements)
         if "eft_matter_power" in requirements or "eft_Pk_interpolator" in requirements:
@@ -343,6 +486,8 @@ class cudeft_pk(Theory):
                     self.log,
                     "baryon_suppression requires 'k' array in requirements.",
                 )
+            # z and k as float64 arrays; np.atleast_1d turns a number into an
+            # array of one element. The checks skip an empty array.
             _reject_masked(req_z, "baryon_suppression['z']")
             _reject_masked(req_k, "baryon_suppression['k']")
             z_arr = np.atleast_1d(np.asarray(req_z, dtype=np.float64))
@@ -370,6 +515,7 @@ class cudeft_pk(Theory):
                     "positive [1/Mpc].",
                 )
 
+            # Keep the grid, and ask for the nonlinear spectrum that S needs.
             self.requested_z = z_arr.copy()
             self.requested_k = k_arr.copy()
             self._provide_baryon_suppression = True
@@ -381,7 +527,19 @@ class cudeft_pk(Theory):
         return None
 
     def get_requirements(self):
-        """Declare cosmology dependencies for Cobaya cache validation."""
+        """Name what the block needs from the provider at each point.
+
+        In both modes: the parameter ns, H(z = 0) and the spectra of
+        _pk_interpolator_requirement. With CAMB (use_emulator 0), also the
+        densities Omega_b, Omega_cdm and Omega_nu_massive at z = 0, whose
+        sum is Omega_m; with EMUL2 (use_emulator 2), the parameters omegam
+        and omegab. h, Omega_m, Omega_b and n_s serve only the Eisenstein-Hu
+        fit of the no-wiggle spectrum (FAQ: How do the blocks work with
+        EMUL2 instead of CAMB? of the README).
+
+        Returns:
+          the dict of requirements, in the form of Cobaya.
+        """
         reqs = {
             "ns": None,
             "Hubble": {"z": [0.0]},
@@ -402,10 +560,32 @@ class cudeft_pk(Theory):
         self,
         params_values_dict: dict[str, float],  # sampled/fixed Cobaya params
     ):
-        """Read and validate this block's counterterm parameters."""
+        """Read the counterterm parameters of this point from Cobaya.
+
+        The names are those that initialize declared, with the prefix
+        cudeft_. The result has a form that EFTPowerProducer.prepare takes
+        for the mode:
+          - "constant": a dict {name: value}, such as {"c_s1_sq": 0.01};
+          - "spline": an array [n_ct, n_spline]. Entry (a, j), with a and j
+            counted from 0, is the parameter cudeft_<name>_b<j + 1> of the
+            name number a;
+          - "pca": the array gamma [n_pca] of cudeft_gamma_1 and on.
+
+        Arguments:
+          params_values_dict = the values of the input parameters of this
+                               block, by name.
+
+        Returns:
+          a new dict or a new float64 array, as above.
+
+        Raises:
+          ValueError for a missing parameter, or for a value that is not a
+          finite real number.
+        """
         mode = self._producer.counterterm_mode
         ct_names = self._producer.counterterm_names
 
+        # The mode "constant": one parameter per name.
         if "constant" == mode:
             out = {}
             for name in ct_names:
@@ -422,6 +602,8 @@ class cudeft_pk(Theory):
                 out[name] = float(val)
             return out
 
+        # The mode "spline": one parameter per name and B-spline; the names
+        # count the B-splines from 1.
         if "spline" == mode:
             n_b = self._producer.n_spline
             arr = np.empty((len(ct_names), n_b), dtype=np.float64)
@@ -440,6 +622,7 @@ class cudeft_pk(Theory):
                     arr[idx, j] = float(val)
             return arr
 
+        # The mode "pca": one amplitude per column of U.
         n_pca = self._producer.n_pca
         gamma = np.empty(n_pca, dtype=np.float64)
         for idx in range(n_pca):
@@ -462,21 +645,51 @@ class cudeft_pk(Theory):
         p_nl_base_zk: np.ndarray,      # provider P_NL on (z_grid, eval_k_h) [(Mpc/h)^3]
         little_h: float,               # H0 / 100
     ) -> dict[float, np.ndarray]:
-        """Compute S(k_req, z_req) = P_EFT / P_NL_base keyed by exact z values.
+        """Compute S(k, z) = P_EFT/P_NL,base at the requested z and k.
 
-        Interpolation runs in log-space on (z, ln k_h):
-          - For z > zmax: S = 1.0 (clustering is linear at high redshift).
-          - For k_h < eval_kmin: S = 1.0 (linear large-scale limit).
-          - For k_h >= k_uv / D(z) (when k_uv is set and k_uv / D(z) < eval_kmax):
-            S matches the exact UV continuity amplitude A(z).
-          - For k_h > eval_kmax (when UV matching is inactive or above eval_kmax):
-            S clamps smoothly to S(z, eval_kmax).
+        P_NL,base is the nonlinear spectrum of the provider on the grid of
+        the block. A cubic spline of ln S in (z, ln k) on that grid gives S
+        between the nodes (section Products and unit conventions of the
+        README). The rules beyond the grid, in the order of the code:
+          - z above zmax: S = 1, so the likelihood keeps its own spectrum.
+            S jumps there, from its value at zmax to 1.
+          - k above eval_kmax: S keeps its value at eval_kmax (ln k is
+            clipped to the grid).
+          - k_uv set, and k_UV/D(z) below eval_kmax: S = A(z) from k_UV/D(z)
+            on. Above k_UV/D(z) prepare made P_EFT = A(z) P_UV, with P_UV =
+            P_NL,base, so ln S at the last node of k is ln A(z), up to
+            rounding. Between two redshifts of the grid, D and ln A are
+            interpolated linearly in z. At a z whose upper neighbor in the
+            grid has k_UV/D at or above eval_kmax, this value mixes ln A
+            with ln S at eval_kmax of that neighbor.
+          - k below eval_kmin: S = 1, applied last. The spline is not
+            forced to 1 at eval_kmin, so S jumps there, from its value at
+            eval_kmin to 1.
+
+        Arguments:
+          result       = the result of EFTPowerProducer.prepare.
+          p_nl_base_zk = P_NL,base on the grid (z, k) of the block
+                         [(Mpc/h)^3] [nz, eval_nk].
+          little_h     = h = H_0/(100 km/s/Mpc), which turns the requested
+                         k [1/Mpc] into h/Mpc: k_h = k/h.
+
+        Returns:
+          a new dict {z: S [len(k)]}, with one entry for each requested z,
+          keyed by the entries of requested_z (NumPy floats, which a float
+          of Python of the same value finds); {} if z or k is empty.
+
+        Raises:
+          NonPositivePowerError if a ratio P_EFT/P_NL,base on the grid is
+          not finite, or is 0 or below.
+          ModuleNotFoundError if SciPy is not installed.
         """
         z_out = self.requested_z
         k_out = self.requested_k
         if 0 == z_out.size or 0 == k_out.size:
             return {}
 
+        # The ratio on the grid [nz, eval_nk], and the spline of its log.
+        # The degree is 3 along an axis of 4 points or more (MIN_GRID_NODES).
         RectBivariateSpline = _require_scipy_rbs()
         p_eft_zk = np.asarray(result["p_eft"], dtype=np.float64)
         d_z = np.asarray(result["growth"], dtype=np.float64)
@@ -495,7 +708,8 @@ class cudeft_pk(Theory):
             ky=min(3, self._log_eval_k_h.size - 1),
         )
 
-        # Convert requested k from 1/Mpc to h/Mpc once for all rows.
+        # The requested k in h/Mpc, once for all rows, and ln k clipped to
+        # the grid; below_kmin marks the k that get S = 1.
         k_req_h = k_out / little_h
         k_min_h = float(self._eval_k_h[0])
         k_max_h = float(self._eval_k_h[-1])
@@ -503,12 +717,15 @@ class cudeft_pk(Theory):
         ln_k_clamped = np.log(np.clip(k_req_h, k_min_h, k_max_h))
         z_top = float(self._z_grid[-1])
         k_uv = self._producer.k_uv
-        # When k_uv / D(z_i) < eval_kmax, apply_uv_completion sets the upper
-        # tail identically to A(z_i) * P_NL_base, so ln_ratio_zk[:, -1] equals
-        # ln A(z_i) exactly where UV completion is active and connects smoothly
-        # to the boundary value elsewhere.
+        # At a z_i of the grid with k_UV/D(z_i) below eval_kmax, the UV
+        # completion made P_EFT = A(z_i) P_NL,base at the last node, so
+        # ln_ratio_zk[i, -1] is ln A(z_i). At the other z_i it is ln S at
+        # eval_kmax.
         ln_uv_amp_z = ln_ratio_zk[:, -1]
 
+        # One iteration: one requested z, a row of S at every requested k.
+        # The row comes from the spline (ln k clipped), then gets A(z) from
+        # k_UV/D(z) on, then 1 below eval_kmin.
         suppression: dict[float, np.ndarray] = {}
         for z_val in z_out:
             z_f = float(z_val)
@@ -540,33 +757,45 @@ class cudeft_pk(Theory):
         want_derived=True,    # Cobaya derived-parameter flag (unused)
         **params_values_dict, # sampled/fixed counterterm parameters
     ):
-        """Evaluate P_EFT(k, z) and optional baryon_suppression for one sample.
+        """Compute P_EFT and the products of this block at one point.
 
-        Steps:
-          1. Read H0, matter fractions, and n_s from the provider.
-          2. Read linear P(k, 0), P(k, z), growth D(z), and (when needed)
-             nonlinear P_NL_base(k, z), converting 1/Mpc and Mpc^3 to h/Mpc
-             and (Mpc/h)^3 exactly once at this boundary.
-          3. Run EFTPowerProducer.prepare() (with two-level SHA-256 caching).
-             When reject_negative_pk is True and P_EFT <= 0, return False so
-             Cobaya rejects the sample cleanly.
-          4. Convert back to 1/Mpc and Mpc^3 for PowerSpectrumInterpolator and
-             write state["eft_matter_power"] (and state["baryon_suppression"]
-             when requested).
+        Cobaya calls it at each point of parameter space that needs a new
+        calculation. The stages, as the banners below number them:
+          1. Read h = H(0)/(100 km/s/Mpc), n_s, Omega_m and Omega_b from the
+             provider, for the Eisenstein-Hu fit.
+          2. Read P_lin(k, 0) on the table, P_lin(z, k) on the grid, D(z)
+             and, if needed, P_NL,base(z, k), and convert them once to h/Mpc
+             and (Mpc/h)^3.
+          3. EFTPowerProducer.prepare, with its two caches.
+          4. Build the interpolator in 1/Mpc and Mpc^3, and write the
+             products into state.
 
         Arguments:
-          state              = Cobaya state dict populated in place.
-          want_derived       = unused; this Theory has no derived parameters.
-          params_values_dict = sampled/fixed counterterm parameters.
+          state              = the dict of this point; calculate writes the
+                               products into it.
+          want_derived       = Cobaya's flag for derived parameters; the
+                               block has none, and ignores it.
+          params_values_dict = the input parameters of the block, by name:
+                               the counterterm parameters.
 
         Returns:
-          True on success, or False when reject_negative_pk is True and the
-          sample produces non-positive EFT power.
+          True, or False if reject_negative_pk is True and P_EFT, or a ratio
+          of baryon_suppression, has a value that is not finite or not above
+          0. Cobaya gives a point with False zero likelihood.
 
         Raises:
-          ValueError for invalid provider products or missing parameters.
+          ValueError for a value of the provider that breaks the checks
+          below, a missing or invalid parameter, and the ValueError of
+          prepare.
+          NonPositivePowerError, if reject_negative_pk is False, in the cases
+          that would return False.
         """
         # --- 1. BACKGROUND COSMOLOGY FROM PROVIDER ---
+        # h, n_s, Omega_m and Omega_b at z = 0, which serve only the
+        # Eisenstein-Hu fit of the no-wiggle split. get_Hubble returns an
+        # array, here of one value. With CAMB, Omega_m is the sum of the
+        # densities of baryons, cold dark matter and massive neutrinos; a
+        # density may be 0 (no massive neutrinos), not negative.
         hubble0 = np.asarray(
             self.provider.get_Hubble(
                 z=np.asarray([0.0], dtype=np.float64),
@@ -633,6 +862,12 @@ class cudeft_pk(Theory):
         }
 
         # --- 2. POWER SPECTRA AND GROWTH FACTOR (UNIT CONVERSION ONCE) ---
+        # The provider works in 1/Mpc: k = h k_h. Its interpolators reach
+        # from 0.99 times the smallest to 1.01 times the largest k read, and
+        # at least to kmax_boltzmann; beyond the wavenumbers that it computed,
+        # the provider continues P as a power law. Every spectrum becomes
+        # (Mpc/h)^3 by P_h = h^3 P. D(z) = sqrt(P(k_g, z)/P(k_g, 0)) at
+        # k_g = growth_k [1/Mpc], with P [nz, 1] from the grid query.
         physical_k_lin = little_h * self._power_k_h
         physical_k_eval = little_h * self._eval_k_h
         extrap_kmin = EXTRAP_LO_MARGIN * min(
@@ -709,6 +944,9 @@ class cudeft_pk(Theory):
                 )
 
         # --- 3. EVALUATE EFT SPECTRUM IN h-UNITS ---
+        # prepare refuses every P_EFT <= 0 (reject_nonpositive=True). The
+        # option reject_negative_pk chooses what happens then: return False,
+        # or let the error reach Cobaya.
         ct_values = self._extract_counterterms(params_values_dict)
         try:
             result = self._producer.prepare(
@@ -729,6 +967,10 @@ class cudeft_pk(Theory):
             raise
 
         # --- 4. CONVERT TO PHYSICAL UNITS FOR COBAYA CONSUMERS ---
+        # The interpolator of P_EFT in 1/Mpc and Mpc^3, with its power law
+        # down to min(1e-6/Mpc, 0.1 k_min) and up to max(250/Mpc, 10 k_max),
+        # k_min and k_max the ends of k_eval in 1/Mpc. The arrays of the
+        # product stay in h-units, and the metadata names both units.
         interp_kmin = min(
             DEFAULT_EXTRAP_KMIN_MPC,
             0.1 * float(physical_k_eval[0]),
@@ -762,6 +1004,8 @@ class cudeft_pk(Theory):
             "metadata": metadata,
         }
 
+        # baryon_suppression, if a block asked for it. A ratio that is not
+        # positive follows reject_negative_pk, as in stage 3.
         if self._provide_baryon_suppression:
             try:
                 state["baryon_suppression"] = self._compute_baryon_suppression(
@@ -778,11 +1022,30 @@ class cudeft_pk(Theory):
         return True
 
     def get_eft_matter_power(self):
-        """Return the current state's eft_matter_power dictionary."""
+        """Return the product eft_matter_power of the current point.
+
+        A block reaches it as provider.get_eft_matter_power(), or as
+        provider.get_result("eft_matter_power"), which gives the same dict
+        (the module docstring).
+
+        Returns:
+          the dict that calculate wrote into the current state of Cobaya.
+
+        Raises:
+          LoggedError of Cobaya if no point has been computed.
+        """
         return self.current_state["eft_matter_power"]
 
     def get_baryon_suppression(self):
-        """Return the current state's {z: S(k, z)} suppression dictionary."""
+        """Return the product baryon_suppression of the current point.
+
+        Returns:
+          the dict {z: S [len(k)]} of _compute_baryon_suppression.
+
+        Raises:
+          LoggedError of Cobaya if no point has been computed.
+          KeyError if no block requested baryon_suppression.
+        """
         return self.current_state["baryon_suppression"]
 
     def get_eft_Pk_interpolator(
@@ -790,17 +1053,23 @@ class cudeft_pk(Theory):
         extrap_kmin: float | None = None,  # optional lower continuation [1/Mpc]
         extrap_kmax: float | None = None,  # optional upper continuation [1/Mpc]
     ) -> PowerSpectrumInterpolator:
-        """Return the current EFT PowerSpectrumInterpolator (1/Mpc, Mpc^3).
+        """Return the interpolator of P_EFT, with other limits if asked.
+
+        With both limits None it returns the interpolator of the product.
+        Otherwise it builds a new one from the arrays of the product. A
+        limit left as None then gives no power law on its side, not the
+        limit of the interpolator of the product.
 
         Arguments:
-          extrap_kmin = optional override for the lower continuation limit
-                        [1/Mpc]. When both extrap_kmin and extrap_kmax are
-                        None, returns the state's prebuilt interpolator.
-          extrap_kmax = optional override for the upper continuation limit
-                        [1/Mpc].
+          extrap_kmin = the lower limit of the power law [1/Mpc], or None.
+          extrap_kmax = the upper limit of the power law [1/Mpc], or None.
 
         Returns:
-          PowerSpectrumInterpolator in physical Cobaya units (1/Mpc, Mpc^3).
+          a PowerSpectrumInterpolator in 1/Mpc and Mpc^3.
+
+        Raises:
+          ValueError for a limit that is not a finite number above 0.
+          LoggedError of Cobaya if no point has been computed.
         """
         bundle = self.current_state["eft_matter_power"]
         if extrap_kmin is None and extrap_kmax is None:
