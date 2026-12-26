@@ -130,10 +130,12 @@ $`\Omega_m`$ and [−5, 5] on $`a_1`$ and $`\eta_1`$, which a Fisher matrix igno
   model. It uses HMCode2020 with its own CAMB settings (`kmax=20` [1/Mpc],
   `k_per_logint=20`) and no intrinsic alignments, whatever the options say.
 - **Nuisance parameters.** Intrinsic alignments (IA) of galaxy shapes follow
-  the nonlinear alignment model (NLA): amplitude $`a_1`$, power law in
-  $`1 + z`$ of exponent $`\eta_1`$. A photo-z shift $`\Delta z_i`$ moves bin
-  $`i`$. A shear calibration bias multiplies $`\xi_\pm^{ij}`$ by
-  $`(1 + m_i)(1 + m_j)`$.
+  the nonlinear alignment model (NLA), with the amplitude
+  $`a_1 [(1 + z)/1.62]^{\eta_1}`$. `cosmolike-core` divides by $`1 + z_0`$
+  with the pivot $`z_0 = 0.62`$, so $`a_1`$ is the amplitude at $`z = 0.62`$;
+  the paper writes $`(1 + z)^{\eta_1}`$ and names no pivot.
+- A photo-z shift $`\Delta z_i`$ moves bin $`i`$. A shear calibration bias
+  multiplies $`\xi_\pm^{ij}`$ by $`(1 + m_i)(1 + m_j)`$.
 
 The fiducial model gives $`\sigma_8 = 0.82435`$ and $`S_8 = 0.86328`$, which
 `roman_eft_pca.py` prints in its first line of results.
@@ -176,6 +178,7 @@ The example follows the method of the paper with other tools at several steps
 | IR resummation | IR-resummed linear spectra inside the loop integrals | loops of the full and of the no-wiggle linear spectrum, with their difference damped (`ir_resum_piece`) |
 | Background counterterms | fitted at 899 cosmologies and 513 redshifts, then interpolated by a neural network | fitted at each cosmology that a derivative needs, on the redshift grid of the CAMB tables; the λ term of equation (7) links neighbors of that grid, so its effect depends on the spacing |
 | Priors of the PC amplitudes | fits to the simulations (Antilles among them) at the 899 cosmologies | fits to the 11 tables of `cosmolike-core`, without Antilles, at the fiducial model only |
+| Scale cuts | the angles above θ_UV, with θ_UV smaller for a larger k_UV and without sharp changes | the same two rules but no rule against sharp changes; a failure at the three largest angles does not move θ_UV ([UV–IR scale cuts](#fig5)) |
 | Prior on cosmology | Gaussian prior from the first acoustic peak of the CMB | none in `roman_eft_pca.py`; the convergence test puts priors on n_s, H_0 and Ω_b (Table 1) |
 | Error of S8 | MCMC over the Fisher-approximated likelihood; S8 from an approximation formula | the Fisher matrix itself; σ8 from the top-hat integral of the linear spectrum |
 
@@ -315,8 +318,8 @@ README), so another run need not repeat the last digits.
 # Fisher FoM convergence test <a name="fom_exercise"></a>
 
 Numerical noise in the derivatives of a Fisher forecast inflates its figure of
-merit. This section defines both and shows how the scripts measure the
-inflation.
+merit. This section defines both, and shows how the scripts measure the noise
+and predict the inflation from it.
 
 ## The Fisher matrix and the figure of merit <a name="fisher"></a>
 
@@ -459,9 +462,13 @@ different multipoles, which puts a step into the derivative.
 The test uses all 1080 entries, FKEM shear (the default) and HMCode2020.
 `refined_boost3` is `fisher` with `accuracy_boost=3.0`,
 `integration_accuracy=2`, `CAMBAccuracyBoost=2.5`, `CLAccuracyBoost=3.0`,
-`k_per_logint=75` and `kmax=22.5` [1/Mpc]. The FoM of $`(\Omega_m, 10^9 A_s)`$
-frees $`A_s`$, $`\Omega_m`$ and the nuisance parameters; that of
-$`(w_0, w_a)`$ frees all seven cosmological parameters.
+`k_per_logint=75` and `kmax=22.5` [1/Mpc].
+
+The FoM of $`(\Omega_m, 10^9 A_s)`$ frees $`A_s`$, $`\Omega_m`$ and the
+nuisance parameters ($`a_1`$, $`\eta_1`$, $`\Delta z_i`$ and $`m_i`$), and
+fixes $`n_s`$, $`H_0`$, $`\Omega_b`$, $`w_0`$ and $`w_a`$. That of
+$`(w_0, w_a)`$ frees these five as well: all seven cosmological parameters
+that Table 1 varies, and the nuisance parameters.
 
 **Table 3.** FoM convergence, with 12 threads. The step scale multiplies the
 steps of Table 1. "Sum" is the sum of equation (5); "Diff." is the absolute
@@ -524,7 +531,8 @@ removed side gets $`\ln P = -80`$. A bin passes the criterion of the paper if
 ```
 
 The scripts use $`\alpha = 0.01`$ ($`\alpha_{0.01}`$, conservative) and
-$`\alpha = 0.05`$ ($`\alpha_{0.05}`$, aggressive), with two more rules:
+$`\alpha = 0.05`$ ($`\alpha_{0.05}`$, aggressive). The code applies two more
+rules of the paper and one of its own:
 
 - **Large angles only.** The paper keeps the angles above
   $`\theta_\mathrm{UV}`$. In each row (one pair, $`\xi_+`$ or $`\xi_-`$, bins
@@ -532,14 +540,23 @@ $`\alpha = 0.05`$ ($`\alpha_{0.05}`$, aggressive), with two more rules:
   bin after the last failure among bins 0 to 11, or to 0 if they all pass.
   $`\theta_\mathrm{UV}`$ is the first passing bin at or above `first_keep`;
   the row keeps every bin from there to bin 14, and nothing if none passes.
-- **The three largest angles.** Bins 12 to 14 never set `first_keep`, so a
-  failure there is kept if it lies above $`\theta_\mathrm{UV}`$ (the code
-  comment: $`\xi_+`$ crosses zero there). A failure below it is dropped: if
-  bin 11 fails, `first_keep` is 12, and a failing bin 12 is skipped.
+- **The three largest angles** (a choice of this code, not of the paper).
+  Bins 12 to 14 never set `first_keep`, so a failure there is kept if it lies
+  above $`\theta_\mathrm{UV}`$. A failure below it is dropped: if bin 11
+  fails, `first_keep` is 12, and a failing bin 12 is skipped. The $`\xi_-`$
+  rows follow the same rule.
+- **Why this choice.** $`\xi_+`$ can cross zero at large angles. Near a zero
+  of $`\xi_+ = \xi_{+,\mathrm{IR}} + \xi_{+,\mathrm{UV}}`$ the two parts have
+  about the same size, so the ratio of equation (6) is near 1/2, above every
+  $`\alpha`$, however little power the UV modes carry.
 - **Example.** Failures at the bins 3, 7 and 13 keep the bins 8 to 14, bin 13
   included (the comment of `compute_uv_ir_scalecuts`).
 - **Monotonic in k_UV** (the rule of the paper). A bin is kept at one
-  $`k_\mathrm{UV}`$ only if the rule above keeps it at every larger one.
+  $`k_\mathrm{UV}`$ only if the rules above keep it at every larger one, so a
+  larger cut never keeps fewer entries.
+- **Sharp changes.** The paper also avoids sharp changes of
+  $`\theta_\mathrm{UV}`$ between close values of $`k_\mathrm{UV}`$. The code
+  has no such rule.
 
 ![Roman UV-IR angular scale cuts](figures/roman_scalecuts.png)
 

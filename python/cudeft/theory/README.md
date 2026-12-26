@@ -227,8 +227,8 @@ they work from the links.
 # The matter power spectrum block, cudeft_pk <a name="cudeft_pk"></a>
 
 At each point of parameter space, `cudeft_pk.calculate` runs the steps below.
-`EFTPowerProducer.prepare` of `cudeft_pk/model.py` does steps 2 to 7. Table 3
-gives the default of each option.
+`EFTPowerProducer.prepare` of `cudeft_pk/model.py` does steps 2 to 7 of this
+list. Table 3 gives the default of each option.
 
 1. Read from the provider $`H(z = 0)`$, $`\Omega_m`$, $`\Omega_b`$, $`n_s`$, the
    linear spectrum $`P_\mathrm{lin}(k, z)`$ of all matter, and the nonlinear
@@ -254,6 +254,12 @@ gives the default of each option.
    ([Two-level caching and negative-power rejection](#pk_cache)).
 8. Write the products (Table 2): the interpolator in 1/Mpc and Mpc³, the
    arrays in h/Mpc and (Mpc/h)³.
+
+**The stages of prepare.** The banners of `prepare` number seven stages of
+their own. Stage 1 checks the inputs, stage 2 is the loop cache (step 2 above
+on a miss), stage 3 the output cache, stage 4 steps 3 and 4, and stages 5 to 7
+steps 5 to 7. A comment of `model.py` that names a stage uses this numbering.
+A call whose output is in the output cache returns at stage 3.
 
 **The table of the linear spectrum.** `p_mm` reads $`P_\mathrm{lin}`$ up to
 $`k + 2\Lambda`$ at two loops, so the block reads $`P_\mathrm{lin}(k, 0)`$ on
@@ -609,7 +615,7 @@ matter alone. `fit_background_counterterms` of `ir_resummation.py` minimizes
 
 - MPS stands for matter power spectrum. $`P_\mathrm{EFT}`$ here has
   $`\vec{c} = \vec{c}_\mathrm{bg}`$. The $`k_j`$ are the wavenumbers of the
-  loops. $`k_\mathrm{fit}`$ = `k_fit_z0` is the limit at $`z = 0`$: by default
+  results. $`k_\mathrm{fit}`$ = `k_fit_z0` is the limit at $`z = 0`$: by default
   0.15 h/Mpc at one loop and 0.70 h/Mpc at two loops, the choices of the paper.
 - $`k_\mathrm{min}`$ = 0.01 h/Mpc is a choice of the block; the sum of the
   paper has no lower limit.
@@ -655,7 +661,7 @@ entry of the state.
 | --- | --- | --- |
 | `Pk_interpolator` | k in 1/Mpc, P in Mpc³ | P_EFT(z, k): a `PowerSpectrumInterpolator` of `cudeft_pk/model.py` with the methods `.P(z, k)` and `.logP(z, k)` of Cobaya's interpolator, not a subclass of it |
 | `z` | [nz] | the redshifts of the grid |
-| `k_h` | [eval_nk], h/Mpc | the wavenumbers of the loops |
+| `k_h` | [eval_nk], h/Mpc | the wavenumbers of the results |
 | `p_eft` | [nz, eval_nk], (Mpc/h)³ | P of equation (5): P_EFT, and above k_UV/D(z) the UV completion when `k_uv` is set |
 | `p_linear` | [nz, eval_nk], (Mpc/h)³ | P_lin of the provider, without IR resummation |
 | `growth` | [nz] | D(z) |
@@ -663,11 +669,11 @@ entry of the state.
 | `metadata` | dictionary | the settings, `sigma2_0`, the hits of the caches, the SHA-256 digests, h and the units |
 
 **The interpolator.** A cubic spline of $`\ln P`$ in $`z`$ and $`\ln k`$ on the
-grid of the block. Outside the wavenumbers of the loops, $`\ln P`$ continues as a
-straight line in $`\ln k`$, a power law, down to the smaller of $`10^{-6}`$/Mpc
-and $`0.1\, h`$ `eval_kmin`, and up to the larger of 250/Mpc and $`10\, h`$
-`eval_kmax`. A redshift outside [0, `zmax`] raises a ValueError. With arrays
-`z` and `k`, `.P(z, k)` returns the grid [len(z), len(k)].
+grid of the block. Outside the wavenumbers of the results, $`\ln P`$ continues
+as a straight line in $`\ln k`$, a power law, down to the smaller of
+$`10^{-6}`$/Mpc and $`0.1\, h`$ `eval_kmin`, and up to the larger of 250/Mpc
+and $`10\, h`$ `eval_kmax`. A redshift outside [0, `zmax`] raises a ValueError.
+With arrays `z` and `k`, `.P(z, k)` returns the grid [len(z), len(k)].
 
 **`baryon_suppression`.** The product that Cocoa's likelihoods multiply into
 their nonlinear spectrum
@@ -714,7 +720,7 @@ Table 3 lists the YAML options of `cudeft_pk`, in YAML spelling.
 | `k_nl` | `1.0` | the pivot k_NL [h/Mpc] |
 | `zmax`, `nz` | `4.5`, `64` | the grid of redshifts: nz points from 0 to zmax, evenly spaced; nz at least 4 |
 | `power_nk` | `512` | the rows of the table of P_lin(k, 0), at least 4 |
-| `eval_nk`, `eval_kmin`, `eval_kmax` | `96`, `0.001`, `5.0` | the wavenumbers of the loops [h/Mpc], evenly spaced in ln k; eval_nk at least 4 |
+| `eval_nk`, `eval_kmin`, `eval_kmax` | `96`, `0.001`, `5.0` | the wavenumbers of the results [h/Mpc], evenly spaced in ln k; eval_nk at least 4 |
 | `kmax_boltzmann` | `10.0` | k_max of the provider [1/Mpc] |
 | `growth_k` | `0.05` | the wavenumber of D(z) [1/Mpc] |
 | `use_emulator` | `0` | 0: CAMB; 2: EMUL2 ([FAQ: How do the blocks work with EMUL2 instead of CAMB?](#faq_emul2)) |
@@ -745,7 +751,7 @@ that result. Each cache holds at most 8 entries; when it is full, the entry
 used least recently leaves it (LRU).
 
 1. **The loop cache.** Its key covers the bytes of the table of $`k`$, of
-   $`P_\mathrm{lin}(k, 0)`$ and of the wavenumbers of the loops, and the
+   $`P_\mathrm{lin}(k, 0)`$ and of the wavenumbers of the results, and the
    settings of the loops. With IR resummation they include its settings and the
    four parameters of the smooth fit of arXiv:astro-ph/9709112. It keeps the
    results of `cudeft.p_mm` at $`z = 0`$, from $`P_\mathrm{lin}`$ and, with IR
@@ -1065,9 +1071,12 @@ the blocks, and what they leave out:
 - No test runs `reject_negative_pk`, `get_eft_Pk_interpolator`, the loading of
   `pca_basis_file`, `growth_mode: evolving` inside Cobaya, or the routes
   `class:` and the Cocoa links; the tests give the classes with `external`.
-- `cudeft_bispectrum`: the tests compare the table with `b_mmm` only in the
-  first region, and check only that the second region, at least three quarters
-  of a default slice, gives finite values.
+- `cudeft_bispectrum`: the tests compare the table with `b_mmm` only in a box
+  of the first region. On the whole grid of a test, which includes the second
+  region (at least three quarters of a default slice), they check that the
+  values are finite, grow by $`4 \ln D(z)`$ in $`z`$ and by $`2 \ln 1.25`$ for
+  $`1.25\, P_\mathrm{lin}`$, agree between the two growth modes, and repeat
+  their bits for the same inputs.
 
 # Appendices about the theory blocks <a name="appendix_theory"></a>
 
@@ -1163,7 +1172,9 @@ terms $`\pm v/(2u)`$ cancel into $`(v/2u)\, P_s (P_m - P_\ell)`$, which
 equation (14) writes with $`e^{\Delta} - 1`$.
 
 The comments of `_triangle_geometry` and `_eval_corner_chunk` give the other
-steps. The tests check only that the second region gives finite values
+steps. No test compares the second region with `b_mmm`: the tests check that
+its values are finite, follow the scaling with $`D(z)`$ and
+$`P_\mathrm{lin}`$, agree between the two growth modes, and repeat their bits
 ([Verification tests](#tests)).
 
 ## :interrobang: FAQ: How do the blocks work with EMUL2 instead of CAMB? <a name="faq_emul2"></a>

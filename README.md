@@ -106,7 +106,8 @@ kind; `cudeft` computes it up to one loop.
 The package has two functions that compute:
 
 - `cudeft.p_mm` computes the power spectrum terms: one loop (`"1"`), two loops
-  (`"2"`), and the shape `"quad"` of a counterterm;
+  (`"2"`), and the term `"quad"`, which, times $`k^2`$ and a free coefficient,
+  is a counterterm of two loops;
 - `cudeft.b_mmm` computes the bispectrum terms: tree level (`"0"`), one loop
   (`"1"`), and the shapes of four counterterms.
 
@@ -326,10 +327,10 @@ boost_2loop = table[:, 6]   # (P_lin + P_1loop + P_2loop)/P_lin at z = 0.5
 ```
 
 The ratios contain no counterterm. A fit adds them, for example
-$`c\,k^2 P_\mathrm{lin}`$ with a free coefficient $`c`$, and a coefficient times
-`P_quad`, with coefficients from simulations or data. The column `P_quad` holds
-the term `"quad"` of `p_mm`, which is $`2 P_\text{quad}`$ in the notation of
-source/README.md, equation (7).
+$`c\,k^2 P_\mathrm{lin}`$ with a free coefficient $`c`$, and a coefficient
+times $`k^2`$ times `P_quad`, with coefficients from simulations or data. The
+column `P_quad` holds the term `"quad"` of `p_mm`, which is
+$`2 P_\text{quad}`$ in the notation of source/README.md, equation (7).
 
 [python/examples/README.md](python/examples/README.md) explains the program
 step by step.
@@ -393,9 +394,12 @@ order with F₃. P_i is P_lin(k_i).
 | `b_mmm` | `"1"` | one loop, B222 + B321a + B321b + B411 | 3 |
 | `b_mmm` | `"soundspeed"`, `"quad1"`, `"quad2"`, `"quad3"` | shapes of the counterterms | none |
 
-The loop terms are computed at the redshift of the input spectrum. The
-shapes `"quad"`, `"soundspeed"` and `"quad1"` to `"quad3"` come without their
-coefficients, which a fit determines.
+The loop terms are computed at the redshift of the input spectrum. The term
+`"quad"` and the shapes `"soundspeed"` and `"quad1"` to `"quad3"` come without
+their coefficients, which a fit determines. The term `"quad"` also comes
+without its factor $`k^2`$: the counterterm is a coefficient times $`k^2`$
+times the term (equation (7) of [source/README.md](source/README.md#one_loop)).
+The shapes of `b_mmm` contain their powers of $`k`$.
 
 The sections [The power spectrum at one loop](source/README.md#one_loop),
 [The power spectrum at two loops](source/README.md#two_loops) and
@@ -642,7 +646,7 @@ e = \max_k \frac{\max\left( \lvert \Delta P_\text{1-loop} + \Delta P_\text{2-loo
 
 where $`\Delta`$ is the candidate minus the reference, quad is the term `"quad"`
 of `p_mm`, and $`k`$ runs over the 31 wavenumbers of the main example, from
-0.005 to 0.5 h/Mpc, at $`z = 0`$. The shape quad enters on its own, because a fit
+0.005 to 0.5 h/Mpc, at $`z = 0`$. The term quad enters on its own, because a fit
 gives it its own coefficient.
 
 The scale is the nonlinear spectrum, because the loops with their counterterms
@@ -707,9 +711,13 @@ the error of CAMB. The linear spectrum is added to
 $`\Delta P_\text{1-loop}`$ in equation (3), because CAMB changes it too.
 
 `k_per_logint` is the number of wavenumbers per unit of $`\ln k`$ at which CAMB
-computes the spectrum, and `AccuracyBoost` makes the steps of CAMB in time and
-in $`k`$ denser. With `AccuracyBoost=1.05` and `k_per_logint=10` the error
-reaches 1.5%, and with 20 or 50 it is still 0.16% or 0.17%. `AccuracyBoost=1.5` with
+computes the spectrum. `AccuracyBoost` raises the accuracy of CAMB, for
+example the density of its time steps. With `k_per_logint` above 0, these
+wavenumbers do not depend on it
+([camb_spectrum.py](python/examples/camb_spectrum.py)).
+
+With `AccuracyBoost=1.05` and `k_per_logint=10` the error reaches 1.5%, and
+with 20 or 50 it is still 0.16% or 0.17%. `AccuracyBoost=1.5` with
 `k_per_logint=50` then brings it to 0.03%
 ([candidates.txt](tests/settings/candidates.txt)).
 
@@ -1411,9 +1419,14 @@ adds 4 or 16 samples of a round
 - **NumPy.** The package is built for NumPy 1. A later `pip install` of another
   package that upgrades NumPy to version 2 breaks it: install `cudeft` again, or
   keep NumPy below 2.
-- **GPU digits.** The GPU adds its samples in an order that changes from run to run.
-  Its results change too: by more than rounding, because the sums also move the
-  importance grid, but by much less than the requested error.
+- **GPU digits.** The GPU adds its samples, and the weights of the cells of
+  the importance grid, in an order that changes from run to run. The weights
+  move the edges of the grid, and with them the samples. For the power
+  spectrum, the sums of each of the first rounds, which adapt the grid, also
+  set how much each wavenumber counts when the next round adapts it.
+
+  So the results change by more than rounding, but by much less than the
+  requested error ([Reproducibility](source/cuda/README.md#reproducible)).
 - **Processes.** Do not copy the Python process with `fork`, the default of
   `multiprocessing` on Linux, after a first call. After a call on the
   processor, the threads of OpenMP do not survive the copy, and the first call

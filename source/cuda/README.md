@@ -700,10 +700,14 @@ request that the checks accept, whatever the cutoff
 ([structs_cuda.h](structs_cuda.h), the comment of `RANGE_MARGIN`).
 
 **Inner points.** At an inner point the 32-bit and the 64-bit $`\ln q`$ differ
-by up to about $`L\,(dx/du)\, 2^{-24}`$: $`4.9 \times 10^{-5}`$ for $`L = 12.9`$
-($`\Lambda = 10`$ h/Mpc). This matters for the test at each wavenumber
-(`sample_value_float`), which has no margin. A difference there is a
-difference of the two values of the point, which the correction measures.
+by up to about $`L\,(dx/du)\, 2^{-24} \approx 3.8 \times 10^{-6} L`$:
+$`4.9 \times 10^{-5}`$ for $`L = 12.9`$ ($`\Lambda = 10`$ h/Mpc), and
+$`2.3 \times 10^{-4}`$, more than the margin, for the largest $`L`$ that the
+checks accept, 60.6.
+
+This matters for the test at each wavenumber (`sample_value_float`), which has
+no margin. A difference there is a difference of the two values of the point,
+which the correction measures.
 
 ## The 64-bit correction <a name="correction"></a>
 
@@ -1079,8 +1083,12 @@ text of a message about the device.
   `"quad"` and `"2"` of `p_mm`, and `"1"` of `b_mmm`. Each case computes the
   rows of `tests/data/reference.txt` with `device="gpu"` and compares them with
   the reference values.
-- `test_squeezed_triangle_on_the_gpu`: a triangle with one short side, whose
-  samples are mostly hard, on both devices.
+- `test_squeezed_triangle_on_the_gpu`: the triangle $`k_1 = 0.1`$ h/Mpc,
+  $`k_2 = 10^{-3}`$ h/Mpc at the angle 2 rad, on both devices. On a GPU that
+  is slow in 64 bits, every sample with $`q > 200\, k_2 = 0.2`$ h/Mpc is hard,
+  because $`k_2`$ is the shortest side (`HARD_MAX_Q_SHORT`). The other
+  `HARD_*` limits add their own hard samples
+  ([The hard samples and their list](#hard)).
 
 The section [The GPU](../../tests/README.md#gpu) of tests/README.md explains
 both tests and their limits.

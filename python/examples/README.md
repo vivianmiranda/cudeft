@@ -62,9 +62,9 @@ orders of the two densities that they correlate.
   counterterms: shapes in $`k`$ with free coefficients, which an analysis fits
   to data.
 
-`cudeft.p_mm` computes the loop terms, and the shape `"quad"` of a
-counterterm. The [Overview](../../README.md#overview) of the main README
-explains the terms.
+`cudeft.p_mm` computes the loop terms, and the shape `"quad"`: a free
+coefficient times $`k^2`$ times this shape is a counterterm. The
+[Overview](../../README.md#overview) of the main README explains the terms.
 
 The folder holds two programs and one subfolder:
 
@@ -337,8 +337,9 @@ timing. The arguments:
   ($`\ln P_\mathrm{lin}`$ at $`z = 0`$, $`\ln k`$ of its rows), the cutoff and
   the term;
 - the terms are `"1"`, $`P_{22} + P_{13}`$; `"quad"`, $`P_{22}`$ with one
-  $`F_2`$ replaced by 1, the shape of a counterterm; and `"2"`, the two-loop
-  term $`P_{15} + P_{24} + P_{33a} + P_{33b}`$ (source/README.md, sections
+  $`F_2`$ replaced by 1, which times $`k^2`$ and a free coefficient is a
+  counterterm; and `"2"`, the two-loop term
+  $`P_{15} + P_{24} + P_{33a} + P_{33b}`$ (source/README.md, sections
   [The power spectrum at one loop](../../source/README.md#one_loop) and
   [The power spectrum at two loops](../../source/README.md#two_loops));
 - `epsrel`, `epsabs` and `n_calls` are not given, so `p_mm` takes its
@@ -411,16 +412,16 @@ in the folder `matter_boost_tables`. Each has a header line that starts with
 | 6 | `boost_2loop` | (P_lin + P_1loop + P_2loop)/P_lin |
 | 7 | `boost_hmcode` | P_HMCode2020/P_lin |
 
-**No counterterm.** The boosts of columns 5 and 6 contain no counterterm.
-The shape quad is multiplied by a counterterm coefficient, so the program
-writes it into column 3 but leaves it out of the boosts. The loops contain
-no IR resummation, the damping of the baryon acoustic oscillations by
-large-scale flows ([IR resummation](../cudeft/theory/README.md#ir_resummation)
+**No counterterm.** The boosts of columns 5 and 6 contain no counterterm. The
+counterterm of quad is a free coefficient times $`k^2`$ times the shape, so
+the program writes the shape into column 3 but leaves it out of the boosts.
+The loops contain no IR resummation, the damping of the baryon acoustic
+oscillations by large-scale flows ([IR resummation](../cudeft/theory/README.md#ir_resummation)
 of python/cudeft/theory/README.md).
 
 A likelihood adds the counterterms with coefficients from simulations or
 data, for example $`c\, k^2 P_\mathrm{lin}`$ with a free coefficient $`c`$,
-and a coefficient times column 3
+and a coefficient times $`k^2`$ times column 3
 ([Running the main example: the matter power spectrum at two loops](../../README.md#main_example)
 of the main README).
 

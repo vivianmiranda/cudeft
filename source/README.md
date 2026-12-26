@@ -984,8 +984,9 @@ by zero at a sample where two momenta cancel, such as
 $`\mathbf{r}_1 = \hat{\mathbf{k}}`$ in $`\hat{\mathbf{k}} - \mathbf{r}_1`$.
 
 One exception: a single momentum that enters a split as one leg (`add_single`)
-keeps $`F = G = 1`$, and only its inverse becomes 0. The header of
-[spt_kernels.h](spt_kernels.h) (Zero lengths) says when this can happen.
+keeps $`F = G = 1`$, and only its inverse becomes 0. The paragraph "The single
+momentum of add_single" of the header of [spt_kernels.h](spt_kernels.h) says
+when this can happen.
 
 **No if on a number.** The code computes both alternatives of every choice and
 keeps one with `IF_LARGER`, because the lanes of a vector can need different
@@ -1476,8 +1477,8 @@ them as well.
 | split | a way to divide a group into two smaller groups; the kernels of a group are a sum over its splits | [spt_kernels.h](spt_kernels.h), equation (3) |
 | lane | one of the numbers that a vector holds side by side: a `v4d` holds four 64-bit numbers, a `v8f` eight 32-bit numbers | [kernel_types.h](kernel_types.h) |
 | block | 256 samples that the processor computes together | `LOOP_BLOCK`, `add_samples` |
-| hard sample | a two-loop sample whose kernels lose too many digits in 32 bits, so that it needs 64 bits | `which_need_64_bits` |
-| active | an integral whose error is still above its allowed error, or, on the processor, whose value and error are both 0 so far | `integrate` |
+| hard sample | a sample whose kernels lose too many digits in 32 bits, so that it needs 64 bits: at two loops on the processor; at two loops and for the bispectrum on the GPU, with other limits ([The hard samples and their list](cuda/README.md#hard)) | `which_need_64_bits`; on the GPU `is_hard`, `bispectrum_value_float` |
+| active | an integral whose error is still above its allowed error, or that no sample has reached yet: on the processor, its value and error are both 0; on the GPU, for the power spectrum, its error is 0 and no sample of replicate 0 was nonzero in the round. The GPU bispectrum has no such test | `integrate`; on the GPU `finish_round` |
 
 The GPU code uses lane and block, and also the word grid, in their sense of GPU
 programming ([The words of GPU programming](cuda/README.md#words)).
@@ -1610,14 +1611,23 @@ integrals from `active`.
 - `cudeft.p_mm` and `cudeft.b_mmm` copy every input into a new contiguous 64-bit
   NumPy array (`np.array(..., copy=True)`), so the caller's arrays never change and
   may have any layout.
-- CARMA 0.7.0 lends the memory of an input array to an Armadillo vector
-  without a copy if the array is aligned and contiguous, as these copies are.
-  The C code reads the vectors through their pointers.
-- An input of at most 16 numbers is copied all the same: CARMA moves the
-  borrowing vector into its result, and Armadillo copies a vector of at most 16
-  numbers into the object itself.
-- The result is an Armadillo vector. CARMA hands its memory to a NumPy array; a
-  vector of at most 16 numbers is copied instead.
+- CARMA 0.7.0 lends the memory of an aligned, contiguous input array to an
+  Armadillo vector without a copy. These copies are such arrays, so every
+  input of more than 16 numbers is lent. The C code reads the vectors through
+  their pointers.
+- An input of at most 16 numbers is copied, not lent: CARMA moves the
+  borrowing vector into the argument of the call, and Armadillo copies a
+  vector of at most 16 numbers into the object itself.
+- CARMA lends no other array. It copies an array that owns its memory and can
+  be written, and swaps the copy into that array object. It refuses a strided
+  view such as `x[::2]`, which does not own its memory, with a
+  `ConversionError`, which reaches Python as a `RuntimeError`
+  (`swap_copy_array` of CARMA). The fresh copies never meet these cases.
+- The result is an Armadillo vector, and its memory does not pass to NumPy.
+  CARMA moves the vector into another one that it allocates on the heap, and
+  the NumPy array shows its memory without a copy. The array holds a capsule,
+  a small Python object with the address of this vector, which deletes the
+  vector when the array is freed.
 - `cudeft.p_mm` and `cudeft.b_mmm` return a copy owned by NumPy. While Python
   exits, the functions that free the memory of a CARMA array are gone, and such
   an array of more than 16 numbers that is still alive then crashes the exit

@@ -81,9 +81,9 @@ explains the last three files.
 **The tests of the engine.** `test_cudeft.py` tests the two functions of the
 package. `p_mm` computes one term of the matter power spectrum: `"1"`, the
 one-loop spectrum $`P_{22} + P_{13}`$; `"2"`, the two-loop spectrum; and
-`"quad"`, the shape of a counterterm. `b_mmm` computes one term of the matter
-bispectrum: `"0"`, the tree level; `"1"`, the one loop; and the four shapes of
-its counterterms.
+`"quad"`, a shape that times $`k^2`$ and a free coefficient is a counterterm.
+`b_mmm` computes one term of the matter bispectrum: `"0"`, the tree level;
+`"1"`, the one loop; and the four shapes of its counterterms.
 
 $`P_{22}`$ is the one-loop integral with two kernels $`F_2`$ of second order,
 and $`P_{13}`$ the one with one kernel $`F_3`$ of third order
@@ -587,8 +587,8 @@ integrals, and the defaults.
   `n_calls=20000000` for the term `"2"` of `p_mm`, and the bits of
   `n_calls=100000` for `"1"`, `"quad"` and `b_mmm`; and a given `n_calls`
   changes the limit of samples.
-- How: each call sets `epsabs=0` and asks for an error that the largest number
-  of samples decides. `"2"` at $`k = 0.3`$ h/Mpc with `epsrel=1e-3` must give
+- How: each call sets `epsabs=0`, so the relative error alone decides when an
+  integral is finished. `"2"` at $`k = 0.3`$ h/Mpc with `epsrel=1e-3` must give
   the bits of `n_calls=20000000` and other bits than `n_calls=1000000`, which
   stops it before its error.
 - `"1"` and `"quad"` at $`k = 0.1`$ h/Mpc with `epsrel=1e-6`, and the
@@ -601,6 +601,10 @@ integrals, and the defaults.
   n_calls not change a small request?). So 300,000 and 600,000 raise the
   limit, but every value up to these bounds gives the bits of 100,000, and the
   test cannot tell 100,000 from them.
+- The term `"2"`. The goals of the rounds do not depend on `n_calls` below the
+  limit (`cudeft_next_goal` of `source/batch.c`). If `"2"` reaches its error
+  before the limit of `n_calls=20000000`, every `n_calls` that lets it finish
+  gives the same bits, and the test cannot tell 20,000,000 from them either.
 - `test_defaults_are_the_chosen_settings` checks the 20,000,000 of `"2"` and the
   100,000 of `b_mmm` exactly. No test checks the 100,000 of `"1"` and `"quad"`
   exactly.
@@ -638,18 +642,37 @@ integrals, and the defaults.
   `b_mmm` have no integral and always run on the processor. The test runs only
   if `cudeft.has_gpu()` is `True`: the package has CUDA code and CUDA finds a
   GPU ([FAQ: Why does pytest skip some tests?](#skipped)).
-- The GPU adds its sums in an order that changes from run to run, so its last
-  digits change as well. These changes are far below limit (2).
+- The GPU adds its sums in an order that changes from run to run. The edges of
+  its importance grid, the map that places the samples where the integrand is
+  large, then change in their last bits and can move a sample into another
+  cell. So the results change from run to run by more than rounding, but far
+  below limit (2) ([source/cuda/README.md](../source/cuda/README.md#reproducible),
+  section Reproducibility).
 
 **`test_squeezed_triangle_on_the_gpu`**
 
-- What it proves: the GPU is as accurate as the processor for a triangle with
-  one short side, here $`k_1 = 0.1`$ and $`k_2 = 0.001`$ h/Mpc.
-- How: `b_mmm` of the term `"1"` on both devices must agree within
-  $`2 \times 10^{-3}`$. Most samples of this triangle are **hard**: their
-  kernels cancel to a tiny rest, and 32-bit numbers lose all their digits there
-  ([source/cuda/README.md](../source/cuda/README.md#hard), section The hard
-  samples and their list).
+- What it proves: the GPU agrees with the processor within
+  $`2 \times 10^{-3}`$ relative for a triangle with one short side, here
+  $`k_1 = 0.1`$ and $`k_2 = 0.001`$ h/Mpc at the angle 2 rad. A smaller bias
+  passes unseen.
+- How: `b_mmm` of the term `"1"`, with `epsabs=0` and the other defaults, on
+  both devices.
+- The **hard** samples. A GPU that is slow in 64 bits computes the main rounds
+  in 32 bits, except the hard samples and the correction points, which go to
+  64 bits ([source/cuda/README.md](../source/cuda/README.md#hard), section The
+  hard samples and their list). A correction point is an easy point whose
+  number is a multiple of 64. The kernels of a hard sample cancel to a tiny
+  rest, and 32-bit numbers can lose all their digits there.
+- The limits, in `source/cuda/structs_cuda.h`. With $`k_\mathrm{min}`$ and
+  $`k_\mathrm{max}`$ the shortest and the longest side, a loop momentum $`q`$
+  is hard if $`q < 0.015\, k_\mathrm{min}`$ or $`q > 45\, k_\mathrm{max}`$
+  (`HARD_MIN_Q`, `HARD_MAX_Q`), or if $`q > 200\, k_\mathrm{min}`$
+  (`HARD_MAX_Q_SHORT`).
+- It is also hard if a squared length $`|\mathbf{k}_i \pm \mathbf{q}|^2`$ lies
+  below $`5 \times 10^{-5} \max(q^2, k_\mathrm{max}^2)`$ (`HARD_MIN_SIDE2`).
+- Here $`k_\mathrm{min} = 10^{-3}`$ h/Mpc, so every sample with
+  $`q > 0.2`$ h/Mpc is hard. On a GPU that is fast in 64 bits, every sample
+  is computed in 64 bits, and the limits play no part.
 
 # The tests of the theory blocks and of the Roman helpers <a name="theory_tests"></a>
 
@@ -732,14 +755,16 @@ formulas for $`D(z)`$ and $`P_\mathrm{UV}`$.
     output cache with a positive value, so the caller got a copy;
   - B, `c_s1_sq` = 0.05: a hit of the loop cache, because the loops do not
     depend on the counterterm, a miss of the output cache, and other values;
-  - A again: the bits of the second A. The output cache holds 8 entries, so
-    A is still kept, but the test does not read `output_cache_hit` at this
-    step;
+  - A again: the bits of the second A. The output cache holds up to 8
+    entries, so this call should be a hit, but the test does not read
+    `output_cache_hit` at this step. A new calculation from the loops of the
+    loop cache would give the same bits;
   - `c_s1_sq` = 500 makes the spectrum negative, and `prepare` must raise
     `NonPositivePowerError`, a `ValueError` with which a sampler can reject
     the point.
-- What it does not cover: the second and the last A are copies of one kept
-  result, so no step compares a kept result with a new calculation.
+- What it does not cover: the second A is a copy of the kept first A, and
+  the test does not show whether the last A is a copy or a new calculation.
+  It checks the sign of the spectra, not their values.
 
 **`test_eft_power_producer_2loop_spline_and_pca`**
 
@@ -836,9 +861,12 @@ The first two tests need NumPy and `cudeft` only.
   last result only, so it computes A anew, but the test does not check it.
 - Nor `b_mmm` itself: the producer calls `b_mmm` for these 315 triangles, so
   the check tests the triangles, their angles and the layout of the table.
-- Nor the values of the other points of the grid, of which it checks only that
-  they are finite. Some of them also go to `b_mmm`, outside the box of the
-  check. The producer computes the rest with a formula in logarithms.
+- Nor the other points of the grid against `b_mmm`. There the test checks
+  that the values are finite, that they follow the two rules of scale above
+  ($`4 \ln D(z)`$ in $`z`$, and $`2 \ln 1.25`$ for $`1.25\, P_\mathrm{lin}`$),
+  and that the last A repeats their bits. Some of them also go to `b_mmm`,
+  outside the box of the check. The producer computes the rest with a
+  formula in logarithms.
 - These are the triangles with $`u < 10^{-4}`$, a short side of $`10^{-5}`$
   h/Mpc or less, a side with $`|\ln k| > 40`$, or $`\ln P`$ outside
   [−300, 48]
@@ -956,11 +984,13 @@ helpers of `python/examples/roman_eft/roman_eft_common.py`.
   adds on average $`a_j = (130/144)(\hat\sigma_j/s_j)^2`$ to $`F_{jj}`$. The
   factor $`130/144 = (1 + 64 + 64 + 1)/12^2`$ comes from the weights of the
   derivative (next test).
-- The criterion. To first order the FoM rises by
+- The estimate. To first order the FoM rises by
   $`\delta \ln \mathrm{FoM} \approx \frac{1}{2} \sum_j R_j^2 a_j \sigma_j^2`$,
-  where $`R_j^2`$, from 0 to 1, is the share of the variance of parameter
-  $`j`$ that the pair explains. The criterion asks for
-  $`\sum_j R_j^2 a_j \sigma_j^2 < 10^{-2}`$: equation (5) of the Roman README
+  equation (5) of the Roman README, where $`R_j^2`$, from 0 to 1, is the
+  share of the variance of parameter $`j`$ that the pair explains.
+- The criterion asks for $`\sum_j R_j^2 a_j \sigma_j^2 < 10^{-2}`$, a
+  predicted inflation below 0.5%: the limit that the Roman README states after
+  its equation (5)
   ([Estimating derivative noise and FoM inflation](../python/examples/roman_eft/README.md#fom_math)).
 - What it proves: for 4 parameters with the pair $`(w_0, w_a)`$, named `w` and
   `wa` in the test, the first-order estimate equals the exact
@@ -1159,8 +1189,12 @@ main README explains the choice.
   Time (LSST Y1), times priors from Planck (widened five times) and from
   big-bang nucleosynthesis, gives a Gaussian posterior of five parameters.
 - Its 95% region is the ellipsoid that holds 95% of the probability.
-  `region.py` draws 100 cosmologies of this region and 25 broad ones from the
-  whole range of the priors. It needs NumPy only.
+  `region.py` draws 100 cosmologies of this region. It needs NumPy only.
+- It also draws broad cosmologies: `As_1e9`, `ns`, `H0` and `omegam` uniform
+  in the range of the priors of the analysis, and $`\Omega_b h^2`$ from the
+  Gaussian prior of big-bang nucleosynthesis. `mcmc_settings.py` keeps the
+  first 25 whose $`\sigma_8`$, the standard deviation of the linear density
+  contrast in spheres of radius 8 Mpc/h at $`z = 0`$, lies from 0.6 to 1.0.
 - [fisher_lsst_y1.txt](settings/fisher_lsst_y1.txt) is the forecast of LSST
   Y1: for `As_1e9`, `ns`, `H0`, `omegab` and `omegam`, the center, the range of
   the priors of the analysis, and the covariance, from the inverse of a Fisher
@@ -1189,8 +1223,9 @@ main README explains the choice.
 ## :interrobang: FAQ: Can a test fail by chance? <a name="chance"></a>
 
 On one installation, no. The seeds are fixed, so each run on the processor
-computes the same numbers, and a failure repeats in every run. The last digits
-of the GPU change from run to run, but far below every limit.
+computes the same numbers, and a failure repeats in every run. The results of
+the GPU change from run to run by more than rounding, but far below every
+limit ([The GPU](#gpu)).
 
 A failure by chance needs a new draw of samples. A change of the code draws
 new samples if it moves the lattice, the importance grid, the rounds or the
