@@ -163,7 +163,7 @@ python -m pytest tests
 ```
 
 The last line counts the tests that passed and those that pytest skipped. No
-test may fail. Without a GPU, pytest skips the four GPU tests.
+test may fail. Without a GPU, pytest skips the five GPU tests.
 
 The tests compare the one-loop results with a direct quadrature of the textbook
 formulas, the tree-level bispectrum with its formula, and every term with
@@ -432,13 +432,17 @@ $`1/\sqrt{N}`$. An importance grid puts more samples where the integrand is larg
 
 # Known limits <a name="limits"></a>
 
-- **Even rows.** The linear spectrum must have equal steps in $`\ln k`$. The code
-  uses the first and the last value of `log_klin` and the number of rows, and does
-  not check the rows between them: an uneven table gives wrong numbers without an
-  error.
-- **No error and no warning.** The functions return the values, not their errors.
+- **Even rows.** The linear spectrum must have equal steps in $`\ln k`$, within
+  0.1% of a step. The code refuses another table: interpolate it first.
+- **No errors, one warning.** The functions return the values, not their errors.
   An integral that does not reach the requested error before the largest number of
-  samples comes back without a warning.
+  samples returns the value it has, and one line on the standard error stream
+  counts such integrals of the call. Triangles with one very short side need the
+  most samples.
+- **Spectra without a turnover.** At two loops, the error estimate can be too small
+  if $`P_\mathrm{lin}`$ does not fall towards $`k = 0`$, such as a power law
+  $`k^n`$ with $`n \le 0`$: a few samples at small loop momenta then carry most of
+  the scatter. The spectrum of cold dark matter falls as $`k`$ there.
 - **`n_calls`.** It is not a number of samples. It sets the cap of the samples of
   each integral, summed over the 16 replicates: $`64\,n_\mathrm{calls}`$ for one
   loop, quad and the bispectrum, $`32\,n_\mathrm{calls}`$ for two loops, but at
@@ -448,8 +452,9 @@ $`1/\sqrt{N}`$. An importance grid puts more samples where the integrand is larg
 - **NumPy.** The package is built for NumPy 1. A later `pip install` of another
   package that upgrades NumPy to version 2 breaks it: install `cudeft` again, or
   keep NumPy below 2.
-- **GPU digits.** The GPU adds its samples in an order that changes from run to run,
-  so its last digits change too, within the errors.
+- **GPU digits.** The GPU adds its samples in an order that changes from run to run.
+  Its results change too: by more than rounding, because the sums also move the
+  importance grid, but by much less than the requested error.
 - **Several GPUs.** `p_mm` spreads its buckets over all GPUs that CUDA shows, and
   `b_mmm` uses the first one. The code was tested with one GPU only.
 - **Processors.** On x86 processors, the build uses the AVX2 instructions
@@ -694,8 +699,7 @@ export CUDACXX=/usr/local/cuda/bin/nvcc
 The C code checks every number of a request. When a check fails, it writes one line
 to the standard error stream (stderr), and Python raises a `ValueError`. In a
 terminal, the line appears just above the traceback. It starts with the date and the
-time, the word `error` (which the exception calls "ERROR"), and the place in the C
-code, and it ends with the reason.
+time, the word `error`, and the place in the C code, and it ends with the reason.
 
 For example, `lambda_=1e-6` gives the reason
 
@@ -706,11 +710,11 @@ cudeft: lambda = 1e-06 must be larger than 0.0001 h/Mpc
 and the exception
 
 ```text
-ValueError: cudeft: the calculation stopped. The line "ERROR" above, on stderr, gives the reason
+ValueError: cudeft: the calculation stopped. The line "error" above, on stderr, gives the reason
 ```
 
-Correct the argument that the line names. Common reasons are a cutoff of
-$`10^{-4}`$ h/Mpc or less, `epsrel` and `epsabs` both zero, and `device="gpu"` in an
+Correct the argument that the line names. Common reasons are a linear spectrum
+that is not evenly spaced in $`\ln k`$, a cutoff of $`10^{-4}`$ h/Mpc or less, `epsrel` and `epsabs` both zero, and `device="gpu"` in an
 installation without GPU code. An unknown term, or arrays of unequal lengths, raise
 a `ValueError` in Python itself, with the reason in the message.
 

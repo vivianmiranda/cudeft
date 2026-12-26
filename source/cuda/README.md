@@ -442,9 +442,11 @@ except the limit of $`r_2`$: 45 on the GPU and 12 on the processor
 ([The mixed 32-bit and 64-bit calculation](../README.md#mixed)).
 
 **The bispectrum.** `bispectrum_value_float` sends a sample to 64 bits if $`q`$
-is below 0.015 times the shortest side (`HARD_MIN_Q`), above 45 times the
-longest side (`HARD_MAX_Q`), or if a squared length $`|\mathbf{k}_i \pm \mathbf{q}|^2`$
-is below $`5 \times 10^{-5} \max(q^2, k_{\max}^2)`$ (`HARD_MIN_SIDE2`).
+is below 0.015 times (`HARD_MIN_Q`) or above 45 times (`HARD_MAX_Q`) the
+shortest side, or if a squared length $`|\mathbf{k}_i \pm \mathbf{q}|^2`$ is below
+$`5 \times 10^{-5} \max(q^2, k_{\max}^2)`$ (`HARD_MIN_SIDE2`). The kernels with
+the shortest side $`k_{\min}`$ cancel to a rest of order $`(k_{\min}/q)^2`$, so a
+triangle with a very short side has mostly hard samples and takes longer.
 
 **The list.** A 32-bit stage appends one item of 64 bits for each hard sample
 to the array `hard`. The lower bits hold the number of the point, and the
@@ -666,15 +668,15 @@ of the main page lists the values of `CUDAARCHS`. The stages add doubles with
   ([FAQ: How is the GPU chosen?](#choose_gpu)).
 - **No choice of the arithmetic.** The ratio of the GPU decides between 64 bits
   and the mixed calculation ([Which GPU is slow in 64 bits](#slow_double)).
-- **Last bits.** The results change in their last bits from run to run
-  ([Reproducibility](#reproducible)).
+- **Digits.** The results change from run to run, by much less than the requested
+  error ([Reproducibility](#reproducible)).
 - **A zero integral of the bispectrum.** A triangle whose replicates all give
   zero has zero error, and on the GPU it leaves the active list after the first
   round. The processor keeps such an integral active until a sample gives a
   nonzero value, or the cap is reached.
-- **No error, no warning.** As on the processor, the functions return the
-  values only, and an integral that does not reach its allowed error before the
-  cap of the rounds comes back without a warning
+- **No errors, one warning.** As on the processor, the functions return the
+  values only. One line on the standard error stream counts the integrals of a
+  call that do not reach their allowed error before the cap of the rounds
   ([Known limits](../../README.md#limits)).
 - **The architectures of the build.** The module runs only on the GPU
   generations that the build named ([How CMake builds the folder](#cmake)),
@@ -785,12 +787,9 @@ that concern the GPU, with a possible cause of each.
 | `allocating the memory failed: ...` | other programs use the memory of the GPU |
 | `opening a stream failed: ...` | the GPU has no resources left |
 | `starting a stage failed: ...` | the module has no code for the generation of this GPU ([How CMake builds the folder](#cmake)) |
-| `adding the samples failed: ...` | a stage failed while it ran. CUDA reports it at the next wait for the stream |
-| `copying the input failed`, `copying the sums failed`, `clearing the sums failed` | an earlier error of a stage, which CUDA reports at the next call |
+| `waiting for the GPU failed: ...` | a stage failed while it ran. CUDA reports it at the next wait for the stream |
+| `copying to the GPU failed`, `copying from the GPU failed`, `clearing memory of the GPU failed` | an earlier error of a stage, which CUDA reports at the next call |
 | `no memory for ... wavenumbers`, `no memory for ... triangles` | the processor has no memory for the arrays of the request |
-
-The messages of the copies name their most common use: `copying the sums`
-also stands for the copies of the cells and of the length of the list.
 
 # Appendices about the code <a name="appendix_code"></a>
 

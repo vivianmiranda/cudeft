@@ -34,7 +34,7 @@ the Python statement `assert` stops the function with an `AssertionError`.
 6. [Appendices about failures](#appendix_failures)
     1. [FAQ: Can a test fail by chance?](#chance)
     2. [FAQ: What does a failure after a change of the code mean?](#after_change)
-    3. [FAQ: Why does pytest skip four tests?](#skipped)
+    3. [FAQ: Why does pytest skip five tests?](#skipped)
 7. [Appendices about running](#appendix_running)
     1. [FAQ: How can users choose the number of threads of the tests?](#threads)
     2. [FAQ: Why does pytest report "No module named 'cudeft'"?](#no_module)
@@ -60,7 +60,7 @@ once therefore passes in every run on that installation.
 Table 1 lists the tests in the order of the file. Some tests have several
 **cases**: the line `@pytest.mark.parametrize` above such a test gives a list
 of arguments, and pytest runs the test once for each entry. pytest counts each
-case as one test, so the file has 29 tests.
+case as one test, so the file has 38 tests.
 
 **Table 1.** The tests of `test_cudeft.py`.
 
@@ -72,7 +72,10 @@ case as one test, so the file has 29 tests.
 | `test_reference_values_on_the_gpu` | [The GPU](#gpu) | 4 | within the requested errors |
 | `test_threads_and_repeated_calls` | [Digit by digit](#digit_by_digit) | 1 | every digit |
 | `test_order_and_types_of_the_inputs` | [Digit by digit](#digit_by_digit) | 1 | every digit |
-| `test_wrong_arguments` | [Arguments](#arguments) | 7 | the text of the message or of stderr |
+| `test_wrong_arguments` | [Arguments](#arguments) | 13 | the text of the message or of stderr |
+| `test_compiled_module_checks_the_lengths` | [Arguments](#arguments) | 1 | the text of the message |
+| `test_warning_above_the_allowed_error` | [Arguments](#arguments) | 1 | the text of stderr |
+| `test_squeezed_triangle_on_the_gpu` | [The GPU](#gpu) | 1 | relative $`2 \times 10^{-3}`$ to the processor |
 
 The test file also contains the functions that the tests share:
 `smooth_spectrum` and `linear` for the linear spectrum, `F2` and `one_loop`
@@ -117,7 +120,7 @@ python -m pytest tests
 
 While the tests run, pytest prints one character for each test: a dot for a
 test that passes, `s` for a skipped test and `F` for a test that fails. The
-last line counts the results, such as `25 passed, 4 skipped`. No test may
+last line counts the results, such as `33 passed, 5 skipped`. No test may
 fail. pytest also ends with an exit status, 0 if no test fails and 1 if a test
 fails, which the command `echo $?` prints.
 
@@ -341,13 +344,14 @@ Results that must agree in every bit.
 
 ## Arguments <a name="arguments"></a>
 
-**`test_wrong_arguments`** (7 cases)
+**`test_wrong_arguments`** (13 cases)
 
 - What it proves: a wrong argument gives a `ValueError`, and the text names
   the argument (Table 2).
 - How: each case changes one or two arguments of a valid call of `p_mm`. The first
-  three are refused in `python/cudeft/__init__.py`, with the text in the
-  message of the error. The others are refused in the C code, which writes the
+  three and the string as `epsabs_scale` are refused in
+  `python/cudeft/__init__.py`, with the text in the message of the error. The
+  others are refused in the C code, which writes the
   text to **stderr**, the standard error stream of the process; the
   `ValueError` then points to that line. `capfd` is an argument that pytest
   fills in: it collects what the process writes to stderr, also from C code.
@@ -365,6 +369,32 @@ Results that must agree in every bit.
 | `lambda_=1e-6` | `lambda` | C, stderr | the cutoff must be above $`10^{-4}`$ h/Mpc |
 | `epsrel=0, epsabs=0` | `both 0` | C, stderr | no error would be allowed |
 | `n_calls=0` | `n_calls` | C, stderr | `n_calls` is 1 or larger |
+| `logk_eval=[-2.0, nan]` | `logk_eval[1]` | C, stderr | not a number; the message names the element |
+| `log_klin=sinh(LOG_K/5)` | `equal steps` | C, stderr | a table that increases in unequal steps |
+| `lambda_=inf` | `lambda` | C, stderr | the cutoff must be finite |
+| `epsrel=nan` | `epsrel` | C, stderr | not a number |
+| `epsabs_scale="False"` | `epsabs_scale` | Python | a string: Python would read it as `True` |
+| `logk_eval=[], device="tpu"` | `is not 'auto', 'cpu' or 'gpu'` | C, stderr | an unknown device, also without a wavenumber |
+
+**`test_compiled_module_checks_the_lengths`** (1 case)
+
+- What it proves: the compiled module refuses arrays that are shorter than the
+  others of their group.
+- How: the test calls `cudeft._cudeft.p_mm_batch` and `b_mmm_batch` directly,
+  without the checks of `python/cudeft/__init__.py`, with a short `log_plin`
+  and a short `logk2_eval`.
+- A failure means: the C code could read past the end of an array
+  (`check_length` of `source/loops_wrapper.cpp`).
+
+**`test_warning_above_the_allowed_error`** (1 case)
+
+- What it proves: a call says how many of its integrals did not reach their
+  allowed error, and a normal call says nothing.
+- How: `p_mm` at two wavenumbers with `epsrel=1e-9`, an error that the largest
+  number of samples cannot reach, must write one line with `2 of 2 integrals`
+  to stderr. With `epsrel=1e-3`, stderr must stay empty.
+- A failure means: a result can be less accurate than requested without a sign
+  (`cudeft_warn_missed` of `source/batch.c`).
 
 ## The GPU <a name="gpu"></a>
 
@@ -376,12 +406,23 @@ Results that must agree in every bit.
 - How: as `test_reference_values`, with `device="gpu"`. The other terms of
   `b_mmm` have no integral and always run on the processor. The test runs only
   if `cudeft.has_gpu()` is `True`: the package has CUDA code and CUDA finds a
-  GPU ([FAQ: Why does pytest skip four tests?](#skipped)).
+  GPU ([FAQ: Why does pytest skip five tests?](#skipped)).
 - The GPU adds its sums in an order that changes from run to run, so its last
   digits change as well. These changes are far below limit (2).
 - A failure means: the GPU code is wrong, or a change moved its samples and the
   test fails by chance. [source/cuda/README.md](../source/cuda/README.md)
   explains the GPU code.
+
+**`test_squeezed_triangle_on_the_gpu`** (1 case)
+
+- What it proves: the GPU is as accurate as the processor for a triangle with one
+  short side, here $`k_1 = 0.1`$ and $`k_2 = 0.001`$ h/Mpc.
+- How: `b_mmm` of the term `"1"` on both devices must agree within
+  $`2 \times 10^{-3}`$. Most samples of this triangle need 64 bits
+  ([source/cuda/README.md](../source/cuda/README.md#hard), section The hard
+  samples and their list).
+- A failure means: the GPU computes in 32 bits samples that lose all their digits
+  there, an error of 0.7% for this triangle.
 
 # The data of the tests <a name="data"></a>
 
@@ -551,14 +592,18 @@ python -m pytest tests/test_cudeft.py::test_bispectrum_at_tree_level -l
 | `test_threads_and_repeated_calls` | the order of a sum, a value kept from one call to the next, memory read before it is written, or a crash at the exit of Python |
 | `test_order_and_types_of_the_inputs` | the buckets, the copies of the inputs in `python/cudeft/__init__.py`, or the copy of the result |
 | `test_wrong_arguments` | a check of `python/cudeft/__init__.py`, `source/structs.c` or `source/batch.c`, or the text of its message |
+| `test_compiled_module_checks_the_lengths` | `check_length` of `source/loops_wrapper.cpp` |
+| `test_warning_above_the_allowed_error` | the count of the integrals above their allowed error, or `cudeft_warn_missed` of `source/batch.c` |
+| `test_squeezed_triangle_on_the_gpu` | the limits of the hard samples of the bispectrum (`HARD_*` of `source/cuda/structs_cuda.h`) |
 
-## :interrobang: FAQ: Why does pytest skip four tests? <a name="skipped"></a>
+## :interrobang: FAQ: Why does pytest skip five tests? <a name="skipped"></a>
 
-The four cases of `test_reference_values_on_the_gpu` run only if
-`cudeft.has_gpu()` returns `True`. It needs two things: the package was
+The four cases of `test_reference_values_on_the_gpu` and
+`test_squeezed_triangle_on_the_gpu` run only if `cudeft.has_gpu()` returns
+`True`. It needs two things: the package was
 installed with `CUDEFT_GPU=ON`, and CUDA finds a GPU when pytest starts.
-Otherwise pytest skips the four cases with the reason `no GPU`, and the last
-line counts `25 passed, 4 skipped`.
+Otherwise pytest skips the five tests with the reason `no GPU`, and the last
+line counts `33 passed, 5 skipped`.
 
 **Step :one:** List the GPUs that the computer has. The program `nvidia-smi`
 comes with the NVIDIA driver.

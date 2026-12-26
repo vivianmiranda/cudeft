@@ -912,9 +912,8 @@ edges.
 # The linear spectrum as a table <a name="table"></a>
 
 **The input.** The caller gives $`\ln P`$ at evenly spaced values of $`\ln k`$
-(`log_plin` and `log_klin`). The code uses the first and the last value of
-$`\ln k`$ and the number of rows, and assumes that the rows between them are evenly
-spaced; it does not check this ([README.md](../README.md#limits)). Between two
+(`log_plin` and `log_klin`). `cudeft_check_pmm_request` refuses a table with a row
+more than $`10^{-3}`$ of a step away from its even place. Between two
 rows it draws a straight line in $`\ln P`$ against $`\ln k`$, and beyond the ends
 it continues the first and the last line (`cudeft_spectrum_logp` of
 [structs.c](structs.c)):
@@ -1237,8 +1236,10 @@ bits.
 ## :interrobang: FAQ: What does the code return if an integral does not reach its error? <a name="unfinished"></a>
 
 The rounds stop at the cap of Table 3, and the code returns the mean of all
-samples of the main rounds so far, with no warning. This happens only when `epsrel` and `epsabs` ask for more
-than the cap allows. Raise `n_calls` or allow a larger error.
+samples of the main rounds so far. One line on the standard error stream then
+counts the integrals of the call that are above their allowed error
+(`cudeft_warn_missed`). This happens when `epsrel` and `epsabs` ask for more than
+the cap allows. Raise `n_calls` or allow a larger error.
 
 ## :interrobang: FAQ: How can developers follow one integral through the code? <a name="follow"></a>
 
@@ -1281,8 +1282,7 @@ the standard error stream with the date, the time, the word `error`, the place i
 C code and the reason, and returns `CUDEFT_ERROR`.
 `check_status` of [loops_wrapper.cpp](loops_wrapper.cpp) turns this into a C++
 `std::invalid_argument`, and pybind11 turns that into a Python `ValueError`. The
-message of the exception points to that line, which it calls "ERROR". The
-Python layer raises its own `ValueError` for an unknown term or arrays of unequal
+message of the exception points to that line. The Python layer raises its own `ValueError` for an unknown term or arrays of unequal
 length, before any C code runs.
 
 ## :interrobang: FAQ: How can developers see the debug messages of the C++ layer? <a name="debug_messages"></a>

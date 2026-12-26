@@ -352,8 +352,7 @@ $`k`$ from 0.005 to 0.5 h/Mpc:
 
 - the two-loop boost, column 6, as a thick solid line for each redshift;
 - HMCode2020, column 7, as a thin dashed line of the same color. The legend
-  has one entry for the dashed lines; its label names $`z = 0`$, but it stands
-  for all four;
+  has one entry, "HMCode2020 (dashed)", for all four dashed lines;
 - a gray line at 1, the linear spectrum.
 
 All curves start at 1 at small $`k`$, where the loops are small. The boosts
