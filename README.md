@@ -547,6 +547,7 @@ On the processor, `OMP_NUM_THREADS` sets the number of cores, without binding.
 | NVIDIA H200 NVL | | 0.001 | 0.001 | 0.129 | 0.132 |
 | NVIDIA RTX 3090 | | 0.006 | 0.005 | 0.302 | 0.314 |
 | Intel Xeon Platinum 8592+ | 64 | 0.004 | 0.003 | 0.701 | 0.707 |
+| Intel Xeon Platinum 8592+ | 24 | 0.005 | 0.004 | 1.363 | 1.373 |
 | Intel Xeon Platinum 8592+ | 12 | 0.008 | 0.007 | 2.794 | 2.810 |
 | Intel Xeon Platinum 8592+ | 8 | 0.010 | 0.009 | 3.841 | 3.860 |
 | Intel Xeon Platinum 8592+ | 4 | 0.021 | 0.020 | 8.023 | 8.065 |
@@ -555,7 +556,7 @@ On the processor, `OMP_NUM_THREADS` sets the number of cores, without binding.
 - The two-loop term takes 96% of the time or more: its kernels have five
   legs, and its integral five variables.
 - The time of two loops falls almost in proportion to the number of cores up to
-  12, which are 10.5 times faster than one; 64 cores are 42 times faster. A
+  24, which are 21.6 times faster than one; 64 cores are 42 times faster. A
   round of two loops has 1,024 parts, so that also 64 threads find work until
   its end ([How the bits stay reproducible](source/README.md#bits)).
 - The H200 computes two loops in 64 bits only, 2.3 times faster than the RTX 3090
