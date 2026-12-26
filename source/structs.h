@@ -630,6 +630,8 @@ double cudeft_spectrum_logp(  // ln P(k)
 //     ln k, ln lambda and the angles, or above 50 in ln P;
 //   - a table whose ln k does not increase in equal steps (within 1e-3 of a
 //     step);
+//   - a table whose first or last straight line continues above ln P = 50 at
+//     a momentum that the calculation reads;
 //   - an epsrel or epsabs that is negative or NaN, both of them 0, and
 //     n_calls < 1.
 //

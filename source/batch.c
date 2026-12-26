@@ -1813,17 +1813,10 @@ static void add_bispectrum(
   // lane, and adds their values to out->sum[0] in the order of the lanes.
   for (int start=0; start<n; start+=NLANES) {
     // The variables of each lane. A lane after the last sample holds the next
-    // point of the lattice. Its Jacobian is set to 0, so it adds 0.
+    // point of the lattice. The loop at the end does not read it.
     v4d x[CUDEFT_MAX_NDIM];
     int cells[CUDEFT_MAX_NDIM][NLANES];
-    double J[NLANES];
     const v4d jacobian = map_points(f, r, begin + (uint64_t) start, x, cells);
-    simde_mm256_storeu_pd(J, jacobian);
-    for (int l=0; l<NLANES; l++) {
-      if (start + l >= n) {
-        J[l] = 0.0;
-      }
-    }
     const v4d lnq  = madd_v4d(simde_mm256_set1_pd(f->lnq_range), x[0],
                               simde_mm256_set1_pd(f->lnq_lo));
     const v4d vq   = exp_v4d(lnq);
@@ -1881,11 +1874,11 @@ static void add_bispectrum(
     inner += bispectrum_open_v4d(&sides, &minus);
 
     // value = J front q^3 P(q) inner for each lane, then added lane by lane
-    // in a fixed order. In an adaptation round, value^2 goes to the cells.
+    // in a fixed order, up to the last sample of the block. In an adaptation
+    // round, value^2 goes to the cells.
     double value[NLANES];
-    simde_mm256_storeu_pd(value, simde_mm256_loadu_pd(J)
-                                 *(front*(q2*vq)*P_q*inner));
-    for (int l=0; l<NLANES; l++) {
+    simde_mm256_storeu_pd(value, jacobian*(front*(q2*vq)*P_q*inner));
+    for (int l=0; l<NLANES && start + l<n; l++) {
       out->sum[0] += value[l];
       if (do_adapt) {
         int cell[CUDEFT_MAX_NDIM];

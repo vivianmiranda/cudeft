@@ -236,7 +236,8 @@ def _linear_spectrum(log_plin, log_klin):
     """Copy the table of the linear spectrum and check its lengths.
 
     The C code checks the rest: 2 rows or more, finite numbers, ln k that
-    increases in equal steps, and ln P of at most 50.
+    increases in equal steps, and ln P of at most 50, also where the first and
+    the last line continue beyond the rows.
 
     Arguments:
       log_plin = ln P_lin at the rows, P_lin in (Mpc/h)^3 [nrows].
@@ -377,10 +378,11 @@ def p_mm(
       ValueError from the compiled module, with the reason on stderr: a
       lambda_ of 1e-4 h/Mpc or less, a table of fewer than 2 rows or whose
       ln k does not increase in equal steps, a number that is NaN or
-      infinite, a ln k beyond -50 or 50, a ln P above 50, a negative epsrel
-      or epsabs, both 0, an n_calls below 1, an unknown device, device="gpu"
-      without a GPU, no memory, and an error of CUDA. On the processor also a
-      table so steep or so fine that its copy needs more than 4 million rows.
+      infinite, a ln k beyond -50 or 50, a ln P above 50 (in a row, or where
+      the first or the last line continues), a negative epsrel or epsabs,
+      both 0, an n_calls below 1, an unknown device, device="gpu" without a
+      GPU, no memory, and an error of CUDA. On the processor also a table so
+      steep or so fine that its copy needs more than 4 million rows.
       TypeError from the compiled module for an n_calls above 2^31 - 1.
     """
     logp, logk = _linear_spectrum(log_plin, log_klin)
@@ -518,11 +520,12 @@ def b_mmm(
       ValueError from the compiled module, with the reason on stderr: a
       lambda_ of 1e-4 h/Mpc or less, a table of fewer than 2 rows or whose
       ln k does not increase in equal steps, a number that is NaN or
-      infinite, a ln k beyond -50 or 50, a ln P above 50, and an unknown
-      device. For the term "1" also a negative epsrel or epsabs, both 0, an
-      n_calls below 1, device="gpu" without a GPU, no memory, an error of
-      CUDA, and, on the processor, a table so steep or so fine that its copy
-      needs more than 4 million rows.
+      infinite, a ln k beyond -50 or 50, a ln P above 50 (in a row, or where
+      the first or the last line continues), and an unknown device. For the
+      term "1" also a negative epsrel or epsabs, both 0, an n_calls below 1,
+      device="gpu" without a GPU, no memory, an error of CUDA, and, on the
+      processor, a table so steep or so fine that its copy needs more than 4
+      million rows.
       TypeError from the compiled module for an n_calls above 2^31 - 1.
     """
     logp, logk = _linear_spectrum(log_plin, log_klin)

@@ -213,7 +213,7 @@ It prints the growth factors $`D(z)`$ and the time of each term, writes four
 tables to the folder `matter_boost_tables/`, one for each redshift
 (`matter_boost_z0p0.dat` to `matter_boost_z2p0.dat`), and the figure
 `matter_power.png`. The three loop terms take 0.4 seconds on an NVIDIA RTX
-3090 and 1.8 seconds on the 24 cores of an Intel Xeon 6527P
+3090 and 1.7 seconds on the 24 cores of an Intel Xeon 6527P
 ([The times](#times)). CAMB, which runs first, takes another 0.5 seconds on
 the Xeon with 24 threads, and 1 second on the RTX 3090 machine, whose
 container allows 15 cores ([FAQ: How many threads does a calculation
@@ -408,8 +408,8 @@ than 55% of the samples of its first main round need 64 bits.
 # Speed <a name="speed"></a>
 
 The main example asks for 93 integrals: three terms at 31 wavenumbers. They
-take 0.4 seconds on an NVIDIA RTX 3090, and 1.8 seconds on the 24 cores of an
-Intel Xeon 6527P ([The times](#times)). None of the steps below changes the
+take 0.2 seconds on an NVIDIA H200, 0.4 seconds on an RTX 3090, and 1.7 seconds on
+the 24 cores of an Intel Xeon 6527P ([The times](#times)). None of the steps below changes the
 integrands. The speed has four reasons, explained with the one-loop term
 $`P_{22}`$ as the example:
 
@@ -427,23 +427,28 @@ $`P_{22}`$ as the example:
 
 **Table 5.** The times of the main example, in seconds: the three calls of
 `p_mm` that `matter_power.py` times after its warm-up call. CAMB is not
-included. Each time is the median of three runs, on a computer that ran
+included. Each time is the median of three runs or more, on a computer that ran
 nothing else. On the processor, `OMP_NUM_THREADS` sets the threads, without
 binding.
 
 | Device | Threads | `"1"` | `"quad"` | `"2"` | All three |
 | --- | --- | --- | --- | --- | --- |
+| NVIDIA H200 NVL | | 0.003 | 0.002 | 0.178 | 0.182 |
 | NVIDIA RTX 3090 | | 0.007 | 0.007 | 0.396 | 0.410 |
+| Intel Xeon Platinum 8592+, 64 cores | 64 | 0.004 | 0.003 | 1.003 | 1.010 |
 | Intel Xeon 6527P, 24 cores | 24 | 0.004 | 0.005 | 1.642 | 1.651 |
 | Intel Xeon 6527P | 12 | 0.025 | 0.030 | 3.323 | 3.377 |
 | Intel Xeon 6527P | 1 | 0.070 | 0.087 | 37.620 | 37.778 |
 
 - The two-loop term takes 97% of the time or more: its kernels have five
   legs, and its integral five variables.
-- On the processor, the time of two loops falls almost in proportion to the
-  number of cores: 24 threads are 23 times faster than one thread.
-- The RTX 3090 computes two loops 4.1 times faster than the 24 cores of the
-  Xeon.
+- On the Xeon 6527P, the time of two loops falls almost in proportion to the
+  number of cores: 24 threads are 23 times faster than one thread. With many more
+  cores the gain is smaller. A round has 256 parts, and with 64 threads each thread
+  gets only 4 of them, so the others wait for the slowest
+  ([How the bits stay reproducible](source/README.md#bits)).
+- The H200 computes two loops in 64 bits only, 2.2 times faster than the RTX 3090
+  with its mixed sum and 5.6 times faster than the 64 cores of the Platinum 8592+.
 - The one-loop terms take a few hundredths of a second or less.
 
 To measure the times on another computer, use the active environment of the
@@ -701,7 +706,9 @@ grid, which the first rounds adapt to all of them
 
 - **The table.** The linear spectrum must have equal steps in $`\ln k`$, within
   0.1% of a step, and finite numbers. The code refuses another table: interpolate
-  it first, and replace $`P = 0`$ by a small number.
+  it first, and replace $`P = 0`$ by a small number. It also refuses a table whose
+  first or last straight line climbs above $`\ln P = 50`$ at a momentum that the
+  calculation reads: give more rows at that end.
 - **No errors, one warning.** The functions return the values, not their errors.
   An integral that does not reach the requested error before the largest number of
   samples returns the value it has, and one line on the standard error stream
@@ -738,9 +745,18 @@ grid, which the first rounds adapt to all of them
   `cudeft` bring two copies of the OpenMP library, and the copy that loads
   first fixes the main thread to its first core
   ([Accuracy, threads and the GPU](#accuracy)). Set `OMP_NUM_THREADS` alone.
-- **Very large cutoffs.** Where the cutoff is more than about $`10^9`$ times $`k`$,
-  the terms of the kernels cancel beyond the digits of a 64-bit number. The loops
-  can then be wrong without a warning.
+- **Very large cutoffs.** At a loop momentum $`q \gg k`$, a kernel is a small
+  difference of large numbers, and a 64-bit number keeps fewer of its digits as
+  $`q/k`$ grows. Above a limit of $`\Lambda/k`$ the samples scatter, and the call
+  warns that it did not reach the requested error. The main example has
+  $`\Lambda/k \le 2000`$, far below the limits:
+  - two loops: about $`10^5`$;
+  - one loop: a limit that depends on how fast $`P_\mathrm{lin}`$ falls at large
+    $`k`$. It is about $`10^6`$ for $`P_\mathrm{lin} \propto k^{-1}`$, $`10^8`$ for
+    $`k^{-2}`$ and $`10^9`$ for cold dark matter.
+
+  Above about $`\Lambda/k = 10^{15}`$, the results can be wrong by any factor
+  without a warning.
 - **Stopping a call.** Ctrl-C takes effect when the running call of `cudeft` ends.
 - **Processors.** On x86 processors, the build uses the AVX2 instructions
   (`-march=x86-64-v3`), so the package runs only on processors that have them.

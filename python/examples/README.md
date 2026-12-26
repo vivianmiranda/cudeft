@@ -122,7 +122,7 @@ The program prints the growth factors, the time of each term, and its last
 line, `The figure is in matter_power.png`. It leaves the tables in the folder
 `matter_boost_tables` and the figure in this folder. The option `--no-plot`
 skips the figure. The three loop terms take 0.4 seconds on an NVIDIA RTX 3090
-and 1.8 seconds on the 24 cores of an Intel Xeon 6527P
+and 1.7 seconds on the 24 cores of an Intel Xeon 6527P
 ([The times](../../README.md#times) of the main README). The two-loop term
 takes almost all of this time.
 

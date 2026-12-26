@@ -921,7 +921,8 @@ edges.
 
 **The input.** The caller gives $`\ln P`$ at evenly spaced values of $`\ln k`$
 (`log_plin` and `log_klin`). `cudeft_check_pmm_request` refuses a table with a row
-more than $`10^{-3}`$ of a step away from its even place. Between two
+more than $`10^{-3}`$ of a step away from its even place, and a table whose first
+or last line gives $`\ln P > 50`$ at a momentum of the calculation. Between two
 rows it draws a straight line in $`\ln P`$ against $`\ln k`$, and beyond the ends
 it continues the first and the last line (`cudeft_spectrum_logp` of
 [structs.c](structs.c)):
@@ -1247,7 +1248,7 @@ lane, block and grid ([The words of GPU programming](cuda/README.md#words)).
 | [batch.h](batch.h) | the entry points `cudeft_pmm_batch` and `cudeft_bispec_batch`, and the functions that the GPU code shares |
 | [batch.c](batch.c) | the whole calculation on the processor: buckets, lattice, importance grid, rounds, samples and errors |
 | [batch_samples.h](batch_samples.h) | the blocks of samples, `add_block` and `add_last`, included once for each vector type |
-| [kernel_types.h](kernel_types.h) | the vector types `v4d` and `v8f`, their logarithm and exponential, and the macros for [spt_kernels.h](spt_kernels.h) |
+| [kernel_types.h](kernel_types.h) | the vector types `v4d` and `v8f`, their logarithm, exponential and fused multiply-add (`madd_v4d`, `madd_v8f`), the cosine `cos_pi_v4d`, and the macros for [spt_kernels.h](spt_kernels.h) |
 | [spt_kernels.h](spt_kernels.h) | the kernels $`F_n`$, $`G_n`$ and the integrands, written once for every type |
 | [batch_gpu.h](batch_gpu.h) | the interface between [batch.c](batch.c) and the GPU code; without the GPU code, functions that refuse the request |
 | [cuda/](cuda/README.md) | the calculation on an NVIDIA GPU |

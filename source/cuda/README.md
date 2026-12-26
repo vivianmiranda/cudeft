@@ -319,7 +319,8 @@ After each round, the processor copies three arrays from the GPU:
   as `[16][nk]`: the sum of replicate `r` and active wavenumber `a` lies at
   `r*nk + a`. A group of triangles stores `[nactive][16]`: slot `16a + r`.
 - `hits` (power spectrum only): for each active wavenumber, the number of
-  samples of replicate 0 with a nonzero value.
+  nonzero values of replicate 0. A correction point of the mixed sum has two
+  values and counts twice. `finish_round` only asks if the number is above 0.
 - `cells` (adaptation rounds only): the weight of each cell, `[ndim][64]` for
   a bucket and `[n][3][64]` for a group of triangles.
 
@@ -630,15 +631,18 @@ The GPU and the processor agree within their errors, not in every bit:
 
 - the GPU computes the angle with `cospi` and the 32-bit stages with `__cosf`,
   the processor with its own function `cos_pi_v4d`;
+- the exponentials are `exp` and `__expf` of CUDA on the GPU, and the functions of
+  [../kernel_types.h](../kernel_types.h), such as `exp_v4d`, on the processor;
 - the GPU reads $`P`$ from the input rows, the processor from its finer table;
 - a GPU that is slow in 64 bits computes most samples in 32 bits, with other
   limits of the hard samples than the processor;
 - `finish_round` keeps an integral with zero error active only by its `hits`,
   and the bispectrum has no hits (see [Limits](#limits)).
 
-**Compiler flags.** The flags `-fno-fast-math` and `-fno-associative-math` of
-[CMakeLists.txt](../../CMakeLists.txt) reach the C and C++ files only. The
-CUDA file is compiled by nvcc with its own defaults, without a fast-math flag.
+**Compiler flags.** The flags `-fno-fast-math`, `-fno-associative-math` and
+`-ffp-contract=off` of [CMakeLists.txt](../../CMakeLists.txt) reach the C and C++
+files only. The CUDA file is compiled by nvcc with its own defaults, without a
+fast-math flag.
 
 # How CMake builds the folder <a name="cmake"></a>
 

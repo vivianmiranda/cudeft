@@ -695,7 +695,8 @@ static __device__ __forceinline__ double warp_sum(double value)
 //
 // finish_round reads the counts: an integral with zero error is converged
 // only if some sample reached it (the rule is in finish_round; bucket_arrays
-// of structs_cuda.h holds the counts).
+// of structs_cuda.h holds the counts). It only tests for a count above 0. In
+// the mixed two-loop sum a correction point counts twice, once in each stage.
 //
 // Side effects: adds to *hits. Thread safety: all 32 lanes of a warp call it
 // together.

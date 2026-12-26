@@ -61,7 +61,7 @@ once therefore passes in every run on that installation.
 Table 1 lists the tests in the order of the file. Some tests have several
 **cases**: the line `@pytest.mark.parametrize` above such a test gives a list
 of arguments, and pytest runs the test once for each entry. pytest counts each
-case as one test, so the file has 47 tests.
+case as one test, so the file has 48 tests.
 
 **Table 1.** The tests of `test_cudeft.py`.
 
@@ -71,13 +71,14 @@ case as one test, so the file has 47 tests.
 | `test_cutoff_against_the_textbook` | [Known values](#known_values) | 1 | within $`2 \times 10^{-3}`$ of the term quad |
 | `test_bispectrum_at_tree_level` | [Known values](#known_values) | 1 | relative $`10^{-4}`$ |
 | `test_reference_values` | [Known values](#known_values) | 9 | within the requested errors; rounding without an integral |
-| `test_values_at_a_fixed_number_of_samples` | [Known values](#known_values) | 4 | relative $`10^{-9}`$; $`10^{-6}`$ at two loops |
+| `test_values_at_a_fixed_number_of_samples` | [Known values](#known_values) | 4 | relative $`10^{-9}`$; $`10^{-6}`$ or $`10^{-5}`$ at two loops |
 | `test_reference_values_on_the_gpu` | [The GPU](#gpu) | 4 | within the requested errors |
 | `test_threads_and_repeated_calls` | [Digit by digit](#digit_by_digit) | 1 | every digit |
 | `test_order_and_types_of_the_inputs` | [Digit by digit](#digit_by_digit) | 1 | every digit |
 | `test_more_wavenumbers_than_one_bucket_holds` | [Digit by digit](#digit_by_digit) | 1 | every digit |
 | `test_wrong_arguments` | [Arguments](#arguments) | 14 | the text of the message or of stderr |
 | `test_tables_with_steep_rows` | [Arguments](#arguments) | 1 | relative $`10^{-8}`$ (one loop) and $`10^{-4}`$ (two loops) between two tables |
+| `test_spectrum_that_climbs_beyond_its_rows` | [Arguments](#arguments) | 1 | the text of stderr |
 | `test_compiled_module_checks_the_lengths` | [Arguments](#arguments) | 1 | the text of the message |
 | `test_warning_above_the_allowed_error` | [Arguments](#arguments) | 1 | the text of stderr |
 | `test_default_number_of_samples` | [Arguments](#arguments) | 1 | every digit |
@@ -127,7 +128,7 @@ python -m pytest tests
 While the tests run, pytest prints one character for each test: a dot for a
 test that passes, `s` for a skipped test and `F` for a test that fails. The
 last line counts the results and gives the time of the run, between lines of
-`=` signs, such as `42 passed, 5 skipped in 3.28s` on the 24 cores of an Intel
+`=` signs, such as `43 passed, 5 skipped in 3.50s` on the 24 cores of an Intel
 Xeon 6527P without a GPU, with `OMP_NUM_THREADS=24`. No test may fail. The
 words of the last line mean:
 
@@ -346,10 +347,18 @@ and `"2"` of `p_mm`, and `"1"` of `b_mmm`)
   its largest number of samples, and `n_calls` alone fixes the samples. The values
   must agree with `fixed_samples.txt` within $`10^{-9}`$ of the value, or
   $`10^{-6}`$ for two loops, whose kernels lose more digits. The `n_calls` of one
-  loop and of the bispectrum are no multiple of 4, so some blocks of samples do not
+  loop and of the bispectrum are no multiple of 16, so some blocks of samples do not
   fill their last vector.
-- What it does not cover: the 32-bit samples of two loops and the GPU. Their sums
-  depend on rounding by more than these limits.
+- The two-loop rows form two buckets. The five wavenumbers up to 0.03 h/Mpc have
+  a cutoff above $`250\,k`$ and use 64 bits only. The nine from 0.05 h/Mpc use the
+  mixed sum of 32 and 64 bits, with the limit $`10^{-5}`$, because their values
+  depend on the rounding of the 32-bit numbers. Five and nine wavenumbers fill one
+  vector and leave one, so both loops over the wavenumbers run (`add_block` and
+  `add_last` of `source/batch_samples.h`).
+- What it does not cover: the GPU, whose sums change from run to run, and a looser
+  limit for the samples that need 64 bits. With `MIN_SUM2_F32` of `source/batch.c`
+  a million times smaller, the few samples concerned change the values by less than
+  $`10^{-5}`$, and the test passes.
 - A failure means: a change of the lattice, the importance grid or the rounds, a
   sample that counts twice or not at all, or a less accurate kernel.
 
@@ -449,6 +458,20 @@ Results that must agree in every bit.
 - A failure means: a check refuses a valid table (`check_spectrum` of
   `source/structs.c`), or the finer table of `table_init` in `source/batch.c`
   misses the straight lines of the input.
+
+**`test_spectrum_that_climbs_beyond_its_rows`** (1 case)
+
+- What it proves: a table whose first or last straight line continues above
+  $`\ln P = 50`$ at a momentum of the calculation is refused, with a message that
+  says where to add rows.
+- How: a table of two rows falls from $`\ln P = 50`$ to $`-50`$ between
+  $`\ln k = 0`$ and 1. Its line gives $`\ln P = 971`$ at the smallest loop
+  momentum, where $`P`$ is infinite for a 64-bit number. A second table rises in
+  the same way at large $`k`$. Every loop term, and the tree level at sides outside
+  the rows, must raise a `ValueError`. The tree level at sides inside the rows
+  must give a finite number.
+- A failure means: a call can return infinite numbers or NaN
+  (`check_continuation` of `source/structs.c`).
 
 **`test_compiled_module_checks_the_lengths`** (1 case)
 
@@ -598,7 +621,7 @@ change of either needs new reference values.
 
 ## The values of fixed samples fixed_samples.txt <a name="fixed_samples"></a>
 
-`tests/data/fixed_samples.txt` has 14 values in the same columns, but the last
+`tests/data/fixed_samples.txt` has 25 values in the same columns, but the last
 column is `n_calls`. Each value is the result of a call with that `n_calls`,
 `epsrel=1e-12` and `epsabs=0`. No integral reaches this error, so the call stops at
 its largest number of samples, and `n_calls` alone fixes the samples.
@@ -612,7 +635,7 @@ the code on the same samples.
 | Function | Term | Wavenumbers or triangle | `n_calls` |
 | --- | --- | --- | --- |
 | `p_mm` | `"1"`, `"quad"` | $`k`$ = 0.05, 0.1, 0.15, 0.2, 0.3 h/Mpc | 262,147 |
-| `p_mm` | `"2"` | $`k`$ = 0.01, 0.02, 0.03 h/Mpc | 32,768 |
+| `p_mm` | `"2"` | $`k`$ = 0.01, 0.015, 0.02, 0.025, 0.03 h/Mpc (64 bits) and 0.05, 0.06, 0.07, 0.08, 0.1, 0.12, 0.14, 0.16, 0.19 h/Mpc (mixed) | 32,768 |
 | `b_mmm` | `"1"` | (0.12, 0.15, 1.8 rad) | 524,291 |
 
 # Appendices about failures <a name="appendix_failures"></a>
@@ -708,6 +731,7 @@ python -m pytest tests/test_cudeft.py::test_bispectrum_at_tree_level -l
 | `test_more_wavenumbers_than_one_bucket_holds` | the division into buckets (`cudeft_make_buckets` of `source/batch.c`), or the places of their results |
 | `test_wrong_arguments` | a check of `python/cudeft/__init__.py`, `source/structs.c` or `source/batch.c`, or the text of its message |
 | `test_tables_with_steep_rows` | `check_spectrum` of `source/structs.c` or `table_init` of `source/batch.c` |
+| `test_spectrum_that_climbs_beyond_its_rows` | `check_continuation` of `source/structs.c`, or the momenta that the checks of a request give it |
 | `test_compiled_module_checks_the_lengths` | `check_length` of `source/loops_wrapper.cpp` |
 | `test_warning_above_the_allowed_error` | the count of the integrals above their allowed error, or `cudeft_warn_missed` of `source/batch.c` |
 | `test_default_number_of_samples` | a default of `n_calls` in `python/cudeft/__init__.py`, or a given `n_calls` that is not used |
@@ -720,7 +744,7 @@ The four cases of `test_reference_values_on_the_gpu` and
 `True`. It needs two things: the package was
 installed with `CUDEFT_GPU=ON`, and CUDA finds a GPU when pytest starts.
 Otherwise pytest skips the five tests with the reason `no GPU`, and the last
-line counts `42 passed, 5 skipped`.
+line counts `43 passed, 5 skipped`.
 
 **Step :one:** List the GPUs that the computer has. The program `nvidia-smi`
 comes with the NVIDIA driver.

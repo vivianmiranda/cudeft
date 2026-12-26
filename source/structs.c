@@ -55,6 +55,12 @@
 // no lower bound: a spectrum with a cutoff falls to P = 0 at large k.
 #define MAX_ABS_LN 50.0
 
+// The processor reads the power spectrum with a vector of wavenumbers of one
+// bucket, which differ by up to a factor 4. Its table therefore reaches 4
+// times beyond the smallest and the largest momentum of the integrals
+// (pmm_buckets of batch.c).
+#define LN_REACH 1.38629436111989061883  // ln 4
+
 // The largest distance of a row of the table from its place on an evenly
 // spaced grid in ln k, in units of the spacing. It allows for the rounding of
 // numbers read from a text file. Example: 1200 rows from 1e-4 to 10 h/Mpc
@@ -305,6 +311,66 @@ static int check_spectrum(
 }
 
 // ---------------------------------------------------------------------------
+// Refuse a table that climbs above ln P = MAX_ABS_LN beyond its rows, at a
+// momentum that the calculation reads.
+//
+// Why. Outside the rows, the first and the last straight line of ln P against
+// ln k continue (cudeft_spectrum_logp). A steep line can pass ln P = 709
+// there, where exp gives infinity. The results are then infinite or NaN,
+// although every row passes check_spectrum, and more samples do not help.
+//
+// Two tests are enough. A straight line is largest at one of its ends, and
+// its end in the table is at most MAX_ABS_LN. So each line needs a test at
+// its outermost momentum only. If the rows reach this momentum, nothing
+// continues there.
+//
+// Example. Two rows, ln P = 50 at ln k = 0 and ln P = -50 at ln k = 1, fall
+// by 100 for each unit of ln k. At the smallest loop momentum,
+// ln k = -9.21, the first line gives ln P = 50 + 921 = 971.
+//
+// Side effects: a message with log_error for a refused table.
+// Thread safety: any number of threads.
+//
+// Parameters:
+//   nrows     - rows of the table, 2 or more
+//   log_klin  - ln k of the rows, checked by check_spectrum [nrows]
+//   log_plin  - ln P of the rows, checked as well [nrows]
+//   logk_low  - ln of the smallest momentum that the calculation reads
+//   logk_high - ln of the largest one
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr
+// ---------------------------------------------------------------------------
+static int check_continuation(
+    const int nrows,            // rows of the table
+    const double* log_klin,     // [nrows]
+    const double* log_plin,     // [nrows]
+    const double logk_low,      // ln of the smallest momentum
+    const double logk_high      // ln of the largest momentum
+  )
+{
+  const int n         = nrows - 1;                       // the last row
+  const double step   = (log_klin[n] - log_klin[0])/n;   // in ln k
+  const double before = (log_klin[0] - logk_low)/step;   // rows below row 0
+  const double after  = (logk_high - log_klin[n])/step;  // rows above row n
+  const double low    = log_plin[0] + before*(log_plin[0] - log_plin[1]);
+  const double high   = log_plin[n] + after*(log_plin[n] - log_plin[n - 1]);
+  if (before > 0.0 && low > MAX_ABS_LN) {
+    log_error("cudeft: the line of the first two rows of the linear spectrum "
+              "gives ln P = %g at k = %g h/Mpc, above %g. Give rows down to "
+              "this k", low, exp(logk_low), MAX_ABS_LN);
+    return CUDEFT_ERROR;
+  }
+  if (after > 0.0 && high > MAX_ABS_LN) {
+    log_error("cudeft: the line of the last two rows of the linear spectrum "
+              "gives ln P = %g at k = %g h/Mpc, above %g. Give rows up to "
+              "this k", high, exp(logk_high), MAX_ABS_LN);
+    return CUDEFT_ERROR;
+  }
+  return CUDEFT_OK;
+}
+
+// ---------------------------------------------------------------------------
 // The checks of the options of an integral: tolerances not negative and not
 // both 0, and at least one call.
 //
@@ -341,6 +407,10 @@ static int check_options(const cudeft_options* options)
 // The checks of a request of the power spectrum (structs.h lists the rules):
 // the term, the list of wavenumbers, the table and the cutoff, the options.
 //
+// The momenta that the calculation reads, for check_continuation. The smallest
+// is q_min or a wavenumber k below it. The largest is the open momentum
+// k + 2 lambda of two loops. LN_REACH moves both outwards.
+//
 // An empty list (nk = 0) passes, and may have logk_eval = NULL.
 //
 // Side effects: a message with log_error for a refused request.
@@ -374,6 +444,17 @@ int cudeft_check_pmm_request(
                                   request->log_klin, request->log_plin)) {
     return CUDEFT_ERROR;
   }
+  double logk_low = CUDEFT_LOG_QMIN;  // ln of the smallest momentum
+  double k_last   = 0.0;              // the largest wavenumber [h/Mpc]
+  for (int i=0; i<request->nk; i++) {
+    logk_low = fmin(logk_low, request->logk_eval[i]);
+    k_last   = fmax(k_last, exp(request->logk_eval[i]));
+  }
+  if (CUDEFT_OK != check_continuation(request->nrows, request->log_klin,
+        request->log_plin, logk_low - LN_REACH,
+        log(k_last + 2.0*request->lambda) + LN_REACH)) {
+    return CUDEFT_ERROR;
+  }
   return check_options(options);
 }
 
@@ -384,6 +465,11 @@ int cudeft_check_pmm_request(
 //
 // The terms without an integral skip the options, because they do not use
 // them. An empty list (ntri = 0) passes, and may have NULL arrays.
+//
+// The momenta that the calculation reads, for check_continuation. Every term
+// reads the spectrum at the sides, from the shorter of k1 and k2 up to
+// k3 <= k1 + k2. The one-loop term also reads it from q_min to
+// k1 + k2 + lambda. A side k3 below k1, k2 and q_min is not tested.
 //
 // Side effects: a message with log_error for a refused request.
 // Thread safety: any number of threads.
@@ -422,7 +508,22 @@ int cudeft_check_bispec_request(
                                   request->log_klin, request->log_plin)) {
     return CUDEFT_ERROR;
   }
-  if (CUDEFT_BISPEC_1LOOP != request->term) {
+  const int has_loop = (CUDEFT_BISPEC_1LOOP == request->term);
+  double logk_low = has_loop ? CUDEFT_LOG_QMIN : INFINITY;  // smallest ln k
+  double k_last   = 0.0;  // the largest k1 + k2 [h/Mpc]
+  for (int i=0; i<request->ntri; i++) {
+    const double logk1 = request->logk1_eval[i];
+    const double logk2 = request->logk2_eval[i];
+    logk_low = fmin(logk_low, fmin(logk1, logk2));
+    k_last   = fmax(k_last, exp(logk1) + exp(logk2));
+  }
+  const double longest = k_last + (has_loop ? request->lambda : 0.0);
+  if (request->ntri > 0 &&
+      CUDEFT_OK != check_continuation(request->nrows, request->log_klin,
+        request->log_plin, logk_low, log(longest))) {
+    return CUDEFT_ERROR;
+  }
+  if (!has_loop) {
     return CUDEFT_OK;  // the options are for the integral
   }
   return check_options(options);

@@ -394,9 +394,9 @@ typedef struct
                                                       // [CUDEFT_NREP][nk]
   double cells[CUDEFT_MAX_NDIM*CUDEFT_GRID_NCELLS];   // weight of each cell
                                                       // [ndim][cells]
-  unsigned int hits[CUDEFT_MAX_BATCH_K];              // samples of replicate
-                                                      // 0 with a nonzero
-                                                      // value [nk]
+  unsigned int hits[CUDEFT_MAX_BATCH_K];              // nonzero values of
+                                                      // replicate 0, 2 for a
+                                                      // correction point [nk]
   unsigned int nlisted;                               // length of listed
   uint64_t listed[MAX_LISTED];                        // samples for 64 bits,
                                                       // two loops only

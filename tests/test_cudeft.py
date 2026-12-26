@@ -336,9 +336,19 @@ def test_values_at_a_fixed_number_of_samples(case):
     is far smaller than the errors that the other tests allow.
 
     The limit is 1e-9 of the value, and 1e-6 for two loops, whose kernels
-    lose more digits. The two-loop rows have a cutoff above 250 k, where
-    every sample is computed in 64 bits. The n_calls of the other rows are
-    no multiple of 4, so the last vector of some blocks is not full.
+    lose more digits. The two-loop rows form two buckets:
+      - the five k up to 0.03 h/Mpc have a cutoff above 250 k, where every
+        sample is computed in 64 bits;
+      - the nine k from 0.05 h/Mpc use the mixed sum of 32 and 64 bits. Its
+        values depend on the rounding of the 32-bit numbers, so their limit
+        is 1e-5.
+    Five k fill one vector of four 64-bit numbers, and nine k one vector of
+    eight 32-bit numbers. One k is left in each bucket, so the rows test both
+    loops over the wavenumbers, add_block and add_last.
+
+    The n_calls of the other rows are no multiple of 16. The 4 n_calls points
+    of a replicate then do not divide into 16 parts of whole vectors, so the
+    last vector of some blocks is not full.
     """
     name, term = case
     rows = reference_cases(FIXED_SAMPLES)[case]
@@ -351,8 +361,10 @@ def test_values_at_a_fixed_number_of_samples(case):
         angle = [float(row[2]) for row in rows]
         value = cudeft.b_mmm(logk, logk2, angle, LOG_P, LOG_K, CUTOFF, term, **options)
     expected = np.array([row[3] for row in rows])
-    limit = 1.0e-6 if "2" == term else 1.0e-9
-    np.testing.assert_allclose(value, expected, rtol=limit)
+    limit = np.full(len(rows), 1.0e-9)
+    if "2" == term:
+        limit = np.where(CUTOFF > 250.0*np.exp(logk), 1.0e-6, 1.0e-5)
+    assert np.all(np.abs(value/expected - 1.0) <= limit), (value, expected)
 
 
 # ---------------------------------------------------------------------------
@@ -550,6 +562,34 @@ def test_tables_with_steep_rows():
                                    p_mm(5.0 - 1.5*many, many, term), rtol=limit)
         np.testing.assert_allclose(p_mm(cutoff, LOG_K, term),
                                    p_mm(np.maximum(cutoff, -49.0), LOG_K, term), rtol=limit)
+
+
+def test_spectrum_that_climbs_beyond_its_rows(capfd):
+    """A table whose first or last line climbs too high is refused.
+
+    Outside the rows, the straight lines of ln P against ln k continue. The
+    table "falls" drops by 100 from ln k = 0 to 1, so its first line gives
+    ln P = 971 at the smallest loop momentum, where P is infinite for a
+    64-bit number. The table "rises" does the same at large k. Without the
+    check, the calls return infinite numbers or NaN.
+
+    The tree level reads the spectrum at the three sides only. A triangle
+    inside the rows is therefore valid, also for the table "falls".
+    """
+    falls = dict(log_klin=[0.0, 1.0], log_plin=[50.0, -50.0])
+    rises = dict(log_klin=[-9.0, -8.0], log_plin=[-50.0, 0.0])
+    k = np.log([0.1])
+    for table, message in ((falls, "first two rows"), (rises, "last two rows")):
+        for term in ("1", "quad", "2"):
+            with pytest.raises(ValueError):
+                cudeft.p_mm(k, lambda_=CUTOFF, term=term, device="cpu", **table)
+            assert message in capfd.readouterr().err, term
+        for term in ("0", "1"):
+            with pytest.raises(ValueError):
+                cudeft.b_mmm(k, k, [2.0], lambda_=CUTOFF, term=term, device="cpu", **table)
+            assert message in capfd.readouterr().err, term
+    side = np.log([1.2])
+    assert np.isfinite(cudeft.b_mmm(side, side, [2.0*np.pi/3.0], term="0", **falls)).all()
 
 
 def test_compiled_module_checks_the_lengths():
