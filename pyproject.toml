@@ -46,9 +46,12 @@ dependencies = ["numpy>=1.26,<2"]
 # Extras: packages that some uses need. pip installs them with
 #   python -m pip install ".[examples]"   CAMB and matplotlib, for the
 #                                         programs of python/examples
+#   python -m pip install ".[theory]"     SciPy and Cobaya, for the Theory
+#                                         blocks of python/cudeft/theory
 #   python -m pip install ".[test]"       pytest, for the checks of tests/
 [project.optional-dependencies]
-examples = ["camb>=1.5,<2", "matplotlib>=3.7,<3.11"]
+examples = ["camb>=1.5,<2", "matplotlib>=3.7,<3.11", "scipy>=1.10,<1.18"]
+theory = ["cobaya>=3.5,<4", "scipy>=1.10,<1.18"]
 test = ["pytest>=8,<10"]
 
 # Settings of scikit-build-core:
