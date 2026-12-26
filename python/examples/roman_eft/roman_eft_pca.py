@@ -616,7 +616,7 @@ def plot_counterterms_fig2(fid_bundle: dict, out_path: Path):
     axes[1].set_ylabel(r"$\vec{c}_{\mathrm{EE2}}$", fontsize=13)
     axes[1].set_xlabel(r"$z$", fontsize=13)
     axes[1].text(0.75, 0.85, "Two-Loop", transform=axes[1].transAxes, fontsize=12)
-    axes[1].legend(frameon=False, fontsize=10, loc="lower right")
+    axes[1].legend(frameon=False, fontsize=10, loc="upper right", bbox_to_anchor=(0.98, 0.78))
     axes[1].set_xlim(0.0, 4.0)
     fig.subplots_adjust(hspace=0.08)
     fig.savefig(out_path, dpi=180, bbox_inches="tight")

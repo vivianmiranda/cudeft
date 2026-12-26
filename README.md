@@ -10,7 +10,11 @@ NVIDIA GPU.
 
 This page shows how to install the package with pip and how to run the main
 example. The page [source/README.md](source/README.md) explains the method with
-its equations.
+its equations, [python/cudeft/theory/README.md](python/cudeft/theory/README.md)
+documents the optional Cobaya theory blocks (`cudeft_pk` and
+`cudeft_bispectrum`), and
+[python/examples/roman_eft/README.md](python/examples/roman_eft/README.md)
+presents the Roman real-space cosmic-shear two-loop EFT PCA example.
 
 # Table of contents
 1. [Overview](#overview)
@@ -1226,8 +1230,8 @@ adds 4 or 16 samples of a round
 
 | Folder or file | Content |
 | --- | --- |
-| `python/cudeft/` | the Python package |
-| [python/examples/](python/examples/README.md) | the main example and its CAMB helper |
+| `python/cudeft/` | the Python package and optional Cobaya theory blocks ([theory/](python/cudeft/theory/README.md)) |
+| [python/examples/](python/examples/README.md) | the main example, its CAMB helper, and the Roman cosmic-shear two-loop EFT PCA example ([roman_eft/](python/examples/roman_eft/README.md)) |
 | [source/](source/README.md) | the C code, its GPU version ([cuda/](source/cuda/README.md)) and the C++ connection to Python |
 | `python/cmake/` | how the build finds the libraries |
 | [tests/](tests/README.md) | the tests; `tests/data/` holds the values that they compare with, and `tests/settings/` the choice of the default accuracy |

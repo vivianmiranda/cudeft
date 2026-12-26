@@ -47,11 +47,16 @@ to data. `cudeft.p_mm` computes the loop terms, and the shape `"quad"` of a
 counterterm. The [Overview](../../README.md#overview) of the main README
 explains the terms.
 
-The folder holds two files:
+The folder holds two files and one survey subfolder:
 
 - `camb_spectrum.py`, whose function `matter_spectra` runs CAMB and returns
   the linear and the nonlinear spectra and the growth factor $`D(z)`$;
-- `matter_power.py`, the main example, which imports `matter_spectra`.
+- `matter_power.py`, the main example, which imports `matter_spectra`;
+- [roman_eft/](roman_eft/README.md), a standalone Roman real-space cosmic-shear
+  two-loop EFT PCA forecast using `cudeft` and the pip interface of
+  `cosmolike-core` (reproducing Figs. 5 and 7 of
+  [arXiv:2603.13031](https://arxiv.org/abs/2603.13031) with Eq. 86 Fisher FoM
+  convergence checks).
 
 Python finds `camb_spectrum.py` next to `matter_power.py`. Run the program in
 this folder all the same: it writes its tables and its figure into the working

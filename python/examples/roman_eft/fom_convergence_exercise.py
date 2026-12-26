@@ -54,7 +54,7 @@ from roman_eft_common import (
 )
 
 
-# Step sizes for the 5-point finite-difference Fisher stencils (~2.5% relative
+# Step sizes for the 5-point finite-difference Fisher stencils (~2-3% relative
 # steps matching roman_real/tests/check_fom_convergence.py).
 FISHER_STEPS = {
     "As_1e9": 0.05,
@@ -62,8 +62,8 @@ FISHER_STEPS = {
     "ns": 0.015,
     "H0": 1.5,
     "omegab": 0.00125,
-    "w": 0.04,
-    "wa": 0.10,
+    "w": 0.03,
+    "wa": 0.06,
     "a1": 0.05,
     "eta1": 0.05,
     "dz": 0.002,
@@ -314,7 +314,7 @@ def main():
         (
             "refined_boost3",
             "fisher",
-            {"CAMBAccuracyBoost": 3.0, "CLAccuracyBoost": 3.0, "k_per_logint": 75, "kmax": 22.5},
+            {"CAMBAccuracyBoost": 2.5, "CLAccuracyBoost": 3.0, "k_per_logint": 75, "kmax": 22.5},
             {"accuracy_boost": 3.0, "integration_accuracy": 2},
             1.0,
         ),
@@ -354,6 +354,17 @@ def main():
                 f"[{'PASS' if d_w['pass_1e_2'] else 'FAIL'}]"
             )
         print(line, flush=True)
+        os.makedirs(Path(args.out).parent or ".", exist_ok=True)
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    "adopt_limber_ss": int(args.adopt_limber_ss),
+                    "use_ee2": use_ee2,
+                    "runs": results,
+                },
+                fh,
+                indent=2,
+            )
 
     # Compare FoM drift relative to refined_boost3 reference.
     ref = results[-1]
