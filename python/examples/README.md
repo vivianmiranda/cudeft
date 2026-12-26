@@ -158,13 +158,14 @@ OUTPUT_FOLDER = "matter_boost_tables"
   $`z = 0`$, and rescaled ([The rescaling and the tables](#tables)).
 - The cutoff $`\Lambda`$ is the largest loop momentum. The loops depend on
   it, and the counterterms absorb this dependence.
-- An integral $`I`$ is finished when its error is below
-  $`\epsilon_\mathrm{rel} \lvert I \rvert`$, with
-  $`\epsilon_\mathrm{rel}`$ = `EPSREL`. The error comes from 16 independent
+- An integral $`I`$ is finished when its error is below the larger of
+  $`\epsilon_\mathrm{rel} \lvert I \rvert`$, with $`\epsilon_\mathrm{rel}`$ =
+  `EPSREL`, and `epsabs` times $`P_\mathrm{lin}(k)`$; with `epsabs=1e-12` the
+  relative part decides. The error comes from 16 independent
   estimates of the integral, the replicates
   ([source/README.md](../../source/README.md#errors), section Replicates and
   errors).
-- `n_calls` sets the largest number of samples. Summed over the 16
+- `n_calls` sets the cap of the number of samples. Summed over the 16
   replicates, it is the larger of $`64\, n_\mathrm{calls}`$ and 16,777,216 at
   one loop, and the larger of $`32\, n_\mathrm{calls}`$ and 1,048,576 at two
   loops. An integral that reaches the limit returns its value without a
@@ -218,10 +219,13 @@ leave out the timing of the call.
   neutrinos make the growth depend a little on $`k`$, and $`D(z)`$ is its
   value at $`k_g`$.
 
-The table starts at the smallest loop momentum of `cudeft`, $`10^{-4}`$
-h/Mpc, and ends at the cutoff. Above its last row, `cudeft` continues
-$`\ln P_\mathrm{lin}`$ as a straight line in $`\ln k`$, a power law, for the
-momenta $`|\mathbf{k} - \mathbf{q}|`$ beyond the cutoff.
+The table starts at the smallest loop momentum of `cudeft`, $`10^{-4}`$ h/Mpc,
+and ends at the cutoff, 10 h/Mpc. The docstring of `cudeft.p_mm` asks a table to
+reach $`k + \Lambda`$ at one loop and $`k + 2\Lambda = 20.5`$ h/Mpc at two loops.
+Above 10 h/Mpc this example accepts what `cudeft` does there: it continues
+$`\ln P_\mathrm{lin}`$ as the straight line of the last interval, a power law, for
+the open momenta such as $`\mathbf{k} - \mathbf{q}`$ and
+$`\mathbf{k} - \mathbf{q}_1 - \mathbf{q}_2`$.
 
 ## The loops at z = 0 <a name="loops"></a>
 
@@ -329,7 +333,7 @@ in the folder `matter_boost_tables`. Each has a header line that starts with
 Quad is a shape that a counterterm coefficient multiplies, so the program
 writes it into column 3 but leaves it out of the boosts. A likelihood adds the
 counterterms with coefficients from simulations or data, for example
-$`c\, k^2 P_\mathrm{lin}`$ and a coefficient times column 3
+$`c\, k^2 P_\mathrm{lin}`$ with a free coefficient $`c`$, and a coefficient times column 3
 ([Running the main example](../../README.md#main_example) of the main
 README). `np.loadtxt` reads a table and skips its header line:
 
@@ -348,7 +352,8 @@ $`k`$ from 0.005 to 0.5 h/Mpc:
 
 - the two-loop boost, column 6, as a thick solid line for each redshift;
 - HMCode2020, column 7, as a thin dashed line of the same color. The legend
-  names only the first dashed line, which stands for all four;
+  has one entry for the dashed lines; its label names $`z = 0`$, but it stands
+  for all four;
 - a gray line at 1, the linear spectrum.
 
 All curves start at 1 at small $`k`$, where the loops are small. The boosts

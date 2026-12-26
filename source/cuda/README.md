@@ -51,7 +51,7 @@ The GPU computes four integrals, the same as the processor:
 - `p_mm` with the term `"1"`: $`P_{22} + P_{13}`$, the power spectrum at one
   loop ([The power spectrum at one loop](../README.md#one_loop));
 - `p_mm` with the term `"quad"`: $`P_{22}`$ with one $`F_2`$ replaced by 1;
-- `p_mm` with the term `"2"`: $`P_{51} + P_{42} + P_{33a} + P_{33b}`$, the power
+- `p_mm` with the term `"2"`: $`P_{15} + P_{24} + P_{33a} + P_{33b}`$ (P51 and P42 in the code), the power
   spectrum at two loops ([The power spectrum at two loops](../README.md#two_loops));
 - `b_mmm` with the term `"1"`: $`B_{222} + B_{321a} + B_{321b} + B_{411}`$, the
   bispectrum at one loop ([The bispectrum](../README.md#bispectrum)).
@@ -60,8 +60,10 @@ The other terms of `b_mmm` need no integral and always run on the processor.
 
 The page uses these words of [../README.md](../README.md):
 
-- A **sample** is one choice of the loop momenta: one point of a lattice in the
-  unit cube ([The lattice rule](../README.md#lattice)).
+- A **point** is a number $`i`$ of the lattice in the unit cube
+  ([The lattice rule](../README.md#lattice)). A **sample** is point $`i`$ of one
+  replicate, mapped through the importance grid: one choice of the loop
+  momenta. So one point gives 16 samples.
 - A **replicate** is one of the 16 copies of the lattice, each with its own
   random shift. The scatter of their sums gives the error
   ([Replicates and errors](../README.md#errors)).
@@ -72,7 +74,9 @@ The page uses these words of [../README.md](../README.md):
 - A **hard sample** is one whose kernels lose too many digits in 32 bits
   ([The hard samples and their list](#hard)).
 
-**When the code runs.** We assume the active conda environment of the
+**How to use it.** The GPU computes a call when the package has GPU code, CUDA
+finds a GPU, and `device` is `"gpu"` or `"auto"`. We assume the active conda
+environment of the
 [Installation](../../README.md#install) of the main page, in a terminal at the
 root of this repository.
 

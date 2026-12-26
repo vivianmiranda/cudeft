@@ -14,7 +14,7 @@ source/structs.c       the input spectrum, the checks of a request, the tree-lev
 source/batch.c         the whole calculation on the processor; batch.h shares parts of it with the GPU code
 source/spt_kernels.h   the kernels F_n, G_n and the integrands, one text for every type (macros)
 source/kernel_types.h  the vectors v4d and v8f; batch_samples.h the blocks of samples, included per type
-source/cuda/           its GPU version (batch_gpu.h is the interface)
+source/cuda/           its GPU version; source/batch_gpu.h is the interface
 source/interface.cpp   pybind11 module; loops_wrapper.cpp converts Armadillo arrays. No calculation in C++.
 python/cudeft/         __init__.py: p_mm, b_mmm, has_gpu, set_log_level_debug
 python/examples/       matter_power.py (the main example) and camb_spectrum.py
@@ -104,7 +104,8 @@ maps to it.
   number. Inline math as $`x`$ on one line, display math in ```` ```math ```` blocks with `\tag{n}`.
 - Python docstrings: `Arguments:`, `Returns:` and `Raises:`, as in `python/cudeft/__init__.py`.
 - Every number in a README comes from a program of the repository (the times from `matter_power.py`), from a
-  data file that a test reads (`tests/data`), or from a formula of the code. Quote times only from an idle machine.
+  data file that a test reads (`tests/data`), from a formula of the code, or is a documented fact of the
+  hardware or of statistics, with its source. Quote times only from an idle machine.
 
 ## Optimization
 
@@ -125,8 +126,9 @@ maps to it.
   (`add_round`).
 - 32-bit numbers only where source/README.md shows them safe (section The mixed 32-bit and 64-bit
   calculation, and source/cuda/README.md). The kernels cancel, and 32 bits can lose every digit there. Every
-  change of the thresholds of `needs_64_bits` or of the GPU limits of hard samples (`HARD_*` of `cuda/structs_cuda.h`) needs the regression against
-  `tests/data/reference.txt` and the comparison with the 64-bit result.
+  change of the thresholds of `needs_64_bits` or of the GPU limits of hard samples (`HARD_*` of
+  `cuda/structs_cuda.h`) needs the regression against `tests/data/reference.txt` and the comparison with the
+  64-bit result.
 
 ## Conventions
 

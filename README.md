@@ -22,7 +22,7 @@ its equations.
     2. [The terms and the results](#results)
 6. [Accuracy, threads and the GPU](#accuracy)
 7. [Speed](#speed)
-    1. [The times](#times)
+    1. [How to measure the times](#times)
     2. [Momenta in units of k](#units_of_k)
     3. [The kernels once for each sample](#kernels_once)
     4. [Vectors and 32-bit numbers](#vectors)
@@ -188,7 +188,7 @@ computes the loops on such a grid, for one linear spectrum from CAMB (Table 1).
 | redshifts | 0, 0.5, 1 and 2, by the growth factor: $`D(z)^4`$ for one loop and quad, $`D(z)^6`$ for two loops |
 | cutoff $`\Lambda`$ | 10 h/Mpc |
 | requested error | 0.1% of each integral (`epsrel=1.0e-3`) |
-| linear spectrum | CAMB, flat $`\Lambda`$CDM with a massive neutrino, 1200 rows evenly spaced in $`\ln k`$ from $`10^{-4}`$ to 10 h/Mpc |
+| linear spectrum | CAMB, flat $`\Lambda`$CDM with a massive neutrino, 1200 rows evenly spaced in $`\ln k`$ from $`10^{-4}`$ to 10 h/Mpc; above 10 h/Mpc the example accepts the power law of the last row |
 
 **Step :one:** Go to the folder of the examples. The program writes its tables
 and its figure into the folder where it runs, and the short call of
@@ -226,8 +226,8 @@ boost_2loop = table[:, 6]   # (P_lin + P_1loop + P_2loop)/P_lin at z = 0.5
 ```
 
 The ratios contain no counterterm. A fit adds them, for example
-$`-2 c_s^2 k^2 P_\mathrm{lin}`$ and a coefficient times `P_quad`, with
-coefficients from simulations or data.
+$`c\,k^2 P_\mathrm{lin}`$ with a free coefficient $`c`$, and a coefficient times
+`P_quad`, with coefficients from simulations or data.
 [python/examples/README.md](python/examples/README.md) explains the program
 step by step.
 
@@ -258,10 +258,11 @@ $`(\mathrm{Mpc}/h)^3`$, or in any other pair of units with the same length.
 | `n_calls` | scales the cap of the number of samples: 64 or 32 times `n_calls`, but at least a fixed number ([Known limits](#limits), [source/README.md](source/README.md#rounds)) |
 | `device` | `"auto"`, `"cpu"` or `"gpu"` |
 
-Every array is copied, so the caller's arrays never change. The linear spectrum
-should extend beyond the loop momenta: below its first row and above its last
-row, the code continues the first and the last straight line of $`\ln P`$
-against $`\ln k`$.
+Every array is copied, so the caller's arrays never change. The table of the
+linear spectrum should reach from $`10^{-4}`$ h/Mpc to $`k + \Lambda`$ at one loop
+and $`k + 2\Lambda`$ at two loops, the longest open momenta. Outside its rows, the
+code continues the first and the last straight line of $`\ln P`$ against $`\ln k`$,
+a power law.
 
 ## The terms and the results <a name="results"></a>
 
@@ -318,8 +319,10 @@ the larger of two limits:
 $`\epsilon_\mathrm{abs}`$ is `epsabs` times $`P_\mathrm{lin}(k)`$ for `p_mm`, or times
 $`|B_\text{tree}|`$ for `b_mmm`; with `epsabs_scale=False` it is `epsabs` itself.
 The absolute limit matters where an integral crosses zero: a small relative
-error is out of reach there. The error comes from the scatter of 16 copies of
-the samples ([source/README.md](source/README.md#errors)).
+error is out of reach there. The error comes from the scatter of 16
+replicates: copies of the lattice of samples, each moved by its own random shift,
+which give 16 independent estimates of each integral
+([source/README.md](source/README.md#errors)).
 
 A smaller error costs more samples: half the error needs two to four times as
 many. The function does not return the error. A request that needs more samples
@@ -346,7 +349,8 @@ and the one-loop bispectrum use 32-bit numbers, with the samples that need 64
 bits computed in 64 bits instead, and a correction from every 64th sample. Two
 loops do this only in a bucket (a group of up to 64 wavenumbers) whose largest
 wavenumber has $`\Lambda/k \le 250`$, and a bucket returns to 64 bits when more
-than 55% of the samples of its first main round need them. On the A100, H100 and
+than 55% of the samples of its first round after the adaptation of the
+importance grid need them. On the A100, H100 and
 H200, everything runs in 64 bits.
 [source/cuda/README.md](source/cuda/README.md) explains the GPU code.
 
@@ -362,7 +366,7 @@ the steps below changes the integrands. The speed has four reasons:
 - vectors of four or eight numbers, and 32-bit numbers where they are safe;
 - a lattice and an importance grid need fewer samples for the same error.
 
-## The times <a name="times"></a>
+## How to measure the times <a name="times"></a>
 
 `matter_power.py` measures the time of each term after a short call that starts
 the threads and, on a GPU, the CUDA context (the state that CUDA builds for a
@@ -415,7 +419,8 @@ several numbers). At two loops it also uses vectors of eight 32-bit numbers for
 the samples where 32 bits keep enough digits, and a correction from every 64th
 sample keeps the average of the 64-bit result
 ([source/README.md](source/README.md#mixed)). On the GPU, thousands of threads
-compute one sample each ([source/cuda/README.md](source/cuda/README.md)).
+run at the same time, and each adds 4 or 16 samples of a round
+([source/cuda/README.md](source/cuda/README.md)).
 
 ## Samples from a lattice <a name="lattice_samples"></a>
 
@@ -726,7 +731,8 @@ threads than cores slow the calculation.
 
 Pass the linear spectrum of that redshift, or rescale the results at $`z = 0`$ with
 the linear growth factor $`D(z)`$: one loop and quad grow as $`D^4`$, two loops as
-$`D^6`$, the tree-level bispectrum as $`D^4`$ and the one-loop bispectrum as $`D^6`$.
+$`D^6`$, the tree-level bispectrum and the counterterm shapes of `b_mmm` as $`D^4`$
+(two factors $`P_\mathrm{lin}`$), and the one-loop bispectrum as $`D^6`$.
 The main example rescales, so it calls the package once for all redshifts.
 
 Two approximations enter here. First, the kernels $`F_n`$ are those of a universe of

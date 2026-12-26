@@ -336,14 +336,15 @@ F_4(\mathbf{q}, -\mathbf{q}, -\mathbf{k}_1, -\mathbf{k}_2)\, P(q) + \text{2 perm
 integral. Each is the shape that a coefficient of the effective field theory
 multiplies; the code returns the shape alone, and a fit to simulations or data
 gives the coefficient. Each shape has two more powers of a wavenumber than
-$`B_{\text{tree}}`$, the gradients of the counterterm.
+$`B_{\text{tree}}`$, because the counterterms carry two spatial derivatives.
 
 **The form.** With $`e_{ij}`$ a factor of the pair of sides $`i, j`$, the code
 writes $`S(e) = 2(e_{12} P_1 P_2 + e_{13} P_1 P_3 + e_{23} P_2 P_3)`$, and
 
 ```math
 B_{\text{soundspeed}} = (k_1^2 + k_2^2 + k_3^2)\,
-\left[F_2(\mathbf{k}_1, \mathbf{k}_2) P_1 P_2 + \text{2 perms}\right] ,
+\left[F_2(\mathbf{k}_1, \mathbf{k}_2) P_1 P_2 + \text{2 perms}\right]
+= \tfrac{1}{2}(k_1^2 + k_2^2 + k_3^2)\, B_{\text{tree}} ,
 \qquad
 B_{\text{quad1}} = S(e) \text{ with } e_{12} = k_3^2 ,\ e_{13} = k_2^2 ,\ e_{23} = k_1^2 ,
 \tag{18}
@@ -432,8 +433,11 @@ $`|\mathbf{k} - \mathbf{q}| > q`$ reads $`c < 1/(2r)`$. The code covers it in tw
 branches, each with a variable $`\mu \in [0, 1]`$ (the argument `mu` of
 `kernels_one_loop`):
 
-- the branch "plus" is $`c = -\mu \le 0`$, always in the region: the open
-  momentum is $`|\mathbf{k} + \mathbf{q}|`$;
+- the branch "plus" takes the loop momentum $`\mathbf{q} = -\mathbf{r}`$, where
+  $`\mathbf{r}`$ has the length $`q`$ and the cosine $`+\mu`$ with $`\mathbf{k}`$.
+  So $`c = -\mu \le 0`$, and the open momentum is
+  $`\mathbf{k} - \mathbf{q} = \mathbf{k} + \mathbf{r}`$, longer than $`q`$ for
+  every $`\mu`$: this branch is always in the region;
 - the branch "minus" is $`c = \mu\, \mu_{\max}`$ with
   $`\mu_{\max} = \min(1, 1/(2r))`$: the open momentum is
   $`|\mathbf{k} - \mathbf{q}|`$, and the factor $`\mu_{\max}`$ is the Jacobian of
@@ -458,11 +462,12 @@ P(q)\, P(|\mathbf{k}_3-\mathbf{q}|)\, P(|\mathbf{k}_2+\mathbf{q}|) .
 ```
 
 The three lengths $`q`$, $`|\mathbf{k}_3-\mathbf{q}|`$ and $`|\mathbf{k}_2+\mathbf{q}|`$
-come in six orders. The code wants the shortest of them to be the variable of the
-samples, so it adds three images:
+come in six orders. The images move the two orders where $`q`$ is the middle
+length, so that the shortest length becomes the variable of the samples:
 
 - image a, equation (21b) itself, at the points where $`q`$ is the shortest or the
-  longest of the three: four of the six orders;
+  longest of the three: four of the six orders. Where $`q`$ is the longest, an
+  open momentum is the shortest and stays an open momentum;
 - image b, for the order $`|\mathbf{k}_3-\mathbf{q}| < q < |\mathbf{k}_2+\mathbf{q}|`$:
   the new loop momentum $`\mathbf{q}' = \mathbf{k}_3-\mathbf{q}`$ is the shortest,
   and in $`\mathbf{q}'`$ the momenta are $`\mathbf{q}'`$, $`\mathbf{k}_3-\mathbf{q}'`$
@@ -514,7 +519,9 @@ the integral above it.
 ## The variables of the samples <a name="variables"></a>
 
 A sample is a vector $`x`$ of the unit cube, $`0 < x_d < 1`$. The code maps it to
-the loop momenta. $`\ell_{\mathrm{lo}}`$ and $`L`$ are the lower end and the
+the loop momenta. Two names keep the steps apart: $`u`$ is the coordinate of a
+lattice point (equation (30)), and $`x`$ the variable after the importance grid
+(equation (34)). $`\ell_{\mathrm{lo}}`$ and $`L`$ are the lower end and the
 length of the range of $`\ln r`$ (`lnr_lo` and `L` of `cudeft_bucket`; see
 [Buckets of wavenumbers](#buckets)). The importance grid moves each $`x_d`$
 before this map ([The importance grid](#grid)).
@@ -526,11 +533,16 @@ before this map ([The importance grid](#grid)).
 \tag{23}
 ```
 
+Here $`\mu \in [0, 1]`$ is not the cosine $`c`$ of $`\mathbf{q}`$ with $`\mathbf{k}`$
+itself: the branches of [Open momenta and their regions](#regions) map it to
+$`c = -\mu`$ or $`c = \mu\,\mu_{\max}`$.
+
 The angle of $`\mathbf{q}`$ around $`\mathbf{k}`$ is not a variable, because the
-integrand does not depend on it. With $`d^3q = k^3 r^3\, d\ln r\, d\mu\, d\phi`$,
+integrand does not depend on it. With the cosine $`c`$ of $`\mathbf{q}`$ with
+$`\mathbf{k}`$, $`d^3q = k^3 r^3\, d\ln r\, dc\, d\phi`$, and
 
 ```math
-\int_{\mathbf q} f = \frac{k^3}{4\pi^2} \int d\ln r\; r^3 \int_{-1}^{1} d\mu\, f .
+\int_{\mathbf q} f = \frac{k^3}{4\pi^2} \int d\ln r\; r^3 \int_{-1}^{1} dc\, f .
 \tag{24}
 ```
 
@@ -538,7 +550,7 @@ integrand does not depend on it. With $`d^3q = k^3 r^3\, d\ln r\, d\mu\, d\phi`$
 $`u_1`$ and at the mirror $`1 - u_1`$, and the importance grid maps each of them to
 $`x_1`$. On a uniform grid the two cosines are $`\mu`$ and $`1 - \mu`$. The two
 values are two samples of the same integral over $`\mu \in [0, 1]`$, so the sum of
-the pair is twice the average over $`[0, 1]`$. Where the integrand rises along
+the pair estimates twice the average over $`[0, 1]`$. Where the integrand rises along
 $`\mu`$, one value of the pair lies above the mean and the other below, so the
 sum of the pair scatters less than two independent samples.
 
@@ -587,9 +599,12 @@ $`\mathcal{A}`$, $`\mathcal{B}`$ of equation (4).
 
 1. The angle of $`\mathbf{r}_1`$ around $`\mathbf{k}`$ is free: a factor $`2\pi`$.
 2. The integrand is even in $`\varphi`$: $`[0, \pi]`$ counts twice.
-3. The integrand does not change when both cosines change sign (a reflection
-   through the plane perpendicular to $`\mathbf{k}`$): $`\mu_1 \in [0, 1]`$
-   counts twice.
+3. The integrand of a sample, its closed terms and all its entries together,
+   does not change when both cosines change sign (a reflection through the plane
+   perpendicular to $`\mathbf{k}`$). One open entry alone changes: the
+   reflection turns the entry with $`+\mathbf{r}_1`$ open into the entry with
+   $`-\mathbf{r}_1`$ open, which is why Table 2 has an entry for each sign. So
+   $`\mu_1 \in [0, 1]`$ counts twice.
 
 With $`d\mu_2 = 2\,dx_3`$ and $`d\varphi = \pi\,dx_4`$, the angles give
 $`2\pi \times 2 \times 2 \times 2 \times \pi = 16\pi^2`$, and
@@ -605,11 +620,14 @@ plane of the two lengths, and each point of this half comes from two points of
 the square of $`(x_0, x_1)`$. Equation (27) counts both, and so gives the integral
 over all momenta: the kernels of a sample are symmetric in the two loop momenta,
 the closed terms by themselves and the open terms because their entries (the
-choices of the open momentum, Table 2) put each momentum in each role. The code counts the half once instead: `front` of
+choices of the open momentum, Table 2) put each momentum in each role.
+
+**The factors.** The code counts the half once instead: `front` of
 `place_two_loops` is $`0.5/(4\pi^4)`$, and every kernel carries twice the factor
-that it has on all momenta (Table 2). The product is the same. Sorting also makes
-$`\mathbf{r}_1`$ the shorter momentum, which the regions and the choice of
-precision use.
+that it has on all momenta (Table 2). This is a choice of bookkeeping: only the
+product of `front` and the factors enters the result, and it is the same. Sorting
+also makes $`\mathbf{r}_1`$ the shorter momentum, which the regions and the choice
+of precision use.
 
 **Table 2.** The factors of the two-loop kernels. An entry is one choice of the
 open momentum: its sign and its role. On the half $`r_1 \le r_2`$ each total is
@@ -622,8 +640,11 @@ twice its value on all momenta.
 | $`P_{24}`$ | 24 | 4: $`\pm\mathbf{r}_1`$ and $`\pm\mathbf{r}_2`$ open | $`4 \times 24 = 96`$ | $`24 \times 2 = 48`$ on the region $`\vert\mathbf{k}-\mathbf{q}_1\vert > q_1`$ |
 | $`P_{33b}`$ | 9 | 4: the signs of $`\mathbf{r}_1`$ and $`\mathbf{r}_2`$ | $`4 \times 9 = 36`$ | $`6 \times 3 = 18`$ on the region where the open momentum is the longest |
 
-Each entry is the same integral, after a change of sign or an exchange of the two
-momenta, so the four entries give four times one entry.
+Over all momenta, the four entries are the same integral, after a change of sign
+or an exchange of the two momenta. On the sampled region ($`r_1 \le r_2`$,
+$`\mu_1 \ge 0`$) they differ: each covers one quarter of all pairs of momenta, and
+the four together cover every pair once. Their sum is therefore the symmetric
+integrand that equation (27) needs.
 
 ## The bispectrum samples <a name="bispectrum_samples"></a>
 
@@ -690,11 +711,11 @@ wavenumbers only, so a round costs less as the wavenumbers finish.
 
 ## The lattice rule <a name="lattice"></a>
 
-**Points.** The samples are not random numbers. Sample $`i`$ of a replicate has the
+**Points.** The samples are not random numbers. Point $`i`$ of a replicate has the
 coordinates
 
 ```math
-x_d(i) = \mathrm{frac}\left(o_d + i\,\alpha_d\right) , \qquad d = 0, \dots, n-1 ,
+u_d(i) = \mathrm{frac}\left(o_d + i\,\alpha_d\right) , \qquad d = 0, \dots, n-1 ,
 \tag{30}
 ```
 
@@ -713,7 +734,7 @@ fractions, so the points never fall onto a few lines.
 64-bit unsigned integers. An unsigned sum that passes $`2^{64}`$ wraps around,
 which is exactly the modulo 1 of equation (30), and it has no rounding error.
 `lattice_point` keeps the upper 52 bits and adds half a step:
-$`x = (\lfloor p/2^{12}\rfloor + 0.5)\, 2^{-52}`$ for the integer position $`p`$.
+$`u = (\lfloor p/2^{12}\rfloor + 0.5)\, 2^{-52}`$ for the integer position $`p`$.
 So a coordinate $`u`$ is never 0 or 1: its cell $`\lfloor 64 u\rfloor`$ of the
 importance grid stays below 64, and the mirror point $`1 - u`$ stays inside the
 interval.
@@ -813,7 +834,8 @@ sample so far.
 
 ## Rounds <a name="rounds"></a>
 
-**Adaptation rounds.** First, `nadapt` rounds of 2048 samples per replicate move
+**Adaptation rounds.** First, `nadapt` rounds of 2048 points (`NADAPT_POINTS`), so
+2048 samples in each replicate, move
 the importance grid ([The importance grid](#grid)). Each of them uses its own
 shifts. Their samples do not enter the result.
 
@@ -920,9 +942,11 @@ sample and wavenumber: equation (35) costs an exponential each time. So
 - The table reaches from $`q_{\min}/4`$ (power spectrum) or $`q_{\min}`$
   (bispectrum) to past the largest momentum of the
   request: $`4(k_{\max} + 2\Lambda)`$ for the power spectrum, and $`k_1 + k_2 + \Lambda`$
-  for the bispectrum. An open momentum is at most $`k + 2\Lambda`$ at two loops; the
-  factor 4 covers the vector lanes of a bucket, whose wavenumbers differ by up to
-  a factor 4.
+  for the bispectrum. An open momentum is at most $`k + 2\Lambda`$ at two loops.
+  But a bucket samples $`r`$ up to $`\Lambda/k_{\min}`$ (equation (29)), so at its
+  largest $`k`$, up to $`4k_{\min}`$, a sample can reach a loop momentum of
+  $`4\Lambda`$. The mask `inside` removes such a sample, but its reads of the table
+  must still stay inside the table; the factor 4 covers them.
 - The 32-bit copy stores $`P`$ in units of the largest $`P`$ of the table
   (`unit_f32`), and `add_block` multiplies the units back. Products of three
   spectra then stay well inside the range of a 32-bit number.
@@ -991,18 +1015,21 @@ if one of these holds:
   below $`3\times10^{-5}\max(1, r_2^2)`$.
 
 **The correction.** The other samples go to 32 bits. Their 32-bit values have a
-small bias, and every 64th sample (`CORRECTION_STEP`) measures it. Such a sample
+small bias, and the points whose number is a multiple of 64 (`CORRECTION_STEP`)
+measure it. Such a sample
 goes to both precisions, with the volume $`64J`$ in 64 bits and $`(1-64)J`$ in 32
 bits. With $`f_{32}`$ and $`f_{64}`$ the two values of a sample, the sum of a round
 is
 
 ```math
 \sum_{\text{hard}} J f_{64} + \sum_{\text{easy}} J f_{32}
-+ 64 \sum_{\text{every 64th easy}} J\,(f_{64} - f_{32}) .
++ 64 \sum_{\text{easy, point number a multiple of 64}} J\,(f_{64} - f_{32}) .
 \tag{36}
 ```
 
-The last sum takes one easy sample in 64, so its average is the sum of
+The last sum takes the easy samples among the points whose number is a multiple
+of 64, one point in 64, and the choice does not depend on the value. So its
+average is the sum of
 $`J(f_{64} - f_{32})`$ over all easy samples. Equation (36) therefore has the
 average of the 64-bit sum, and only the error grows a little. The argument needs
 a multiple of 64 points in a round. The goals of the rounds are multiples of 64;
@@ -1219,8 +1246,8 @@ than the cap allows. Raise `n_calls` or allow a larger error.
 **Step :two:** Find the bucket. `pmm_buckets` calls `integrate` for each bucket;
 print `f.n` and `logk` there to see which wavenumbers share it.
 
-**Step :three:** Find one round. `integrate` calls `add_round` with the first and
-the last sample of the round; `sums` holds the sum of each replicate and integral
+**Step :three:** Find one round. `integrate` calls `add_round` with the first point
+of the round and the goal, one past its last point; `sums` holds the sum of each replicate and integral
 afterwards.
 
 **Step :four:** Find one block. `add_samples` calls `fill_one_loop` or

@@ -190,9 +190,11 @@ def test_one_loop_against_the_textbook(term, power_of_F2, k):
 
     p_mm asks for the relative error 1e-4. The tolerance is 2e-3 of quad,
     which has the size of P22, for both terms. P22 + P13 is a small
-    difference of large terms (at k = 0.1 h/Mpc it is about 4% of quad), so
-    a tolerance relative to it would be far tighter than the errors allow.
-    A wrong factor or kernel moves the result by much more.
+    difference of large terms (at k = 0.1 h/Mpc it is about 4% of quad).
+    one_loop computes P22 and P13 separately, so the error of its
+    quadrature follows their size, and a tolerance relative to the sum
+    would be smaller than that error. A wrong factor or kernel moves the
+    result by much more.
     """
     value = cudeft.p_mm(np.log([k]), LOG_P, LOG_K, CUTOFF, term, epsrel=1.0e-4, device="cpu")
     expected = one_loop(k, power_of_F2)
@@ -356,9 +358,10 @@ np.savez(sys.argv[1], first_0=first[0], first_1=first[1], again_0=again[0], agai
 def run_program(path, threads):
     """Run PROGRAM in a new Python process with a number of threads.
 
-    OpenMP reads OMP_NUM_THREADS once, when a process starts, so each number
-    of threads needs a new process. PYTHONPATH lets the program import this
-    file. subprocess.run waits for the process and collects its stderr.
+    OpenMP reads OMP_NUM_THREADS once in a process, at the latest when it
+    first starts its threads, so each number of threads needs a new process.
+    PYTHONPATH lets the program import this file. subprocess.run waits for
+    the process and collects its stderr.
 
     Arguments:
       path    = the file of the results, an .npz file in a temporary folder.
@@ -433,7 +436,7 @@ def test_order_and_types_of_the_inputs():
 def test_wrong_arguments(changes, message, capfd):
     """A wrong argument gives a ValueError, and its text names the argument.
 
-    Each case changes one argument of a valid call. pytest.raises fails if no
+    Each case changes one or two arguments of a valid call. pytest.raises fails if no
     ValueError comes. The text must be in the message of the error (Python)
     or on stderr (C). capfd is an argument that pytest fills in: it collects
     what the process writes to stdout and stderr, also from C code, which

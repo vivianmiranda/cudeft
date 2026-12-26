@@ -222,8 +222,10 @@ limit: $`2 \times 10^{-3}`$ times the term quad at the same $`k`$. The term
 `"1"`, $`P_{22} + P_{13}`$, is a small difference of large terms. At
 $`k = 0.1`$ h/Mpc the reference values give $`-36.93`$ (Mpc/h)³ for it and
 $`917.5`$ (Mpc/h)³ for quad, so the limit is $`1.83`$ (Mpc/h)³, 5% of the
-term. A limit relative to the term itself would be far tighter than its
-errors allow.
+term. The reason is the reference: the quadrature of `one_loop` computes
+$`P_{22}`$ and $`P_{13}`$ separately, each much larger than their sum, so its
+error follows the size of $`P_{22}`$, the size of quad. A limit relative
+to the sum would be smaller than the error of the quadrature itself.
 
 ## Agreement up to rounding <a name="rounding"></a>
 
@@ -310,10 +312,9 @@ Results that must agree in every bit.
   fixed number of parts and adds them in a fixed order, and the package keeps
   no state from one call to the next.
 - How: OpenMP, a standard of compiler directives and a run-time library that
-  divides loops among threads, reads `OMP_NUM_THREADS` the first time it starts
-  its threads in a process. The test
-  therefore runs the program `PROGRAM` of the file in three new Python
-  processes, with 1, 3 and 8 threads (`run_program`). The program computes a
+  divides loops among threads, reads `OMP_NUM_THREADS` once in a process, at the
+  latest when it first starts its threads. The test therefore runs the program
+  `PROGRAM` of the file in three new Python processes, with 1, 3 and 8 threads (`run_program`). The program computes a
   case A (a two-loop `p_mm` at 31 wavenumbers and a one-loop `b_mmm` of two
   triangles), then a request with another table, 3 wavenumbers and another
   cutoff, then A again, and saves both A. In every run the second A must equal
@@ -344,7 +345,7 @@ Results that must agree in every bit.
 
 - What it proves: a wrong argument gives a `ValueError`, and the text names
   the argument (Table 2).
-- How: each case changes one argument of a valid call of `p_mm`. The first
+- How: each case changes one or two arguments of a valid call of `p_mm`. The first
   three are refused in `python/cudeft/__init__.py`, with the text in the
   message of the error. The others are refused in the C code, which writes the
   text to **stderr**, the standard error stream of the process; the
@@ -397,9 +398,9 @@ P(k) = A\, k^{0.96}\, T(k)^2 ,
 \tag{3}
 ```
 
-with $`A = 2 \times 10^6`$ and the transfer function $`T`$ of ApJ 304, 15 (1986)
-for the shape parameter $`\Gamma = 0.2`$. The
-spectrum has no baryon oscillations, so the quadrature of `one_loop`
+with $`A = 2 \times 10^6`$ and the fitting formula of the transfer function $`T`$
+of cold dark matter without baryons (ApJ 304, 15 (1986)), for the shape parameter
+$`\Gamma = 0.2`$. The spectrum has no baryon oscillations, so the quadrature of `one_loop`
 converges fast.
 
 - 512 rows from $`k = 10^{-5}`$ to $`100`$ h/Mpc, beyond every momentum of the
@@ -592,8 +593,8 @@ python -m pytest tests -k gpu
 
 On the processor, each call of `p_mm` and `b_mmm` uses all cores, unless
 `OMP_NUM_THREADS` sets another number of threads. OpenMP reads the variable
-the first time it starts its threads in a process, so set it before pytest
-starts.
+once in a process, at the latest when it first starts its threads, so set it
+before pytest starts.
 
 **Step :one:** Use four threads in this terminal.
 
