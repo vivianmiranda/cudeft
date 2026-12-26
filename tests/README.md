@@ -13,26 +13,30 @@ them, what each test proves, why it can fail, and what its data contain.
 function whose name starts with `test_` in the files whose names start with
 `test_`, and calls it. A test passes if its function returns. It fails at the
 first `assert` whose condition is false: the Python statement `assert` stops
-the function with an `AssertionError`. pytest skips a test, and does not run
-it, if a package or a device that the test needs is missing.
+the function with an `AssertionError`.
+
+pytest skips a test, and does not run it, if a package or a device that the
+test needs is missing, or if the system cannot run it.
 
 # Table of contents
 1. [Overview](#overview)
 2. [Running the tests](#running)
-3. [How the tests compare numbers](#compare)
+3. [Running some tests](#some_tests)
+4. [How the tests compare numbers](#compare)
     1. [Agreement within the requested errors](#within_errors)
     2. [Agreement up to rounding](#rounding)
     3. [Agreement in every digit](#every_digit)
-4. [The tests, group by group](#tests)
+5. [The tests, group by group](#tests)
     1. [Known values](#known_values)
     2. [Digit by digit](#digit_by_digit)
     3. [Arguments](#arguments)
     4. [The GPU](#gpu)
-5. [The tests of the theory blocks and of the Roman helpers](#theory_tests)
+6. [The tests of the theory blocks and of the Roman helpers](#theory_tests)
     1. [The power spectrum block: test_theory_eft_pk.py](#eft_pk_tests)
     2. [The bispectrum block: test_theory_bispectrum.py](#bispectrum_tests)
     3. [The Roman helpers: test_roman_eft_helpers.py](#roman_tests)
-6. [The data of the tests](#data)
+    4. [The Fisher and shear helpers: test_roman_eft_helpers.py](#fisher_tests)
+7. [The data of the tests](#data)
     1. [The linear spectrum smooth_spectrum](#spectrum)
     2. [The reference values reference.txt](#reference)
     3. [The values of fixed samples fixed_samples.txt](#fixed_samples)
@@ -40,13 +44,14 @@ it, if a package or a device that the test needs is missing.
 
 ### Common questions raised by developers
 
-7. [Appendices about failures](#appendix_failures)
+8. [Appendices about failures](#appendix_failures)
     1. [FAQ: Can a test fail by chance?](#chance)
     2. [FAQ: What does a failure after a change of the code mean?](#after_change)
     3. [FAQ: Why does pytest skip some tests?](#skipped)
-8. [Appendices about running](#appendix_running)
-    1. [FAQ: How can users choose the number of threads of the tests?](#threads)
-    2. [FAQ: Why does pytest report "No module named 'cudeft'"?](#no_module)
+9. [Appendices about running](#appendix_running)
+    1. [FAQ: What do the words of the last line of pytest mean?](#last_line)
+    2. [FAQ: How can users choose the number of threads of the tests?](#threads)
+    3. [FAQ: Why does pytest report "No module named 'cudeft'"?](#no_module)
 
 # Overview <a name="overview"></a>
 
@@ -90,23 +95,11 @@ loop momentum. The main README explains the terms
 `cudeft` computes each loop integral as an average over **samples**: points
 of the loop momenta, taken from a lattice, where the code evaluates the
 integrand ([source/README.md](../source/README.md#lattice), section The
-lattice rule). So each loop integral has a statistical error. The functions
-`p_mm` and `b_mmm` return the values only, without the errors. The tests of
-`test_cudeft.py` therefore compare numbers in three ways:
+lattice rule). So each loop integral has a statistical error, which `p_mm`
+and `b_mmm` do not return.
 
-- A loop integral and a second value of the same integral agree only within
-  the errors that the call requests (`epsrel`). The second value is a
-  quadrature of the textbook formulas (one loop), or a row of
-  `tests/data/reference.txt`, which `cudeft` computed with much smaller
-  errors. These tests allow a few requested errors.
-- A formula without an integral and an independent value of it agree up to
-  rounding.
-- Two calculations with the same samples must give the same numbers, digit
-  by digit.
-
-The samples come from fixed seeds inside the package, so each run on the same
-installation computes the same numbers on the processor. A test that passes
-once therefore passes in every run on that installation.
+The tests compare within a limit that this error sets, up to rounding, or
+digit by digit ([How the tests compare numbers](#compare)).
 
 Table 2 lists the tests of `test_cudeft.py` in the order of the file. Some
 tests have several **cases**: the line `@pytest.mark.parametrize` above such a
@@ -203,34 +196,24 @@ While the tests run, pytest prints one character for each test: a dot for a
 test that passes, `s` for a skipped test and `F` for a test that fails. The
 last line counts the results and gives the time of the run, between lines of
 `=` signs. No test may fail.
+[FAQ: What do the words of the last line of pytest mean?](#last_line)
+explains the words.
 
-For example, `python -m pytest tests/test_cudeft.py` ends with
-`47 passed, 5 skipped in 5.17s` on the 64 cores of an Intel Xeon Platinum
-8592+ without a GPU, with `OMP_NUM_THREADS=64`
-([FAQ: How can users choose the number of threads of the tests?](#threads)).
-For the whole folder, the counts depend on the optional packages
-([FAQ: Why does pytest skip some tests?](#skipped)).
+For example, on Linux without a GPU and with CAMB,
+`python -m pytest tests/test_cudeft.py` ends with `47 passed, 5 skipped`. For
+the whole folder, the counts depend on the optional packages
+([FAQ: Why does pytest skip some tests?](#skipped)). To run some tests only,
+see [Running some tests](#some_tests).
 
-The words of the last line mean:
+If a test fails, see [FAQ: Can a test fail by chance?](#chance) and
+[FAQ: What does a failure after a change of the code mean?](#after_change).
 
-- `passed`: every `assert` of the test holds;
-- `failed`: an `assert` is false, or the test stops with an exception that it
-  does not expect;
-- `skipped`: the test does not apply to this installation, such as a GPU test
-  without a GPU, or a Cobaya test without Cobaya
-  ([FAQ: Why does pytest skip some tests?](#skipped));
-- `deselected`: the option `-k` of Step :four: leaves the test out;
-- `warnings`: Python warnings that no test expects; a warning does not fail a
-  test;
-- `error`: pytest cannot prepare the test, for example when the import of
-  `cudeft` fails.
+# Running some tests <a name="some_tests"></a>
 
-pytest also ends with an exit status, which the command `echo $?` prints: 0 if
-no test fails, 1 if a test fails, and 2 if pytest stops before the tests, for
-example at an error while it collects them.
+The steps assume the terminal of [Running the tests](#running).
 
-**Step :three:** List the names of all tests and of their cases, without
-running them. Each line names one test in the form that Step :four: accepts.
+**Step :one:** List the names of all tests and of their cases, without
+running them. Each line names one test in the form that Step :two: accepts.
 
 ```bash
 python -m pytest tests --collect-only -q
@@ -239,7 +222,7 @@ python -m pytest tests --collect-only -q
 The name of a case adds its arguments in brackets. For example,
 `test_reference_values[p_mm-quad]` is the case of the term `"quad"` of `p_mm`.
 
-**Step :four:** Run some tests only. Choose one of the three commands.
+**Step :two:** Run some tests only. Choose one of the three commands.
 
 - one test: the file and the test, separated by `::`.
 
@@ -253,27 +236,27 @@ The name of a case adds its arguments in brackets. For example,
   python -m pytest "tests/test_cudeft.py::test_reference_values[p_mm-quad]"
   ```
 
-- every test whose name contains a word. `-k reference` runs
-  `test_reference_values` and `test_reference_values_on_the_gpu`.
+- every test whose name, with the names of its cases, contains a word.
+  `-k reference` runs `test_reference_values` and
+  `test_reference_values_on_the_gpu`.
 
   ```bash
   python -m pytest tests -k reference
   ```
 
-**Step :five:** Show why pytest skips tests. The option `-rs` adds one line for
-each reason to the summary at the end, such as `SKIPPED [4] ... no GPU`.
+**Step :three:** Show why pytest skips tests. The option `-rs` adds one line
+for each skipped test or group of cases, with its reason, such as
+`SKIPPED [4] ... no GPU` for the 4 cases of `test_reference_values_on_the_gpu`.
 
 ```bash
 python -m pytest tests -rs
 ```
 
-If a test fails, see [FAQ: Can a test fail by chance?](#chance) and
-[FAQ: What does a failure after a change of the code mean?](#after_change).
-
 # How the tests compare numbers <a name="compare"></a>
 
-This section explains the comparisons of `test_cudeft.py`. The tests of the
-other three files give their limits in their own sections.
+This section explains the three ways in which `test_cudeft.py` compares
+numbers, one subsection each. The tests of the other three files give their
+limits in their own sections.
 
 A loop integral $`I`$ is finished when the error $`\sigma`$ of its mean is
 below its allowed error,
@@ -304,8 +287,7 @@ of samples reaches a limit, which the argument `n_calls` sets.
 
 An integral that reaches the limit returns its value, and its error can then
 exceed the allowed one. One line on stderr then counts such integrals of the
-call
-([`test_warning_above_the_allowed_error`](#arguments)). The tests use the
+call ([`test_warning_above_the_allowed_error`](#arguments)). The tests use the
 default `n_calls`, except where their section says otherwise.
 
 ## Agreement within the requested errors <a name="within_errors"></a>
@@ -383,8 +365,10 @@ equal.
 # The tests, group by group <a name="tests"></a>
 
 This section explains the tests of `test_cudeft.py`. The file groups them by
-the property that they protect. Each test below has three parts: what it
-proves, how it works, and what a failure means.
+the property that they protect. Each test below says what it proves and how it
+works, and, where it matters, what it does not cover. Table 6 of
+[FAQ: What does a failure after a change of the code mean?](#after_change)
+says what a failure points to.
 
 ## Known values <a name="known_values"></a>
 
@@ -404,8 +388,6 @@ every term against the reference values, and the values of fixed samples.
   that of [The textbook test](#within_errors).
 - The function `F2` of the file is the kernel
   $`F_2(\mathbf{a}, \mathbf{b}) = 5/7 + (\mathbf{a}\cdot\mathbf{b}/2)(1/a^2 + 1/b^2) + (2/7)(\mathbf{a}\cdot\mathbf{b})^2/(a^2 b^2)`$.
-- A failure means: a wrong kernel $`F_2`$ or $`F_3`$, a wrong factor, a wrong
-  region of the open momentum, or a wrong range of the loop momenta.
 
 **`test_cutoff_against_the_textbook`**
 
@@ -415,7 +397,6 @@ every term against the reference values, and the values of fixed samples.
   `one_loop` with the same cutoff. The limit is that of
   [The textbook test](#within_errors). Between the cutoffs $`1`$ and $`10`$
   h/Mpc the value changes by 4% of quad, 20 times the limit.
-- A failure means: the cutoff of the request does not reach the calculation.
 
 **`test_bispectrum_at_tree_level`**
 
@@ -428,9 +409,6 @@ every term against the reference values, and the values of fixed samples.
 - How: the triangle $`k_1 = 0.08`$, $`k_2 = 0.15`$ h/Mpc at the angle 1.8 rad
   between the vectors has $`k_3 = 0.153`$ h/Mpc. The test computes $`F_2`$ of
   the three pairs of sides and compares with the relative limit $`10^{-4}`$.
-- A failure means: a wrong $`F_2`$, a wrong factor, or a wrong triangle, for
-  example an inner angle in place of the angle between $`\mathbf{k}_1`$ and
-  $`\mathbf{k}_2`$.
 
 **`test_reference_values`** (9 cases, one for each function and term of
 `reference.txt`)
@@ -444,53 +422,27 @@ every term against the reference values, and the values of fixed samples.
   $`10^{-9}`$ of [Agreement up to rounding](#rounding).
 - What it does not cover: an error that the code already had when the file
   was written, because `cudeft` itself computed the values of `reference.txt`.
-  The test finds a change of the results. The two-loop spectrum and the
-  one-loop bispectrum have no test against an independent calculation.
-- A failure means: a wrong kernel, factor or term, or a change of the code
-  that moves the samples and fails by chance
-  ([FAQ: Can a test fail by chance?](#chance)).
+  The test finds a change of the results. The two-loop spectrum, the one-loop
+  bispectrum and the shapes `"quad1"` to `"quad3"` have no test against an
+  independent calculation.
 
 **`test_values_at_a_fixed_number_of_samples`** (4 cases: the terms `"1"`,
 `"quad"` and `"2"` of `p_mm`, and `"1"` of `b_mmm`)
 
 - What it proves: the code draws the samples that it should, and computes each
-  of them, up to rounding. The other tests allow errors near 1%. They cannot see
-  a mistake such as a sample that counts twice.
+  of them, up to rounding. The other tests allow errors of 1% or more. They
+  cannot see a mistake such as a sample that counts twice.
 - How: each call asks for `epsrel=1e-12`, which no integral reaches. So it
   stops at its largest number of samples, and `n_calls` alone fixes the
   samples. The values must agree with `fixed_samples.txt` within $`10^{-9}`$ of
-  the value, or within $`10^{-6}`$ and $`10^{-5}`$ at two loops (see below),
-  because the two-loop kernels lose more digits.
-- Vectors. The processor computes in **vectors**: groups of four 64-bit or
-  eight 32-bit numbers, the **lanes**, that one instruction computes at once
-  ([source/README.md](../source/README.md#vectors), section Vectors of four
-  and eight numbers).
-- At one loop and for the bispectrum, the processor divides the points of each
-  replicate of a round into 16 parts. The `n_calls` of these rows, 262,147 and
-  524,291, are no multiple of 16, so some parts end with a vector of samples
-  that is not full.
-- The two-loop rows form two buckets. The five wavenumbers up to 0.03 h/Mpc
-  have $`\Lambda/k`$ above 250 (`MAX_CUTOFF_F32` of `source/batch.c`) and use
-  64 bits only, with the limit $`10^{-6}`$.
-- The nine from 0.05 h/Mpc use the mixed sum of 32 and 64 bits
-  ([source/README.md](../source/README.md#mixed), section The mixed 32-bit and
-  64-bit calculation). Their limit is $`10^{-5}`$, because their values depend
-  on the rounding of the 32-bit numbers.
-- The wavenumbers in the lanes. The code puts one wavenumber of a bucket into
-  each lane of a vector. Five wavenumbers are one vector of four 64-bit lanes
-  and one more, and nine are one vector of eight 32-bit lanes and one more. So
-  both loops over the wavenumbers run (`add_block` and `add_last` of
-  `source/batch_samples.h`).
+  the value, or within $`10^{-6}`$ and $`10^{-5}`$ at two loops. The section
+  [The values of fixed samples fixed_samples.txt](#fixed_samples) explains the
+  rows, the limits and the parts of the code that they reach.
 - What it does not cover: the GPU, whose sums change from run to run, and the
   thresholds that send a two-loop sample to 64 bits (`MIN_SUM2_F32` and the
   other bounds of `which_need_64_bits` in `source/batch.c`). A change of them
   can stay within the limit $`10^{-5}`$, so it needs a comparison with a
   calculation in 64 bits only.
-- A failure means: a change of the lattice, of the **importance grid** (the
-  map that moves the samples to where the integrand is large:
-  [source/README.md](../source/README.md#grid), section The importance grid),
-  or of the rounds; a sample that counts twice or not at all; or a less
-  accurate kernel.
 
 ## Digit by digit <a name="digit_by_digit"></a>
 
@@ -512,9 +464,6 @@ Results that must agree in every bit, and the cores that OpenMP may use.
   wavenumbers and another cutoff, then A again, and saves both A. In every run
   the second A must equal the first, and every run must equal the run on one
   thread.
-- A failure means: a sum whose order depends on the threads, a variable that
-  keeps a value from one call to the next, memory that the code reads before
-  it writes it, or a crash at the exit of Python (a return code other than 0).
 
 **`test_order_and_types_of_the_inputs`**
 
@@ -526,9 +475,6 @@ Results that must agree in every bit, and the cores that OpenMP may use.
   `p_mm` groups the sorted wavenumbers into buckets itself, so both calls meet
   the same samples. The result must own its memory (`flags.owndata`), and an
   empty list of wavenumbers must give an empty result.
-- A failure means: the result depends on the order of the input, a copy of an
-  input has another type, or the result is the memory of the compiled module
-  and not a copy.
 
 **`test_more_wavenumbers_than_one_bucket_holds`**
 
@@ -537,8 +483,6 @@ Results that must agree in every bit, and the cores that OpenMP may use.
   the term quad at 100 wavenumbers between 0.1 and 0.2 h/Mpc makes one bucket
   of 64 and one of 36. A call with these 36 alone makes the same bucket, with
   the same samples, so its values must have the same digits.
-- A failure means: a bucket after the first one is lost, or writes its values
-  to the wrong places.
 
 **`test_bound_threads_next_to_camb`** (2 cases: `cudeft` or CAMB imported first)
 
@@ -549,10 +493,11 @@ Results that must agree in every bit, and the cores that OpenMP may use.
   (`libgomp`) in the process for its number of places, here cores. Both must
   give the number that `cudeft` alone gives.
 - pytest skips it without CAMB, and on a Mac, where threads are not bound.
-- A failure means: one of the two packages would run all its threads on one
-  core (`_load_compiled_module` of `python/cudeft/__init__.py`).
 
 ## Arguments <a name="arguments"></a>
+
+Wrong arguments, tables at the limits, the warning about unfinished
+integrals, and the defaults.
 
 **`test_wrong_arguments`** (14 cases)
 
@@ -565,8 +510,6 @@ Results that must agree in every bit, and the cores that OpenMP may use.
   `ValueError` then points to that line.
 - `capfd` is an argument that pytest fills in: it collects what the process
   writes to stderr, also from C code.
-- A failure means: a wrong argument computes anyway, raises another error, or
-  its text does not name the argument.
 
 **Table 3.** The cases of `test_wrong_arguments`.
 
@@ -587,7 +530,7 @@ Results that must agree in every bit, and the cores that OpenMP may use.
 | `log_plin` with one value −∞ | `log_plin[300]` | C, stderr | P = 0 has no logarithm |
 | `logk_eval=[], device="tpu"` | `is not 'auto', 'cpu' or 'gpu'` | C, stderr | an unknown device, also without a wavenumber |
 
-**`test_tables_with_steep_rows`** (1 case)
+**`test_tables_with_steep_rows`**
 
 - What it proves: tables with large steps of $`\ln P`$ are valid and give the
   right values.
@@ -596,15 +539,12 @@ Results that must agree in every bit, and the cores that OpenMP may use.
   that stops falling at $`\ln P = -49`$, where it adds nothing to the
   integrals. The limit is $`10^{-8}`$ at one loop, and $`10^{-4}`$ at two
   loops, where the 32-bit numbers of the two tables round differently.
-- A failure means: a check refuses a valid table (`check_spectrum` of
-  `source/structs.c`), or the finer table of `table_init` in `source/batch.c`
-  misses the straight lines of the input.
 
-**`test_spectrum_that_climbs_beyond_its_rows`** (1 case)
+**`test_spectrum_that_climbs_beyond_its_rows`**
 
 - What it proves: a table whose first or last straight line continues above
-  $`\ln P = 50`$ at a momentum of the calculation is refused, with a message
-  that says where to add rows.
+  $`\ln P = 50`$ at a momentum of the calculation is refused, and stderr names
+  the first or the last two rows.
 - How: a table of two rows falls from $`\ln P = 50`$ to $`-50`$ between
   $`\ln k = 0`$ and 1. Its line gives $`\ln P = 971`$ at the smallest loop
   momentum, $`10^{-4}`$ h/Mpc, where $`P`$ is infinite for a 64-bit number. A
@@ -617,24 +557,20 @@ Results that must agree in every bit, and the cores that OpenMP may use.
   refused. An empty list must give an empty result.
 - A third table has one interval of 40 in $`\ln k`$. Its line reaches
   $`\ln P = 49`$ at $`2.5 \times 10^{-5}`$ h/Mpc, so it is valid, and its
-  two-loop term must be finite. This is the lowest momentum that the check
-  reads: a quarter of the smallest loop momentum, because the wavenumbers of a
-  bucket differ by up to a factor 4 (`LN_REACH` of `source/structs.c`).
-- A failure means: a call can return infinite numbers or NaN
-  (`check_continuation` of `source/structs.c`, or the rows before the input in
-  `table_init` of `source/batch.c`).
+  two-loop term, with `epsrel=1e-2` and `n_calls=1000`, must be finite.
+- $`2.5 \times 10^{-5}`$ h/Mpc is the lowest momentum that the check reads: a
+  quarter of the smallest loop momentum, because the wavenumbers of a bucket
+  differ by up to a factor 4 (`LN_REACH` of `source/structs.c`).
 
-**`test_compiled_module_checks_the_lengths`** (1 case)
+**`test_compiled_module_checks_the_lengths`**
 
 - What it proves: the compiled module refuses arrays that are shorter than the
   others of their group.
 - How: the test calls `cudeft._cudeft.p_mm_batch` and `b_mmm_batch` directly,
   without the checks of `python/cudeft/__init__.py`, with a short `log_plin`
   and a short `logk2_eval`.
-- A failure means: the C code could read past the end of an array
-  (`check_length` of `source/loops_wrapper.cpp`).
 
-**`test_warning_above_the_allowed_error`** (1 case)
+**`test_warning_above_the_allowed_error`**
 
 - What it proves: a call says how many of its integrals did not reach their
   allowed error, and a normal call says nothing.
@@ -644,10 +580,8 @@ Results that must agree in every bit, and the cores that OpenMP may use.
   stderr. The line must say `Raise n_calls above 300000`, the `n_calls` of
   the call, which is above the least limit of one loop, 262,144. With
   `epsrel=1e-3`, stderr must stay empty.
-- A failure means: a result can be less accurate than requested without a sign
-  (`cudeft_warn_missed` of `source/batch.c`).
 
-**`test_default_number_of_samples`** (1 case)
+**`test_default_number_of_samples`**
 
 - What it proves: a call without `n_calls` gives the bits of
   `n_calls=20000000` for the term `"2"` of `p_mm`, and the bits of
@@ -667,16 +601,11 @@ Results that must agree in every bit, and the cores that OpenMP may use.
   n_calls not change a small request?). So 300,000 and 600,000 raise the
   limit, but every value up to these bounds gives the bits of 100,000, and the
   test cannot tell 100,000 from them.
-- Likewise, if the term `"2"` reaches its error before the limit, a larger
-  `n_calls` gives the bits of 20,000,000.
 - `test_defaults_are_the_chosen_settings` checks the 20,000,000 of `"2"` and the
   100,000 of `b_mmm` exactly. No test checks the 100,000 of `"1"` and `"quad"`
   exactly.
-- A failure means: a default of `n_calls` changed, or the given `n_calls` is
-  not used (`_N_CALLS_1LOOP`, `_N_CALLS_2LOOP` and `p_mm` in
-  `python/cudeft/__init__.py`, the signature of `b_mmm`).
 
-**`test_defaults_are_the_chosen_settings`** (1 case)
+**`test_defaults_are_the_chosen_settings`**
 
 - What it proves: the default `epsrel` and `epsabs` of `p_mm` and `b_mmm`, the
   default `n_calls` of `b_mmm` and that of the term `"2"` of `p_mm` are those
@@ -687,9 +616,9 @@ Results that must agree in every bit, and the cores that OpenMP may use.
   It compares them with the signatures of the two functions, and with
   `_N_CALLS_2LOOP` of `python/cudeft/__init__.py`, because the signature of
   `p_mm` has `n_calls=None`.
-- A failure means: a default changed without a new run of the program.
+- What it does not cover: the settings of CAMB in `camb_spectrum.py`.
 
-**`test_default_accuracy_at_a_zero`** (1 case)
+**`test_default_accuracy_at_a_zero`**
 
 - What it proves: a call with the defaults reaches its allowed error also
   where the two-loop term vanishes, here at $`k = 0.5672`$ h/Mpc. A relative
@@ -697,7 +626,6 @@ Results that must agree in every bit, and the cores that OpenMP may use.
 - How: the call must write nothing to stderr, and the value must be small,
   below $`0.01\, P_\mathrm{lin}(k)`$. The same call with `epsabs=1e-12` and
   `n_calls=1000000` must warn, which shows that the point is a hard one.
-- A failure means: `epsabs` is too small or is not used.
 
 ## The GPU <a name="gpu"></a>
 
@@ -712,11 +640,8 @@ Results that must agree in every bit, and the cores that OpenMP may use.
   GPU ([FAQ: Why does pytest skip some tests?](#skipped)).
 - The GPU adds its sums in an order that changes from run to run, so its last
   digits change as well. These changes are far below limit (2).
-- A failure means: the GPU code is wrong, or a change moved its samples and the
-  test fails by chance. [source/cuda/README.md](../source/cuda/README.md)
-  explains the GPU code.
 
-**`test_squeezed_triangle_on_the_gpu`** (1 case)
+**`test_squeezed_triangle_on_the_gpu`**
 
 - What it proves: the GPU is as accurate as the processor for a triangle with
   one short side, here $`k_1 = 0.1`$ and $`k_2 = 0.001`$ h/Mpc.
@@ -725,8 +650,6 @@ Results that must agree in every bit, and the cores that OpenMP may use.
   kernels cancel to a tiny rest, and 32-bit numbers lose all their digits there
   ([source/cuda/README.md](../source/cuda/README.md#hard), section The hard
   samples and their list).
-- A failure means: the GPU computes the hard samples in 32 bits, which moves
-  the value of this triangle by more than the limit.
 
 # The tests of the theory blocks and of the Roman helpers <a name="theory_tests"></a>
 
@@ -744,12 +667,13 @@ The words of these tests:
   reads the predictions from the **provider**, the object that hands the
   results of each block to the others. `get_model` builds the components from
   a dictionary of settings, and `model.loglike` runs them at one point.
-- **Errors inside Cobaya.** Cobaya catches an error inside a component, also a
-  failed `assert`, and gives the point the log-likelihood −∞, unless the
-  component has the option `stop_at_error: True`. So the two Cobaya tests end
-  with `assert np.isfinite(logp[0])`, and a failed check inside shows there,
-  without its reason. To see the reason, add `"stop_at_error": True` to the
-  settings of the blocks and of the likelihood `check` in a copy of the test.
+- **Errors inside Cobaya.** Cobaya catches most errors inside a component,
+  among them a failed `assert` and a `ValueError`, and gives the point the
+  log-likelihood −∞. Errors such as `KeyError`, `TypeError` or
+  `AttributeError` still stop the run with their traceback.
+- So the two Cobaya tests end with `assert np.isfinite(logp[0])`, and a failed
+  check inside shows there, without its reason. To see the reason, call
+  `get_model(info, stop_at_error=True)` in a copy of the test.
 - **Producer.** The class that computes the tables of a block without Cobaya:
   `EFTPowerProducer` for `cudeft_pk`, and `TreeBispectrumProducer` for
   `cudeft_bispectrum`. Its method `prepare` computes the tables of one set of
@@ -774,19 +698,17 @@ the blocks.
 ## The power spectrum block: test_theory_eft_pk.py <a name="eft_pk_tests"></a>
 
 `cudeft_pk` builds the matter power spectrum of the effective field theory
-(EFT) from the terms of `p_mm`
-([python/cudeft/theory/README.md](../python/cudeft/theory/README.md#eft_equations),
-section The EFT matter power spectrum and counterterms):
+(EFT) from the terms of `p_mm`. It adds **counterterms**, such as
+$`-2\pi^2 c\, (k/k_\mathrm{NL})^2 P_\mathrm{lin}(k)`$ with
+$`k_\mathrm{NL} = 1`$ h/Mpc and a free coefficient $`c`$ (here `c_s1_sq`).
+The **infrared (IR) resummation** damps the baryon acoustic oscillations
+(BAO), the wiggles of $`P_\mathrm{lin}(k)`$.
 
-- the **counterterms**: shapes such as
-  $`-2\pi^2 c\, (k/k_\mathrm{NL})^2 P_\mathrm{lin}(k)`$, with
-  $`k_\mathrm{NL} = 1`$ h/Mpc and a free coefficient $`c`$, here `c_s1_sq`;
-- the **IR resummation**: the damping of the baryon acoustic oscillations
-  (BAO), the wiggles of $`P_\mathrm{lin}(k)`$, by the large-scale flows of
-  matter;
-- the **UV completion**: above $`k_\mathrm{UV}/D(z)`$, with $`D(z)`$ the growth
-  factor, the spectrum follows a given nonlinear spectrum $`P_\mathrm{UV}`$,
-  scaled to join the EFT spectrum continuously.
+The **ultraviolet (UV) completion** joins a given nonlinear spectrum
+$`P_\mathrm{UV}`$ above $`k_\mathrm{UV}/D(z)`$, with $`D(z)`$ the growth
+factor. The theory README explains the three
+([python/cudeft/theory/README.md](../python/cudeft/theory/README.md#eft_equations),
+section The EFT matter power spectrum and counterterms).
 
 Without SciPy, pytest skips the whole file (`pytest.importorskip("scipy")` at
 its top). The two producer tests use a smooth linear spectrum of the form of
@@ -810,7 +732,9 @@ formulas for $`D(z)`$ and $`P_\mathrm{UV}`$.
     output cache with a positive value, so the caller got a copy;
   - B, `c_s1_sq` = 0.05: a hit of the loop cache, because the loops do not
     depend on the counterterm, a miss of the output cache, and other values;
-  - A again: a hit of the output cache, with the bits of the second A;
+  - A again: the bits of the second A. The output cache holds 8 entries, so
+    A is still kept, but the test does not read `output_cache_hit` at this
+    step;
   - `c_s1_sq` = 500 makes the spectrum negative, and `prepare` must raise
     `NonPositivePowerError`, a `ValueError` with which a sampler can reject
     the point.
@@ -823,12 +747,12 @@ formulas for $`D(z)`$ and $`P_\mathrm{UV}`$.
   value plus a sum of 9 B-splines in redshift (smooth cubic pieces, see
   `test_bspline_partition_of_unity_and_invertibility`). A basis of a few
   columns of 45 = 5 × 9 rows gives these 45 coefficients, and one free
-  amplitude multiplies each column
+  amplitude multiplies each column.
+- In the Roman example, a principal component analysis (PCA) of the Fisher
+  matrix of the 45 coefficients chooses the columns, hence the name
   ([python/cudeft/theory/README.md](../python/cudeft/theory/README.md#pk_modes),
-  section Counterterm modes and parameter names).
-- In the Roman example, a principal component analysis (PCA) of the data
-  chooses the columns, hence the name. Here the basis is 3 orthonormal columns
-  from seeded random numbers, and the amplitudes are 0.
+  section Counterterm modes and parameter names). Here the basis is 3
+  orthonormal columns from seeded random numbers, and the amplitudes are 0.
 - What it proves: a two-loop producer with IR resummation, the mode `"pca"` and
   the fit of the background counterterms to $`P_\mathrm{UV}`$
   (`calibrate_background=True`) gives positive spectra at 16 wavenumbers and 6
@@ -838,8 +762,10 @@ formulas for $`D(z)`$ and $`P_\mathrm{UV}`$.
   table at the nodes within $`10^{-10}`$ relative, and finite positive values
   at $`k = 10^{-4}`$ and 20 1/Mpc, outside its table.
 - What it does not cover: the values of the spectrum, of which it checks the
-  sign only, and the mode `"spline"`, with one free coefficient for each
-  B-spline, which no test calls.
+  sign only. Nor the basis: with the amplitudes 0 the deviation from the
+  background is 0, so a wrong or an ignored basis also passes. Nor the mode
+  `"spline"`, with one free coefficient for each B-spline of each
+  counterterm, which no test calls.
 
 **`test_cobaya_cudeft_pk_eft_power_and_baryon_suppression`**
 
@@ -856,10 +782,10 @@ formulas for $`D(z)`$ and $`P_\mathrm{UV}`$.
   nonlinear spectrum of CAMB, must be finite and positive.
 - What it does not cover: the agreement of the two spectra at small $`k`$. The
   test asks for the ratio 1 within $`10^{-3}`$ at $`z = 0`$ and
-  $`k = 10^{-4}`$ 1/Mpc ($`1.5 \times 10^{-4}`$ h/Mpc). Below the smallest
-  wavenumber of the table of the block, `eval_kmin` ($`10^{-3}`$ h/Mpc by
-  default), the block sets the ratio to exactly 1
-  (`_compute_baryon_suppression` of `cudeft_pk.py`), so the check tests this
+  $`k = 10^{-4}`$ 1/Mpc ($`1.5 \times 10^{-4}`$ h/Mpc).
+- Below the smallest wavenumber of the table of the block, `eval_kmin`
+  ($`10^{-3}`$ h/Mpc by default), the block sets the ratio to exactly 1
+  (`_compute_baryon_suppression` of `cudeft_pk.py`), so this check tests that
   rule only.
 
 ## The bispectrum block: test_theory_bispectrum.py <a name="bispectrum_tests"></a>
@@ -886,8 +812,9 @@ The first two tests need NumPy and `cudeft` only.
 
 **`test_tree_bispectrum_matches_cudeft_and_caches`**
 
-- What it proves: the table equals `b_mmm(..., term="0")` on ordinary
-  triangles, grows as $`D(z)^4`$, and its cache follows A → A → B → A.
+- What it proves: at 315 ordinary triangles, the table holds the value of
+  `b_mmm(..., term="0")` for the right triangle at the right place. The table
+  grows as $`D(z)^4`$, and its cache passes A → A → B → A.
 - The grid: 6 redshifts, 32 values of $`\ln r`$ from −18 to 12, 25 of
   $`\ln u`$ from −24 to 0, and 9 of $`v`$, with the default growth mode
   `"factorized"`, $`B(z) = D(z)^4 B(0)`$.
@@ -901,16 +828,20 @@ The first two tests need NumPy and `cudeft` only.
     $`10^{-11}`$ relative;
   - $`\ln B(z) - \ln B(0) = 4 \ln D(z)`$ within $`10^{-12}`$, with
     $`\ln D`$ interpolated linearly in $`z`$;
-  - the cache keeps the last result only. A again returns the same object. B,
-    with $`1.25\, P_\mathrm{lin}`$, gives $`\ln B`$ larger by $`2 \ln 1.25`$
+  - the cache: A again returns the same object, a hit. B, with
+    $`1.25\, P_\mathrm{lin}`$, gives $`\ln B`$ larger by $`2 \ln 1.25`$
     within $`10^{-11}`$, because $`B_\mathrm{tree}`$ is quadratic in
-    $`P_\mathrm{lin}`$. A again is a miss, computed anew, and must give the
-    bits of the first A.
-- What it does not cover: the values of the rest of the grid, of which it
-  checks only that they are finite. The producer does not send these triangles
-  to `b_mmm`: $`u < 10^{-4}`$, a short side of $`10^{-5}`$ h/Mpc or less, a
-  side with $`|\ln k| > 40`$, or $`\ln P`$ outside [−300, 48]. It computes them
-  with a formula in logarithms
+    $`P_\mathrm{lin}`$. A again must give the bits of the first A.
+- What it does not cover: that the last A is a miss. The producer keeps the
+  last result only, so it computes A anew, but the test does not check it.
+- Nor `b_mmm` itself: the producer calls `b_mmm` for these 315 triangles, so
+  the check tests the triangles, their angles and the layout of the table.
+- Nor the values of the other points of the grid, of which it checks only that
+  they are finite. Some of them also go to `b_mmm`, outside the box of the
+  check. The producer computes the rest with a formula in logarithms.
+- These are the triangles with $`u < 10^{-4}`$, a short side of $`10^{-5}`$
+  h/Mpc or less, a side with $`|\ln k| > 40`$, or $`\ln P`$ outside
+  [−300, 48]
   ([python/cudeft/theory/README.md](../python/cudeft/theory/README.md#faq_squeezed),
   section FAQ: How does cudeft_bispectrum handle ultra-squeezed triangles?).
 
@@ -941,12 +872,15 @@ The first two tests need NumPy and `cudeft` only.
 
 ## The Roman helpers: test_roman_eft_helpers.py <a name="roman_tests"></a>
 
-The file tests the functions of `python/cudeft/theory/ir_resummation.py`,
+The Roman example forecasts the cosmic shear of the Roman Space Telescope
+([python/examples/roman_eft/README.md](../python/examples/roman_eft/README.md)).
+This file tests the functions of `python/cudeft/theory/ir_resummation.py`,
 which the blocks and the Roman example use, and the Fisher and shear helpers
 of `python/examples/roman_eft/roman_eft_common.py`, which the Roman example
-uses ([python/examples/roman_eft/README.md](../python/examples/roman_eft/README.md)).
-Without SciPy, pytest skips the whole file. It calls no loop integral and
-needs no cosmolike-core.
+uses. Without SciPy, pytest skips the whole file. It calls no loop integral.
+
+This section explains the four tests of `ir_resummation.py`, and the next one
+the two of `roman_eft_common.py`.
 
 **`test_bspline_partition_of_unity_and_invertibility`**
 
@@ -965,24 +899,34 @@ needs no cosmolike-core.
   spectrum. Between 0.04 and 0.25 h/Mpc the largest deviation falls below a
   quarter. The smooth spectrum is `eh_nowiggle`, the formula without BAO of
   arXiv:astro-ph/9709112, "Baryonic features in the matter transfer function".
-- For the IR damping it checks only that $`0 < \Sigma^2 < 200`$ (Mpc/h)², that
-  `ir_resum_piece` leaves a spectrum without wiggles unchanged (true for any
-  damping factor), and that the damping factors $`e^{-S}`$, $`e^{-S}(1 + S)`$
-  and $`e^{-S}(1 + S + S^2/2)`$, with $`S = k^2 \Sigma^2`$, grow with their
-  order. It compares no value with an independent one.
+- For the IR damping it checks three properties only. $`\Sigma`$, the typical
+  distance by which the flows of large scales move matter
+  (`ir_damping_sigma2`), has $`0 < \Sigma^2 < 200`$ (Mpc/h)². `ir_resum_piece`
+  leaves a spectrum without wiggles unchanged, which holds for any damping
+  factor.
+- And the damping factors $`e^{-S}`$, $`e^{-S}(1 + S)`$ and
+  $`e^{-S}(1 + S + S^2/2)`$, with $`S = k^2 \Sigma^2`$, grow with their order.
+- What it does not cover: the values of $`\Sigma^2`$ and of the damping
+  factors. Nor a spectrum whose broad shape differs from `eh_nowiggle`: the
+  test builds its smooth spectrum with `eh_nowiggle` and the same four
+  parameters by which `nowiggle_spectrum` divides, so the ratio that the
+  filter sees is flat apart from the wiggles.
 
 **`test_counterterm_exact_linear_recovery`**
 
 - What it proves: `fit_background_counterterms` recovers known coefficients.
-  The loop spectra are powers of $`k`$ times $`P_\mathrm{lin}`$, and the
-  reference spectrum comes from known coefficients. The EFT spectrum is linear
-  in them, so the fit without its penalty of smoothness (`lam=0`) must find
-  them: within $`10^{-10}`$ for the 1 of one loop, $`10^{-8}`$ for the 5 of
-  two loops. `assemble_eft_pk` must add $`\sum_a c_a T_a`$ within $`10^{-14}`$.
+  The loop spectra are powers of $`k`$ times $`P_\mathrm{lin}(k, 0)`$, times
+  $`D(z)^4`$ or $`D(z)^6`$, and the reference spectrum comes from known
+  coefficients. The EFT spectrum is linear in them, so the fit without its
+  penalty of smoothness (`lam=0`) must find them: within $`10^{-10}`$ for the
+  one coefficient of one loop, and $`10^{-8}`$ for the five of two loops.
+- It also checks that `assemble_eft_pk` adds $`\sum_a c_a T_a`$ to the loops,
+  with the templates $`T_a`$ of `counterterm_templates`, within $`10^{-14}`$.
 - What it does not cover: a wrong factor of a template $`T_a`$, because the
-  reference, the fit and the last check all take `counterterm_templates`. An
-  example is the factor 0.5 that turns the term quad of `p_mm`,
-  $`2\int_{\mathbf{q}} F_2 P P`$, into the $`P_\mathrm{quad}`$ of the EFT
+  reference, the fit and the last check all take `counterterm_templates`.
+- An example is the factor 0.5 that turns the term quad of `p_mm`,
+  $`2\int_{\mathbf{q}} F_2 P P`$ with $`\int_{\mathbf{q}} = \int d^3q/(2\pi)^3`$,
+  into the $`P_\mathrm{quad}`$ of the EFT
   ([python/cudeft/theory/README.md](../python/cudeft/theory/README.md#eft_equations),
   section The EFT matter power spectrum and counterterms).
 
@@ -994,48 +938,66 @@ needs no cosmolike-core.
   ratio of the two spectra at the join. The producer passes the join
   $`k_\mathrm{UV}/D(z)`$; the test passes $`0.5/D`$, with $`D`$ = 1 and 0.6.
 
+## The Fisher and shear helpers: test_roman_eft_helpers.py <a name="fisher_tests"></a>
+
+The last two tests of `test_roman_eft_helpers.py` check the Fisher and shear
+helpers of `python/examples/roman_eft/roman_eft_common.py`.
+
 **`test_eq86_fom_diagnostic_exact_small_noise`**
 
-- The criterion. Numerical noise in the finite-difference derivatives adds on
-  average $`a_j`$ to the diagonal element $`F_{jj}`$ of the Fisher matrix. It
-  raises the figure of merit (FoM) of a pair of parameters by
+- The Fisher matrix. With $`J`$ the derivatives of the data with respect to
+  the parameters and $`\Sigma`$ the covariance of the data (not the damping
+  scale above), $`F = J^T \Sigma^{-1} J`$. With the Gaussian priors on its
+  diagonal, its inverse $`C`$ is the forecast covariance of the parameters,
+  and $`\sigma_j^2 = C_{jj}`$. The figure of merit (FoM) of a pair is
+  $`[\det C_w]^{-1/2}`$, with $`C_w`$ the 2 × 2 block of $`C`$ of the pair.
+- The noise. Noise of the model, of whitened length $`\hat\sigma_j`$ in one
+  evaluation (next test), in a five-point derivative with the step $`s_j`$,
+  adds on average $`a_j = (130/144)(\hat\sigma_j/s_j)^2`$ to $`F_{jj}`$. The
+  factor $`130/144 = (1 + 64 + 64 + 1)/12^2`$ comes from the weights of the
+  derivative (next test).
+- The criterion. To first order the FoM rises by
   $`\delta \ln \mathrm{FoM} \approx \frac{1}{2} \sum_j R_j^2 a_j \sigma_j^2`$,
-  and the criterion asks for $`\sum_j R_j^2 a_j \sigma_j^2 < 10^{-2}`$.
-- The Roman README defines these quantities, in the sections
-  [The Fisher matrix and the figure of merit](../python/examples/roman_eft/README.md#fisher)
-  and [Estimating derivative noise and FoM inflation](../python/examples/roman_eft/README.md#fom_math).
-  The 86 in the name of the test numbers the criterion in the notes that
-  derived it.
-- What it proves: for a Fisher matrix of 4 parameters (`w`, `wa`, `nuis1`,
-  `m1`) and the pair (`w`, `wa`), the first-order estimate equals the exact
+  where $`R_j^2`$, from 0 to 1, is the share of the variance of parameter
+  $`j`$ that the pair explains. The criterion asks for
+  $`\sum_j R_j^2 a_j \sigma_j^2 < 10^{-2}`$: equation (5) of the Roman README
+  ([Estimating derivative noise and FoM inflation](../python/examples/roman_eft/README.md#fom_math)).
+- What it proves: for 4 parameters with the pair $`(w_0, w_a)`$, named `w` and
+  `wa` in the test, the first-order estimate equals the exact
   $`\ln[\mathrm{FoM}(F + \mathrm{diag}(a))/\mathrm{FoM}(F)]`$ within
-  $`10^{-3}`$ relative, for the $`a_j`$ that the function computes. Also, $`R^2 = 1`$
-  for `w` and `wa`, every $`R_j^2`$ lies in [0, 1], the column of `m1` (no
-  noise, as an analytic derivative) has $`a_j = 0`$, and the criterion passes.
+  $`10^{-3}`$ relative, for the $`a_j`$ that the function computes. The 86 in
+  the name of the test is a label only.
+- It also checks that $`R_j^2 = 1`$ for `w` and `wa`, that every $`R_j^2`$
+  lies in [0, 1], that the column of `m1` (no noise, as an analytic
+  derivative) has $`a_j = 0`$, and that the criterion passes.
 - What it does not cover: the value of $`a_j`$. The exact ratio uses the same
-  $`a_j`$, and the test also passes with the weight 0.5 or 1 in place of the
-  130/144 of the five-point derivative.
+  $`a_j`$, and the test also passes with the weight 0.5 or 1 in place of
+  130/144.
 
 **`test_stencils_and_shear_calibration_jacobian`**
 
-- The stencils, with the step $`s = 0.05`$, on the quartic
+- The stencils, with the step $`s = 0.05`$ ($`\varepsilon_j`$ in the Roman
+  README, `h` in the test), on the quartic
   $`f(x) = 1 + 2x + 3x^2 - 4x^3 + 5x^4`$. `five_point_derivative`,
   $`[f(-2s) - 8f(-s) + 8f(s) - f(2s)]/(12s)`$, is exact up to degree 4 and
-  must give $`f'(0) = 2`$. `fourth_difference`,
-  $`f(-2s) - 4f(-s) + 6f(0) - 4f(s) + f(2s)`$, must give $`24 s^4`$ times the
-  coefficient of $`x^4`$, $`120 s^4 = 7.5 \times 10^{-4}`$.
+  must give $`f'(0) = 2`$.
+- `fourth_difference`, $`f(-2s) - 4f(-s) + 6f(0) - 4f(s) + f(2s)`$, must give
+  $`24 s^4`$ times the coefficient of $`x^4`$, $`120 s^4 = 7.5 \times 10^{-4}`$.
 - The noise. `whitened_fourth_diff_noise` gives
   $`\hat\sigma = |L^{-1} \Delta^4 \mathbf{m}|/\sqrt{70}`$, with $`L`$ the
-  Cholesky factor of the data covariance, the lower-triangular matrix with
+  Cholesky factor of $`\Sigma`$, the lower-triangular matrix with
   $`\Sigma = L L^T`$. Independent noise passes the fourth difference with the
   factor $`1 + 16 + 36 + 16 + 1 = 70`$. With $`\Delta^4 \mathbf{m} = (2, 0)`$
   and $`L = \mathrm{diag}(2, 2)`$ it must give $`1/\sqrt{70}`$.
-- The shear calibration. The data hold the two shear correlation functions
-  $`\xi_+`$ and $`\xi_-`$ of the 36 pairs of 8 redshift bins at 15 angles,
-  1080 numbers. A bias $`m_i`$ of each bin multiplies the pair $`(i, j)`$ by
-  $`(1 + m_i)(1 + m_j)`$. The derivatives of `shear_calibration_jacobian` must
-  agree within $`10^{-9}`$ relative with central differences of step $`10^{-6}`$, exact
-  up to rounding because the data are quadratic in the biases.
+- The shear calibration. Cosmic shear is the correlation of the shapes of
+  galaxies, which weak lensing distorts. The data hold its two correlation
+  functions $`\xi_+`$ and $`\xi_-`$ for the 36 pairs of 8 redshift bins at 15
+  angles, 1080 numbers. A bias $`m_i`$ of each bin multiplies the pair
+  $`(i, j)`$ by $`(1 + m_i)(1 + m_j)`$.
+- The derivatives of `shear_calibration_jacobian` with respect to the 8 biases
+  must agree within $`10^{-9}`$ relative with central differences of step
+  $`10^{-6}`$, exact up to rounding because the data are quadratic in the
+  biases.
 
 # The data of the tests <a name="data"></a>
 
@@ -1060,8 +1022,10 @@ statistics of peaks of Gaussian random fields", for the shape parameter
 $`\Gamma = 0.2`$. The spectrum has no baryon oscillations, so the quadrature
 of `one_loop` converges fast.
 
-- 512 rows from $`k = 10^{-5}`$ to $`100`$ h/Mpc, beyond every momentum of the
-  tests: the loop momenta run from $`10^{-4}`$ h/Mpc to the cutoff 10 h/Mpc;
+- 512 rows from $`k = 10^{-5}`$ to $`100`$ h/Mpc, beyond every momentum that
+  the checks of the code read: from $`2.5 \times 10^{-5}`$ h/Mpc, a quarter of
+  the smallest loop momentum, to four times the longest open momentum
+  $`k + 2\Lambda`$, at most 83 h/Mpc in the tests;
 - evenly spaced in $`\ln k`$, with the step
   $`\Delta \ln k = \ln(10^7)/511 = 0.0315`$;
 - the function returns $`\ln k`$ [h/Mpc] and $`\ln P`$ [(Mpc/h)³], the
@@ -1083,8 +1047,12 @@ The repository holds no program that writes the file.
 A comparison with these values therefore finds a change of the results, and
 checks that a run with the errors of the tests agrees with a run with much
 smaller errors. It cannot find an error that the code already had when the
-file was written. Only the one-loop terms also have an independent value, the
-quadrature of [`test_one_loop_against_the_textbook`](#known_values).
+file was written.
+
+Only the one-loop terms of `p_mm` also have an independent value at these
+rows, the quadrature of [`test_one_loop_against_the_textbook`](#known_values).
+The terms `"0"` and `"soundspeed"` have one at another triangle
+(`test_bispectrum_at_tree_level`).
 
 Lines that start with `#` explain the file. Every other line is one value,
 with 7 columns separated by spaces:
@@ -1122,19 +1090,49 @@ $`5 \times (2 \times 10^{-3} + 10^{-4}) \times 1.728 \times 10^7 = 1.81 \times 1
 `reference_cases` reads the file into a dictionary with one entry for each
 function and term, and `assert_reference` computes all rows of an entry in
 one call. The values belong to `smooth_spectrum` and the cutoff 10 h/Mpc: a
-change of either needs new reference values.
+change of either needs new reference values. No program of the repository
+computes them, and the file does not record the `n_calls` of its integrals.
 
 ## The values of fixed samples fixed_samples.txt <a name="fixed_samples"></a>
 
 `tests/data/fixed_samples.txt` has 25 values in the same columns, but the last
-column is `n_calls`. Each value is the result of a call with that `n_calls`,
-`epsrel=1e-12` and `epsabs=0`. No integral reaches this error, so the call
-stops at its largest number of samples, and `n_calls` alone fixes the samples.
-No program of the repository writes this file either.
+column is `n_calls`. The values come from 4 calls, one for each function and
+term, with that `n_calls`, `epsrel=1e-12` and `epsabs=0`. No integral reaches
+this error, so each call stops at its largest number of samples, and `n_calls`
+alone fixes the samples. No program of the repository writes this file either.
 
 These values are not more accurate than those of `reference.txt`: they contain
 the statistical error of their samples. Their use is the comparison of two
-versions of the code on the same samples.
+versions of the code on the same samples. The samples follow the lattice, the
+rounds and the **importance grid**, the map that moves the samples to where
+the integrand is large ([source/README.md](../source/README.md#grid), section
+The importance grid).
+
+Why a limit, if the same samples give the same bits: the bits hold on one
+installation only. Another processor, compiler or mathematical library can
+round differently, so the test asks for agreement up to rounding. The rows
+reach these parts of the code:
+
+- Vectors. The processor computes in **vectors**: groups of four 64-bit or
+  eight 32-bit numbers, the **lanes**, that the code computes together, with
+  one instruction on x86 ([source/README.md](../source/README.md#vectors),
+  section Vectors of four and eight numbers).
+- At one loop and for the bispectrum, the limit of samples is `n_calls` × 64,
+  shared by the 16 replicates, so a replicate ends at 4 `n_calls` points. The
+  processor divides each round into 16 parts. The `n_calls` 262,147 and
+  524,291 are 3 above the least limits, so they set the samples. They are no
+  multiple of 16, so some parts end with a vector of samples that is not full.
+- The two-loop rows form two buckets. The five wavenumbers up to 0.03 h/Mpc
+  have $`\Lambda/k`$ above 250 (`MAX_CUTOFF_F32` of `source/batch.c`) and use
+  64 bits only, with the limit $`10^{-6}`$.
+- The nine from 0.05 h/Mpc use the mixed sum of 32 and 64 bits
+  ([source/README.md](../source/README.md#mixed), section The mixed 32-bit and
+  64-bit calculation). Their limit is $`10^{-5}`$, because their values depend
+  on the rounding of the 32-bit numbers.
+- The code puts one wavenumber of a bucket into each lane of a vector. Five
+  wavenumbers are one vector of four 64-bit lanes and one more, and nine are
+  one vector of eight 32-bit lanes and one more. So both loops over the
+  wavenumbers run (`add_block` and `add_last` of `source/batch_samples.h`).
 
 **Table 5.** The rows of `fixed_samples.txt`.
 
@@ -1157,19 +1155,22 @@ and `"quad"` keep 100,000), and the settings of CAMB in the examples
 main README explains the choice.
 
 - [region.py](settings/region.py) defines the cosmologies. The forecast of
-  `fisher_lsst_y1.txt`, times wide priors from Planck and from big-bang
-  nucleosynthesis, gives a Gaussian posterior of five parameters. The file
-  draws 100 cosmologies of its 95% region and 25 broad ones from the whole
-  range of the priors. It needs NumPy only.
+  `fisher_lsst_y1.txt` for the first year of the Legacy Survey of Space and
+  Time (LSST Y1), times priors from Planck (widened five times) and from
+  big-bang nucleosynthesis, gives a Gaussian posterior of five parameters.
+- Its 95% region is the ellipsoid that holds 95% of the probability.
+  `region.py` draws 100 cosmologies of this region and 25 broad ones from the
+  whole range of the priors. It needs NumPy only.
 - [fisher_lsst_y1.txt](settings/fisher_lsst_y1.txt) is the forecast of LSST
   Y1: for `As_1e9`, `ns`, `H0`, `omegab` and `omegam`, the center, the range of
   the priors of the analysis, and the covariance, from the inverse of a Fisher
   matrix of 27 parameters.
-- [mcmc_settings.py](settings/mcmc_settings.py) computes every candidate
-  setting and a reference with much smaller errors at each cosmology. It
-  chooses the first candidate whose largest error is below 0.1%, and which
-  stops no integral at the largest number of samples, at each of the 100
-  cosmologies. It needs CAMB, from the extra `examples`.
+- [mcmc_settings.py](settings/mcmc_settings.py) computes each candidate and a
+  reference with much smaller errors. For `p_mm` and `b_mmm` it chooses the
+  first candidate whose largest error is below 0.1%, and which stops no
+  integral at the largest number of samples, at each of the 100 cosmologies.
+  For CAMB it tests every tenth of them, 10 cosmologies, with the error limit
+  only. It needs CAMB, from the extra `examples`.
 - `mcmc_settings.py` runs on the GPU by default, because it computes many
   two-loop spectra; the option `--device cpu` runs it on the processor. It
   writes its results into the folder where it starts, so start it in
@@ -1276,27 +1277,27 @@ python -m pytest tests/test_cudeft.py::test_bispectrum_at_tree_level -l
 
 | Failed test | What the change broke |
 | --- | --- |
-| `test_one_loop_against_the_textbook` | a one-loop kernel, a factor, the region of the open momentum, or the range of the loop momenta |
+| `test_one_loop_against_the_textbook` | a one-loop kernel F₂ or F₃, a factor, the region of the open momentum k − q (the argument of the second spectrum), or the range of the loop momenta |
 | `test_cutoff_against_the_textbook` | the cutoff on its way from `p_mm` to the samples |
-| `test_bispectrum_at_tree_level` | F₂, a factor of `cudeft_eval_bispec_tree`, or the triangle (`cudeft_make_triangle` in `source/structs.c`) |
+| `test_bispectrum_at_tree_level` | F₂, a factor of `cudeft_eval_bispec_tree`, or the triangle (`cudeft_make_triangle` in `source/structs.c`), for example an inner angle in place of the angle between the vectors k₁ and k₂ |
 | `test_reference_values` | a kernel, a factor or a term; or a new draw of samples that fails by chance |
-| `test_values_at_a_fixed_number_of_samples` | the lattice, the importance grid, the rounds, the lanes of a vector, or the arithmetic of a kernel. A change that draws other samples on purpose needs new values in `fixed_samples.txt` |
-| `test_reference_values_on_the_gpu` | the GPU code of `source/cuda/` |
+| `test_values_at_a_fixed_number_of_samples` | the lattice, the importance grid, the rounds, the lanes of a vector, a sample that counts twice or not at all, or the arithmetic of a kernel. A change that draws other samples on purpose needs new values in `fixed_samples.txt` |
+| `test_reference_values_on_the_gpu` | the GPU code of `source/cuda/` ([source/cuda/README.md](../source/cuda/README.md)); or a new draw of samples that fails by chance |
 | `test_threads_and_repeated_calls` | the order of a sum, a value kept from one call to the next, memory read before it is written, or a crash at the exit of Python |
 | `test_order_and_types_of_the_inputs` | the buckets, the copies of the inputs in `python/cudeft/__init__.py`, or the copy of the result |
 | `test_more_wavenumbers_than_one_bucket_holds` | the division into buckets (`cudeft_make_buckets` of `source/batch.c`), or the places of their results |
-| `test_bound_threads_next_to_camb` | `_load_compiled_module` or `_openmp_cores` of `python/cudeft/__init__.py` |
+| `test_bound_threads_next_to_camb` | `_load_compiled_module` or `_openmp_cores` of `python/cudeft/__init__.py`: one of the two packages would run all its threads on one core |
 | `test_wrong_arguments` | a check of `python/cudeft/__init__.py`, `source/structs.c` or `source/batch.c`, or the text of its message |
 | `test_tables_with_steep_rows` | `check_spectrum` of `source/structs.c` or `table_init` of `source/batch.c` |
-| `test_spectrum_that_climbs_beyond_its_rows` | `check_continuation` of `source/structs.c`, or the momenta that the checks of a request give it |
+| `test_spectrum_that_climbs_beyond_its_rows` | `check_continuation` of `source/structs.c`, the momenta that the checks of a request give it, or the rows before the input in `table_init` of `source/batch.c`: a call could return infinite numbers or NaN |
 | `test_compiled_module_checks_the_lengths` | `check_length` of `source/loops_wrapper.cpp` |
 | `test_warning_above_the_allowed_error` | the count of the integrals above their allowed error, or `cudeft_warn_missed` of `source/batch.c` |
 | `test_default_number_of_samples` | a default of `n_calls` in `python/cudeft/__init__.py`, or a given `n_calls` that is not used |
 | `test_defaults_are_the_chosen_settings` | a default of the accuracy in `python/cudeft/__init__.py`, without a new run of `settings/mcmc_settings.py` |
-| `test_default_accuracy_at_a_zero` | the default `epsabs` of `p_mm`, or the allowed error in `source/batch.c` |
+| `test_default_accuracy_at_a_zero` | the default `epsabs` of `p_mm`, the allowed error in `source/batch.c`, or a change of the two-loop term that moved its zero away from 0.5672 h/Mpc |
 | `test_squeezed_triangle_on_the_gpu` | the limits of the hard samples of the bispectrum (`HARD_*` of `source/cuda/structs_cuda.h`) |
 | `test_eft_power_producer_1loop_2loop_and_two_level_cache` | the keys or the copies of the two caches of `EFTPowerProducer`, the one-loop path, or the check of the sign (`python/cudeft/theory/cudeft_pk/model.py`) |
-| `test_eft_power_producer_2loop_spline_and_pca` | the two-loop path, the IR resummation, the PCA mode, the fit of the background, or `PowerSpectrumInterpolator` |
+| `test_eft_power_producer_2loop_spline_and_pca` | the two-loop path, the IR resummation, the mode `"pca"`, the fit of the background, or `PowerSpectrumInterpolator` |
 | `test_cobaya_cudeft_pk_eft_power_and_baryon_suppression` | the requirements, units or products of `python/cudeft/theory/cudeft_pk/cudeft_pk.py` |
 | `test_tree_bispectrum_matches_cudeft_and_caches` | the triangles of the grid, the layout of the table, the growth factor, or the cache of `TreeBispectrumProducer` (`python/cudeft/theory/cudeft_bispectrum/model.py`) |
 | `test_tree_bispectrum_evolving_matches_factorized` | the rows of P_lin(z, k) that the mode `"evolving"` reads |
@@ -1314,7 +1315,7 @@ A test needs a device or a package that this installation may not have.
 `pytest.mark.skipif` and `pytest.importorskip` then skip it. When
 `pytest.importorskip` stands at the top of a file, it skips the whole file, and
 pytest counts the file as one skipped entry. Table 7 lists the causes; the
-option `-rs` of [Running the tests](#running) prints the reasons.
+option `-rs` of [Running some tests](#some_tests) prints the reasons.
 
 **Table 7.** What pytest skips.
 
@@ -1367,6 +1368,25 @@ python -m pytest tests -k on_the_gpu
 ```
 
 # Appendices about running <a name="appendix_running"></a>
+
+## :interrobang: FAQ: What do the words of the last line of pytest mean? <a name="last_line"></a>
+
+- `passed`: every `assert` of the test holds;
+- `failed`: an `assert` is false, or the test stops with an exception that it
+  does not expect;
+- `skipped`: the test does not apply to this installation, such as a GPU test
+  without a GPU, or a Cobaya test without Cobaya
+  ([FAQ: Why does pytest skip some tests?](#skipped));
+- `deselected`: the option `-k` of [Running some tests](#some_tests) leaves
+  the test out;
+- `warnings`: Python warnings that no test expects; a warning does not fail a
+  test;
+- `error`: pytest cannot prepare the test, for example when the import of
+  `cudeft` fails.
+
+pytest also ends with an exit status, which the command `echo $?` prints: 0 if
+no test fails, 1 if a test fails, and 2 if pytest stops before the tests, for
+example at an error while it collects them.
 
 ## :interrobang: FAQ: How can users choose the number of threads of the tests? <a name="threads"></a>
 

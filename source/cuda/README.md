@@ -69,7 +69,8 @@ integral and always run on the processor.
   ([Momenta in units of k](../README.md#units_of_k)). The bispectrum samples
   $`\mathbf{q}`$ itself, in h/Mpc.
 - The **cutoff** $`\Lambda`$ [h/Mpc] is the largest loop momentum, and
-  $`q_{\min} = 10^{-4}`$ h/Mpc (`CUDEFT_LOG_QMIN`) the smallest.
+  $`q_{\min} = 10^{-4}`$ h/Mpc the smallest; its logarithm is
+  `CUDEFT_LOG_QMIN`.
 - The **lattice** is a fixed sequence of positions in the unit cube, with one
   axis for each variable of the integral: 2 at one loop, 3 for the bispectrum
   and 5 at two loops. A **point** is the number $`i`$ of a position in this
@@ -89,17 +90,29 @@ integral and always run on the processor.
   errors again. The **adaptation rounds** only move the importance grid; the
   **main rounds** give the result ([Rounds](../README.md#rounds)).
 - The **allowed error** of an integral $`I`$ is
-  $`\sigma_\mathrm{allowed} = \max(\epsilon_\mathrm{rel} |I|, \epsilon_\mathrm{abs})`$.
-  $`\epsilon_\mathrm{rel}`$ is the argument `epsrel`. With the default
-  `epsabs_scale=True`, $`\epsilon_\mathrm{abs}`$ is `epsabs` times
-  $`P_\mathrm{lin}(k)`$ for `p_mm`, or times $`|B_\text{tree}|`$ for `b_mmm`;
-  with `epsabs_scale=False` it is `epsabs` itself (main page,
+  $`\sigma_\mathrm{allowed} = \max(\epsilon_\mathrm{rel} |I|, \epsilon_\mathrm{abs})`$,
+  and $`\epsilon_\mathrm{rel}`$ is the argument `epsrel`.
+
+  With the default `epsabs_scale=True`, $`\epsilon_\mathrm{abs}`$ is `epsabs`
+  times $`P_\mathrm{lin}(k)`$ for `p_mm`, or times $`|B_\text{tree}|`$ for
+  `b_mmm`, with $`B_\text{tree}`$ the tree-level bispectrum of the triangle.
+  With `epsabs_scale=False` it is `epsabs` itself (main page,
   [Accuracy, threads and the GPU](../../README.md#accuracy)).
 - An integral is **active** while its error is above $`\sigma_\mathrm{allowed}`$
   ([Replicates and errors](../README.md#errors)).
 - A **hard sample** is one whose kernels lose too many digits in 32 bits, so
   that it needs 64 bits. The other samples are **easy**
   ([The hard samples and their list](#hard)).
+- The **mixed calculation** computes the easy samples in 32 bits and the hard
+  samples in 64 bits. A **correction point**, an easy point whose number is a
+  multiple of 64, is computed in both precisions, and these points correct the
+  bias of the 32-bit values ([The 64-bit correction](#correction)).
+
+  The processor uses it in the main rounds of two loops, if
+  $`\Lambda/k_{\max} \le 250`$ for the bucket, with $`k_{\max}`$ its largest
+  wavenumber. A GPU that is slow in 64 bits uses it in the same rounds and in
+  the main rounds of the bispectrum (Table 7 of
+  [Which GPU is slow in 64 bits](#slow_double)).
 
 **How to use it.** The GPU computes a call of one of the four integrals if
 the package has GPU code, CUDA (the interface of NVIDIA to its GPUs) finds a
@@ -205,10 +218,16 @@ memory.
 **A stage is not a kernel.** In this folder, a kernel is always a kernel
 $`F_n`$ or $`G_n`$ of perturbation theory, and a GPU function is a stage.
 
-**How a thread finds its work.** Thread number
-`blockIdx.x*THREADS_PER_BLOCK + threadIdx.x` of a row of blocks adds `samples`
-consecutive points of the round, in the replicate or slot of its row. The
-block below is adapted from `sum_one_loop` in [cuda_batch.cu](cuda_batch.cu):
+**How a thread finds its work.** In the stages that add points, one launch
+covers the points `first` ... `first + npoints - 1` of each replicate or slot,
+and each thread adds `samples` of them, 4 or 16
+([The blocks of a launch](#launches)). `blockIdx.x` is the number of a block
+along x, and `threadIdx.x` the number of a thread in its block.
+
+Thread number `blockIdx.x*THREADS_PER_BLOCK + threadIdx.x` of a row of blocks
+adds `samples` consecutive points, in the replicate or slot of its row. The
+stages of the list instead take one item for each thread. The block below is
+adapted from `sum_one_loop` in [cuda_batch.cu](cuda_batch.cu):
 
 ```c
 const int t = threadIdx.x;                       // number in the block
@@ -232,8 +251,9 @@ iteration. `sum_bispectrum` calls none inside its loop, and its threads stop
 at the first point beyond the round.
 
 **Branches.** If an `if` divides the 32 threads of a warp, the warp executes
-both sides, one after the other. In the stages of two loops, a warp in which no
-thread has a sample in range skips the work of its wavenumbers at once.
+both sides, one after the other. In `sum_two_loops`, a warp in which no thread
+has a sample in range skips the work of its wavenumbers at once; in
+`sum_two_loops_32bit`, a warp without an easy sample does the same.
 `__any_sync` tells every lane whether some lane of its warp has a nonzero
 argument, so the whole warp takes the same branch.
 
@@ -280,9 +300,11 @@ and the two stages of the mixed calculation.
 
 The mirror point of `sum_one_loop` is the point $`1 - u`$ of the lattice
 coordinate $`u`$ on the axis of the cosine. The two values of a pair are two
-estimates of the same integral, and their errors partly cancel. A correction
-point is an easy point whose number is a multiple of 64
-([The 64-bit correction](#correction)).
+estimates of the same integral, and their errors partly cancel.
+
+The arrays `sums`, `cells`, `hits` and `listed` lie in the GPU memory of the
+call ([What comes back](#back); the list:
+[The hard samples and their list](#hard)).
 
 # The flow of one call <a name="flow"></a>
 
@@ -336,11 +358,12 @@ access:
 
 - 64 bits: $`P_i`$ and the slope $`\gamma_i = d\ln P/d\ln k`$ of the interval
   after row $`i`$, so that $`P(k) = P_i\, e^u`$ with
-  $`u = \gamma_i (\ln k - \ln k_i)`$. For $`|u| \le 0.1`$ (`MAX_HORNER`),
-  $`e^u`$ is its Taylor series to $`u^8`$, else `exp`. Here $`u`$ is a local
-  name, not the lattice coordinate;
-- 32 bits: $`\ln P_i`$ and the same slope, so that the line gives $`\ln P`$
-  without an exponential.
+  $`u = \gamma_i (\ln k - \kappa_i)`$ and $`\kappa_i`$ the $`\ln k`$ of row $`i`$,
+  as in source/README.md. For $`|u| \le 0.1`$ (`MAX_HORNER`), $`e^u`$ is its
+  Taylor series to $`u^8`$, else `exp`. Here $`u`$ is a local name, not the
+  lattice coordinate;
+- 32 bits: $`y_i = \ln P_i`$ and the same slope, so that the line gives
+  $`\ln P`$ without an exponential.
 
 The finer table of the processor (`spectrum_table` of
 [../batch.c](../batch.c)) is not used on the GPU.
@@ -364,7 +387,8 @@ stream of the call:
 3. start the stages of the round;
 4. copy the results back ([What comes back](#back)).
 
-It then waits until the GPU has finished the stream, and reads the results.
+It then waits until the GPU has finished the stream (`wait_for`), and reads the
+results.
 
 `integrate_triangles` does the same for a group of triangles, with the list of
 the active triangles in place of the bucket.
@@ -390,11 +414,17 @@ call:
 **No waiting between stages.** All copies and launches of a call go into
 its stream, and the GPU executes the stream in order. A stage therefore finds
 the finished results of the stages before it. The processor waits only where
-it needs a number from the GPU (`wait_for`):
+it needs a number from the GPU:
 
 - in step 3 of each chunk, for the length of the list, which sizes the launch
   of step 4;
 - at the end of each round, for the sums.
+
+**Where the processor waits.** The copies back go into ordinary (pageable)
+memory of the processor. Such a copy may wait until the stream reaches it and
+the copy is complete (CUDA Runtime API, API synchronization behavior). The
+processor then already waits in the copy, and `wait_for` after it finds the
+stream finished.
 
 **A stream for each call.** Several threads of a program can call the package
 at the same time, and each call has its own stream. The stream is created with
@@ -516,13 +546,23 @@ v = \exp\left(\ln J + 6 \ln k + \ln P(q_1) + \ln P(q_2) + \ln P(k)\right)
 Here $`v`$ is the value of the sample at wavenumber $`k`$ [(Mpc/h)^3], $`J`$
 the volume of the sample without the factor $`k^6`$, and $`q_i = k r_i`$ the
 two loop momenta [h/Mpc]. $`K_\mathrm{closed}`$ is the kernel factor of the
-closed terms P51 and P33a, which multiply $`P(k)`$.
+closed terms P51 and P33a, those with a pair $`\mathbf{q}, -\mathbf{q}`$ inside
+one kernel, which multiply $`P(k)`$.
 
-$`K_e`$ is the kernel factor of entry $`e`$: one of the 4 sign combinations of
-the two loop momenta in P42 and in P33b, 8 entries in all. Its open momentum,
-the argument of its spectrum, is $`s_e`$ in units of $`k`$
-([Open momenta and their regions](../README.md#regions)). The bracket holds
-ratios of spectra instead of their products.
+$`K_e`$ is the kernel factor of entry $`e`$, 8 entries in all. P42 has 4: the
+loop momentum of its open pair is $`\mathbf{r}_1`$, $`-\mathbf{r}_1`$,
+$`\mathbf{r}_2`$ or $`-\mathbf{r}_2`$, and the other loop momentum forms the
+closed pair. P33b has 4, one for each choice of the signs of $`\mathbf{r}_1`$
+and $`\mathbf{r}_2`$.
+
+The open momentum of an entry, the argument of its spectrum, is $`s_e`$ in
+units of $`k`$, with $`\hat{\mathbf{k}}`$ the unit vector along $`\mathbf{k}`$:
+$`\hat{\mathbf{k}} \mp \mathbf{r}_i`$ in P42, and
+$`\hat{\mathbf{k}} \pm \mathbf{r}_1 \pm \mathbf{r}_2`$ in P33b
+([Open momenta and their regions](../README.md#regions); `kernels_two_loops`
+of [../spt_kernels.h](../spt_kernels.h)).
+
+The bracket of equation (1) holds ratios of spectra instead of their products.
 
 - **The bispectrum in units of $`k_1`$.** `triangle_float` measures the
   momenta in units of the side $`k_1`$, so that the squares stay near 1.
@@ -562,8 +602,9 @@ limit of $`r_2`$: 45 on the GPU and 12 on the processor
 ([The mixed 32-bit and 64-bit calculation](../README.md#mixed)).
 
 **The bispectrum.** Let $`k_{\min}`$ and $`k_{\max}`$ be the shortest and the
-longest side of the triangle. `bispectrum_value_float` sends a sample to 64
-bits if one of these holds:
+longest side of the triangle (here not the wavenumbers of a bucket; the code
+uses the same names, `k_min` and `k_max` of `triangle_float`).
+`bispectrum_value_float` sends a sample to 64 bits if one of these holds:
 
 - $`q < 0.015\, k_{\min}`$ (`HARD_MIN_Q`) or $`q > 45\, k_{\max}`$ (`HARD_MAX_Q`);
 - $`q > 200\, k_{\min}`$ (`HARD_MAX_Q_SHORT`);
@@ -589,10 +630,10 @@ the GPU, the tests of [FAQ: How can users test the GPU code?](#test_gpu) cover
 part of this:
 
 - `test_reference_values_on_the_gpu` compares the four integrals with the rows
-  of `tests/data/reference.txt`, within 5 times the sum of 2 × 10⁻³ and the
+  of `tests/data/reference.txt`, within 5 times the sum of $`2 \times 10^{-3}`$ and the
   epsrel of the row: 1.1% at two loops, 1.05% for the bispectrum;
 - `test_squeezed_triangle_on_the_gpu` reads no reference: it compares one
-  triangle with the processor (`device="cpu"`), within 2 × 10⁻³.
+  triangle with the processor (`device="cpu"`), within $`2 \times 10^{-3}`$.
 
 Neither test sees a bias smaller than its tolerance. No argument of `p_mm` or
 `b_mmm` turns the mixed calculation off. A 64-bit result of the same request
@@ -623,7 +664,7 @@ among the others. On the list they stand next to each other, so every warp of
 them.
 
 **The size of a chunk.** The list has `MAX_LISTED` = $`2^{21}`$ places of 8
-bytes: 16,777,216 bytes, 16.8 MB with 1 MB = 10⁶ bytes. A chunk has at most
+bytes: 16,777,216 bytes, 16.8 MB with 1 MB = $`10^6`$ bytes. A chunk has at most
 $`2^{21}`$ samples:
 
 - at two loops, 131,072 points of each of the 16 replicates;
@@ -634,19 +675,34 @@ $`2^{21}`$ samples:
 The list therefore holds every sample of a chunk, even if all of them are
 hard.
 
-**A sample outside the range.** A sample of two loops whose momenta lie
-outside the range for every wavenumber adds nothing. It enters neither the
-32-bit sum nor the list, so the correction cannot repair a wrong drop.
+**A sample outside the range.** `make_sample_double` and `make_sample_float`
+drop a sample of two loops whose shorter loop momentum is below $`q_{\min}`$
+even at the largest wavenumber of the bucket, or whose longer one is above
+$`\Lambda`$ even at the smallest. A dropped sample enters neither the 32-bit
+sum nor the list, so the correction cannot repair a wrong drop in 32 bits.
 
-The 32-bit test of this range (`make_sample_float`) therefore has a margin of
-$`10^{-4}`$ in $`\ln q`$ (`RANGE_MARGIN`). The 32-bit and the 64-bit $`\ln q`$ of
-one point differ by about $`L\,(dx/du)\, 2^{-24}`$ at most, plus the rounding
-of $`\ln q`$, with $`L`$ the range of $`\ln r`$ of the bucket. At
-$`\Lambda = 10`$ h/Mpc, $`L \le \ln(\Lambda/q_{\min}) + \ln 4 \approx 12.9`$, and
-with $`dx/du \le 64`$ the bound is about $`5 \times 10^{-5}`$, below the margin.
+**In exact numbers the test never fires.** With $`k_{\min}`$ and $`k_{\max}`$
+the smallest and the largest wavenumber of the bucket, `cudeft_fill_bucket`
+sets the smallest $`\ln r`$ to $`\ell_{\mathrm{lo}} = \ln q_{\min} - \ln k_{\max}`$
+(`lnr_lo`) and its range $`L`$ so that $`\ell_{\mathrm{lo}} + L = \ln\Lambda - \ln k_{\min}`$.
+Since $`x`$ lies in $`[0, 1]`$, only rounding can make the test fire, at $`x`$
+near 0 or 1.
 
-So a sample that 64 bits would keep is never dropped in 32 bits. The test at
-each wavenumber (`sample_value_float`) has no margin: a difference there is a
+**The margin.** The 32-bit test therefore has a margin of $`10^{-4}`$ in
+$`\ln q`$ (`RANGE_MARGIN`). Its roundings keep the order of the numbers, so the
+32-bit $`\ln q`$ of a point is never further out than at $`x = 0`$ or $`x = 1`$.
+There the error is at most about seven roundings of numbers of size at most
+100, $`7 \times 100 \times 2^{-24} \approx 4.2 \times 10^{-5}`$: the checks
+bound $`|\ln k|`$ and $`\ln\Lambda`$ by 50.
+
+So a sample that 64 bits would keep is never dropped in 32 bits, for every
+request that the checks accept, whatever the cutoff
+([structs_cuda.h](structs_cuda.h), the comment of `RANGE_MARGIN`).
+
+**Inner points.** At an inner point the 32-bit and the 64-bit $`\ln q`$ differ
+by up to about $`L\,(dx/du)\, 2^{-24}`$: $`4.9 \times 10^{-5}`$ for $`L = 12.9`$
+($`\Lambda = 10`$ h/Mpc). This matters for the test at each wavenumber
+(`sample_value_float`), which has no margin. A difference there is a
 difference of the two values of the point, which the correction measures.
 
 ## The 64-bit correction <a name="correction"></a>
@@ -821,7 +877,7 @@ because every addition rounds
   follow from the seed, a fixed integer for each kind of integral
   (`cudeft_make_rounds` of [../batch.c](../batch.c)), with the formula of
   `lattice_points`. The GPU and the processor use the same points of the
-  lattice.
+  lattice, up to the cap of the bispectrum (below).
 - **The order of the sums is not.** The blocks, and in the stages of the list
   the warps, add their totals with `atomicAdd` in the order in which they
   finish, which changes from run to run. The last bits of the sums therefore
@@ -845,7 +901,10 @@ The GPU and the processor agree within their errors, not in every bit:
 - a GPU that is slow in 64 bits computes most samples in 32 bits, with other
   limits of the hard samples than the processor;
 - `finish_round` keeps an integral with zero error active only by its `hits`,
-  and the bispectrum has no hits (see [Limits](#limits)).
+  and the bispectrum has no hits (see [Limits](#limits));
+- for the bispectrum, the GPU rounds the cap of the points down to a multiple
+  of 64, and the processor does not. For an `n_calls` above 524,288 that is
+  not a multiple of 16, the two stop at different caps.
 
 **Compiler flags.** The flags `-fno-fast-math`, `-fno-associative-math` and
 `-ffp-contract=off` of [CMakeLists.txt](../../CMakeLists.txt) reach the C and
@@ -876,6 +935,8 @@ so `CUDEFT_GPU=ON python -m pip install .` turns it on. It runs these steps:
 3. Without either, it compiles for the GPU of the computer that builds
    (`native`). This needs CMake 3.24 or later. An older CMake stops with the
    message `CMake <version> cannot detect the GPU. Set CUDAARCHS or use CMake 3.24+.`
+   On a computer without a GPU, such as the login node of a cluster, set
+   `CUDAARCHS` before the build.
 4. `enable_language(CUDA)` turns CUDA on, with the C++17 standard for the CUDA
    file.
 5. `add_library(cudeft_cuda STATIC source/cuda/cuda_batch.cu)` compiles the
@@ -888,11 +949,20 @@ so `CUDEFT_GPU=ON python -m pip install .` turns it on. It runs these steps:
    `_cudeft` links the library.
 
 A CUDA architecture is a generation of NVIDIA GPUs, written as its compute
-capability times 10: 80 for an A100 (compute capability 8.0), 86 for an RTX
-3090 and 90 for an H100 (NVIDIA, CUDA GPUs and their compute capabilities).
-Code for one generation does not run on an older one. The appendix
+capability (the version number of the GPU hardware) times 10: 80 for an A100
+(compute capability 8.0), 86 for an RTX 3090 and 90 for an H100 (NVIDIA, CUDA
+GPUs and their compute capabilities). Code for one generation does not run on
+an older one.
+
+The appendix
 [FAQ: How can users prepare a computer with an NVIDIA GPU?](../../README.md#nvidia_gpu)
 of the main page lists the values of `CUDAARCHS`.
+
+**Real and virtual code.** CMakeLists.txt passes the value of
+`CMAKE_CUDA_ARCHITECTURES` or `CUDAARCHS` to CMake unchanged, or `native`. For
+a number without a suffix, such as `86`, CMake generates both the real code of
+that generation and its virtual code, PTX (CMake documentation,
+CUDA_ARCHITECTURES). That documentation does not say what `native` generates.
 
 The stages add doubles with `atomicAdd`, which needs the architecture 60 or
 later (CUDA C++ Programming Guide, atomic functions).
@@ -913,17 +983,22 @@ later (CUDA C++ Programming Guide, atomic functions).
   main round. The processor keeps such an integral active until a sample gives
   a nonzero value, or the cap is reached.
 - **No errors, one warning.** As on the processor, the functions return the
-  values only. One line on the standard error stream counts the integrals of a
-  call that do not reach their allowed error before the cap of the rounds
+  values, not their errors. One line on the standard error stream counts the
+  integrals of a call that do not reach their allowed error before the cap of
+  the rounds
   ([FAQ: What are the known limits?](../../README.md#limits)).
-- **Processes.** After a call on the GPU, or after `cudeft.has_gpu()`, a copy
-  of the Python process made with `fork` cannot use the GPU. Start the
-  processes before the first call and before `has_gpu()`, or use the start
-  method `"spawn"` of `multiprocessing`
+- **Processes.** `fork` is the call of the operating system that copies a
+  running process, the default of `multiprocessing` on Linux. After a call on
+  the GPU, or after `cudeft.has_gpu()`, a copy made with `fork` cannot use the
+  GPU. Start the processes before the first call and before `has_gpu()`, or
+  use the start method `"spawn"`
   ([FAQ: What are the known limits?](../../README.md#limits)).
 - **The architectures of the build.** The module runs on the GPU generations
   that the build named ([How CMake builds the folder](#cmake)), from the
-  architecture 60 on.
+  architecture 60 on. A newer generation can also run it if the build holds
+  virtual code (PTX, an intermediate form of the GPU code): the NVIDIA driver
+  compiles that code at the first launch (CUDA C++ Programming Guide,
+  just-in-time compilation).
 
 # Appendices about running <a name="appendix_run"></a>
 
@@ -1017,8 +1092,10 @@ difference alone can look large where the term is small. The last line
 therefore prints the difference in units of the allowed error.
 
 Each result reaches an error of at most its allowed error, unless the call
-warns, so the entries are of order 1 or smaller. They are not 0, because the
-two devices round differently ([Reproducibility](#reproducible)).
+warns, and both devices use the same points of the lattice. So the entries are
+of order 1 or smaller. They are not 0, because the two devices round
+differently and, on a GPU that is slow in 64 bits, compute other samples in
+32 bits ([Reproducibility](#reproducible)).
 
 ```python
 import numpy as np
@@ -1058,6 +1135,18 @@ code, and it names the action and CUDA's own description of the error:
 <date> <time> error .../cuda_batch.cu:<line>: cudeft CUDA: allocating the memory failed: out of memory
 ```
 
+The place is the line of `log_error` in the function `failed` of
+cuda_batch.cu, which writes every CUDA message, so it is the same for every
+error. The action in the text, such as `allocating the memory`, names the call
+that failed.
+
+**An error of a stage.** A stage that fails while it runs reports nothing
+itself: CUDA returns its error at a later call. Every wait of the code follows
+a copy from the GPU into ordinary processor memory, and that copy may itself
+wait for the stream ([The stages of one round](#stages)). So an error of a
+stage appears as `copying from the GPU failed` or as
+`waiting for the GPU failed`.
+
 Table 10 lists the messages of this folder and of [../batch.c](../batch.c)
 that concern the GPU, with a possible cause of each.
 
@@ -1071,9 +1160,10 @@ that concern the GPU, with a possible cause of each.
 | `allocating the memory failed: ...` | other programs use the memory of the GPU |
 | `opening a stream failed: ...` | the GPU has no resources left |
 | `starting a stage failed: ...` | the module has no code for the generation of this GPU ([How CMake builds the folder](#cmake)) |
-| `waiting for the GPU failed: ...` | a stage failed while it ran. CUDA reports it at the next wait for the stream |
-| `copying to the GPU failed`, `copying from the GPU failed`, `clearing memory of the GPU failed`, `closing the stream failed`, `releasing the memory failed` | an earlier error of a stage, which CUDA reports at the next call |
-| `no memory for ... wavenumbers`, `no memory for ... triangles` | the processor has no memory for the arrays of the request |
+| `copying from the GPU failed: ...` | a stage that failed while it ran, if the copy waited for the stream; or an earlier error of a stage |
+| `waiting for the GPU failed: ...` | a stage that failed while it ran, if the copy before the wait did not report it |
+| `copying to the GPU failed`, `clearing memory of the GPU failed`, `closing the stream failed`, `releasing the memory failed` | an earlier error of a stage, which CUDA reports at the next call |
+| `no memory for ... wavenumbers`, `no memory for ... triangles`, `no memory to sort ... wavenumbers` | the processor has no memory for the arrays of the request |
 
 # Appendices about the code <a name="appendix_code"></a>
 

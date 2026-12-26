@@ -13,10 +13,10 @@ also run without Cobaya, as plain Python classes.
 3. [Using the theory blocks in Cobaya and Cocoa](#discovery)
 4. [The matter power spectrum block, cudeft_pk](#cudeft_pk)
     1. [The EFT matter power spectrum and counterterms](#eft_equations)
-    2. [IR resummation](#ir_resummation)
-    3. [Counterterm modes and parameter names](#pk_modes)
-    4. [The background counterterms](#background)
-    5. [The UV completion](#uv_completion)
+    2. [The UV completion](#uv_completion)
+    3. [IR resummation](#ir_resummation)
+    4. [Counterterm modes and parameter names](#pk_modes)
+    5. [The background counterterms](#background)
     6. [Products and unit conventions](#pk_products)
     7. [Configuration options](#pk_options)
     8. [Two-level caching and negative-power rejection](#pk_cache)
@@ -34,8 +34,9 @@ also run without Cobaya, as plain Python classes.
 7. [Appendices about the theory blocks](#appendix_theory)
     1. [FAQ: How does baryon_suppression drop into existing Cocoa likelihoods?](#faq_baryon_suppression)
     2. [FAQ: Why does cudeft_pk use two SHA-256 caches?](#faq_two_level_cache)
-    3. [FAQ: How does cudeft_bispectrum handle ultra-squeezed triangles?](#faq_squeezed)
-    4. [FAQ: How do the blocks work with EMUL2 instead of CAMB?](#faq_emul2)
+    3. [FAQ: Why can the mode "constant" make P_EFT negative?](#faq_constant)
+    4. [FAQ: How does cudeft_bispectrum handle ultra-squeezed triangles?](#faq_squeezed)
+    5. [FAQ: How do the blocks work with EMUL2 instead of CAMB?](#faq_emul2)
 
 # Overview <a name="overview"></a>
 
@@ -48,11 +49,11 @@ perturbation theory and the loop integrals.
   computes. The effective field theory of large-scale structure (EFT, or
   EFTofLSS) adds counterterms to them.
 - **Counterterm.** A known shape in $`k`$, such as $`k^2 P_\mathrm{lin}`$, times
-  a free coefficient. The loops include momenta up to the cutoff $`\Lambda`$,
-  where perturbation theory fails. The counterterms remove the effect of these
-  momenta, so the result does not depend on $`\Lambda`$. They also describe the
-  effect of small-scale physics, such as the pressure of gas, on large scales.
-  An analysis fits the coefficients to data.
+  a free coefficient. The cutoff $`\Lambda`$ is a setting (10 h/Mpc by default)
+  far above the scales that the theory describes. The loops include momenta up
+  to $`\Lambda`$, where perturbation theory fails, and the counterterms absorb
+  this dependence on $`\Lambda`$. They also describe the effect of small-scale
+  physics, such as the pressure of gas, on large scales.
 - **IR and UV.** Infrared (IR) means small $`k`$, or large scales. Ultraviolet
   (UV) means large $`k`$, or small scales.
 - **BAO and the no-wiggle spectrum.** The baryon acoustic oscillations (BAO)
@@ -73,10 +74,11 @@ perturbation theory and the loop integrals.
   Its class attributes are the options of a YAML file. Cobaya calls
   `initialize` once, asks `get_requirements` and `must_provide` what the block
   needs, and then calls `calculate` at each point of parameter space.
-- **Product and provider.** A product is a named result of a block, such as
-  `eft_matter_power`. A block reads the products of other blocks, such as the
-  linear spectrum of CAMB, through its `provider`. A likelihood reads a product
-  with `self.provider.get_result("eft_matter_power")`.
+- **Product, provider and state.** A product is a named result of a block, such
+  as `eft_matter_power`. A block reads the products of other blocks, such as the
+  linear spectrum of CAMB, through its `provider`. `calculate` writes its
+  products into the state, the dictionary that Cobaya keeps for the point; a
+  likelihood reads one with `self.provider.get_result("eft_matter_power")`.
 
 The files of the folder:
 
@@ -96,8 +98,9 @@ python/cudeft/theory/
 
 **Producer and adapter.** Each block has two parts. A producer class without
 Cobaya does the calculation: `EFTPowerProducer` or `TreeBispectrumProducer`.
-A thin Cobaya class reads the provider, converts the units and calls the
-producer. A script without Cobaya can call the producer directly.
+A thin Cobaya class reads the provider, computes $`D(z)`$, converts the units
+and calls the producer. The ratio `baryon_suppression` is computed by the
+Cobaya class of `cudeft_pk` itself, not by the producer.
 
 The tests `test_eft_power_producer_1loop_2loop_and_two_level_cache` of
 `tests/test_theory_eft_pk.py` and `test_tree_bispectrum_matches_cudeft_and_caches`
@@ -188,31 +191,19 @@ Cobaya imports the module `cudeft.theory.cudeft_pk` and takes the class
 **In Cocoa, with a link**, the bare names `cudeft_pk:` and `cudeft_bispectrum:`
 work without `class`. Cobaya looks up a bare name as the package
 `cobaya.theories.<name>` and takes from it the class of the same name.
-
-Two links in the folder of theory blocks of Cocoa's Cobaya put the two packages
-there. Set `ROOTDIR` to the folder `Cocoa`, as in
-[FAQ: How can users install cudeft with the libraries of Cocoa?](../../../README.md#install_cocoa)
-of the main README, and run the commands at the root of this repository.
-
-```bash
-ln -s "$(pwd)/python/cudeft/theory/cudeft_pk" "${ROOTDIR}/cobaya/cobaya/theories/cudeft_pk"
-ln -s "$(pwd)/python/cudeft/theory/cudeft_bispectrum" "${ROOTDIR}/cobaya/cobaya/theories/cudeft_bispectrum"
-```
-
 `cudeft_pk/__init__.py` gives Cobaya the class with `get_cobaya_class`, and
-`cudeft_bispectrum/__init__.py` loads it when Cobaya asks for the name. The two
-modules import their neighbor with `from .model import ...` and all other code
-with absolute imports, such as `cudeft.theory.ir_resummation`.
+`cudeft_bispectrum/__init__.py` loads it when Cobaya asks for the name.
 
-**The environment of the link.** The facts that this route depends on:
+**The environment of the link.** Read these facts before you make the links:
 
 - Cocoa's Cobaya runs in Cocoa's own Python environment, `${ROOTDIR}/.local`,
   which `source start_cocoa.sh` activates. `cudeft` must be installed in that
   environment, because the linked modules import `cudeft.theory.ir_resummation`
   and the engine.
-- The FAQ of the main README above installs `cudeft` into a separate virtual
-  environment. Cocoa's Cobaya does not see it, so that installation does not
-  serve this route.
+- [FAQ: How can users install cudeft with the libraries of Cocoa?](../../../README.md#install_cocoa)
+  of the main README installs `cudeft` into a separate virtual environment.
+  Cocoa's Cobaya does not see it, so that installation does not serve this
+  route.
 - Cocoa's Cobaya carries its own changes (for example in `cobaya/model.py`).
   The extra `theory` installs Cobaya from PyPI.
 - The links read `cudeft_pk.py`, `cudeft_bispectrum.py` and their `model.py`
@@ -221,7 +212,17 @@ with absolute imports, such as `cudeft.theory.ir_resummation`.
   until `cudeft` is installed again.
 
 This README gives no recipe for an installation of `cudeft` into Cocoa's
-environment.
+environment. With `ROOTDIR` set to the folder `Cocoa`, as in the FAQ above, the
+two links are made at the root of this repository:
+
+```bash
+ln -s "$(pwd)/python/cudeft/theory/cudeft_pk" "${ROOTDIR}/cobaya/cobaya/theories/cudeft_pk"
+ln -s "$(pwd)/python/cudeft/theory/cudeft_bispectrum" "${ROOTDIR}/cobaya/cobaya/theories/cudeft_bispectrum"
+```
+
+The two modules import their neighbor with `from .model import ...` and all
+other code with absolute imports, such as `cudeft.theory.ir_resummation`, so
+they work from the links.
 
 # The matter power spectrum block, cudeft_pk <a name="cudeft_pk"></a>
 
@@ -233,8 +234,8 @@ gives the default of each option.
    linear spectrum $`P_\mathrm{lin}(k, z)`$ of all matter, and the nonlinear
    spectrum when an option needs it. The growth factor follows from
    $`D(z)^2 = P_\mathrm{lin}(k_g, z)/P_\mathrm{lin}(k_g, 0)`$ at $`k_g`$ =
-   `growth_k` = 0.05/Mpc (in 1/Mpc, unlike the other wavenumbers of the
-   block), on `nz` redshifts from 0 to `zmax`.
+   `growth_k` = 0.05/Mpc (in 1/Mpc, as `kmax_boltzmann`; the other wavenumber
+   options are in h/Mpc), on `nz` redshifts from 0 to `zmax`.
 2. Call `cudeft.p_mm` at $`z = 0`$ on `eval_nk` wavenumbers from `eval_kmin`
    to `eval_kmax`, evenly spaced in $`\ln k`$: the term `"1"` at one loop, and
    `"1"`, `"2"` and `"quad"` at two loops. With IR resummation each term is
@@ -254,14 +255,12 @@ gives the default of each option.
 8. Write the products (Table 2): the interpolator in 1/Mpc and Mpc³, the
    arrays in h/Mpc and (Mpc/h)³.
 
-**The table of the linear spectrum.** `p_mm` reads $`P_\mathrm{lin}`$ from
-$`10^{-4}`$ h/Mpc up to $`k + 2\Lambda`$ at two loops (the docstring of
-`cudeft.p_mm`). The block therefore reads $`P_\mathrm{lin}(k, 0)`$ on
-`power_nk` rows, evenly spaced in $`\ln k`$, from the smaller of $`10^{-4}`$ and
-`eval_kmin`/2 to the larger of 25 and `eval_kmax` + 2 `lambda_cutoff`, in h/Mpc.
-
-With the defaults these are 512 rows from $`10^{-4}`$ to 25 h/Mpc. Above
-`kmax_boltzmann`, 10/Mpc, the provider continues its spectrum as a power law.
+**The table of the linear spectrum.** `p_mm` reads $`P_\mathrm{lin}`$ up to
+$`k + 2\Lambda`$ at two loops, so the block reads $`P_\mathrm{lin}(k, 0)`$ on
+`power_nk` rows up to `eval_kmax` + 2 `lambda_cutoff`, at least 25 h/Mpc (the
+docstring of `cudeft_pk.initialize`). With the defaults these are 512 rows from
+$`10^{-4}`$ to 25 h/Mpc. Above `kmax_boltzmann`, 10/Mpc, the provider continues
+its spectrum as a power law.
 
 ## The EFT matter power spectrum and counterterms <a name="eft_equations"></a>
 
@@ -280,22 +279,23 @@ P_\mathrm{EFT}(k, z)
 Here $`P_\mathrm{L} = P_\mathrm{lin}`$, $`P_{1,\mathrm{SPT}}`$ is the term `"1"`
 of `p_mm` ($`P_{22} + P_{13}`$) and $`P_{2,\mathrm{SPT}}`$ the term `"2"`
 ([source/README.md](../../../source/README.md#one_loop), sections The power
-spectrum at one loop and The power spectrum at two loops). $`P_{\ell,\mathrm{ct}}`$
-is the counterterm of loop order $`\ell`$; at one loop the second bracket is
-absent.
+spectrum at one loop and The power spectrum at two loops). $`P_{1,\mathrm{ct}}`$
+and $`P_{2,\mathrm{ct}}`$ are the counterterms of one and of two loops; at one
+loop the second bracket is absent.
 
 **The IR damping.** With `use_ir_resummation: true`, each piece $`X`$ of loop
 order $`L`$ in equations (1) and (4) is replaced by its resummed version:
 $`P_\mathrm{L}`$ has $`L = 0`$, $`P_{1,\mathrm{SPT}}`$ has $`L = 1`$, and
-$`P_{2,\mathrm{SPT}}`$ and $`P_\mathrm{quad}`$ have $`L = 2`$. Only the wiggles
-$`X - X_\mathrm{nw}`$ are damped:
+$`P_{2,\mathrm{SPT}}`$ and $`P_\mathrm{quad}`$ have $`L = 2`$. $`P_\mathrm{quad}`$
+counts as two loops because it enters only the two-loop counterterm. Only the
+wiggles $`X - X_\mathrm{nw}`$ are damped:
 
 ```math
 X^\mathrm{IR} = X_\mathrm{nw} + \left(X - X_\mathrm{nw}\right) \mathcal{D}_{N-L}(k, z) ,
 \qquad
-\mathcal{D}_n = e^{-S} \sum_{m=0}^{n} \frac{S^m}{m!} ,
+\mathcal{D}_n = e^{-y} \sum_{m=0}^{n} \frac{y^m}{m!} ,
 \qquad
-S = k^2 \Sigma^2(z) .
+y = k^2 \Sigma^2(z) .
 \qquad (2)
 ```
 
@@ -319,7 +319,8 @@ fails. The factor $`2\pi^2 = 19.74`$ is the convention of the paper.
 
 At two loops the paper has five coefficients: $`c_{s,1}^2`$, $`c_{s,2}^2`$,
 $`c_4`$, $`c_\mathrm{quad}`$ and $`c_\mathrm{stoch}`$. The block samples
-$`c_{s,1}^2`$ and $`c_\mathrm{quad}`$ as they are, and three combinations:
+$`c_{s,1}^2`$ and $`c_\mathrm{quad}`$ as they are, two combinations and one
+rescaling:
 
 - $`\bar{c}_s^2 = c_{s,1}^2 + c_{s,2}^2`$;
 - $`\bar{c}_4 = (c_{s,1}^2)^2 - 2 c_4`$;
@@ -348,10 +349,11 @@ is the counterterm of the square of the density contrast.
   square of $`c_{s,1}^2`$ in the term of $`k^4`$ goes into $`\bar{c}_4`$. Then
   equation (4) is linear in $`\vec{c}`$, and the fit of the background is a
   linear least-squares problem ([The background counterterms](#background)).
-- **The factor 0.5 of quad.** `cudeft.p_mm(..., term="quad")` returns
-  $`2 \int F_2 P_\mathrm{L} P_\mathrm{L}`$, twice $`P_\mathrm{quad}`$
-  ([The terms and the results](../../../README.md#results) of the main
-  README). `counterterm_templates` of `ir_resummation.py` multiplies it by 0.5.
+- **The factor 0.5 of quad.** The term `"quad"` of `cudeft.p_mm` is
+  $`2 P_\mathrm{quad}`$ (equation (7) of
+  [source/README.md](../../../source/README.md#one_loop)), and so is the column
+  `P_quad` of the tables of the main example. `counterterm_templates` of
+  `ir_resummation.py` multiplies the term by 0.5.
 - **The factor $`10^3`$.** The code uses
   $`c_\mathrm{stoch} = 10^3\, \bar{c}_\mathrm{stoch}\ (\mathrm{Mpc}/h)^3`$, so
   $`\bar{c}_\mathrm{stoch}`$ is $`c_\mathrm{stoch}`$ in units of $`10^3`$ (Mpc/h)³
@@ -364,18 +366,16 @@ is the counterterm of the square of the density contrast.
   sign: for the test spectrum of `tests/data/reference.txt` it is −302 (Mpc/h)³
   at $`k = 0.05`$ h/Mpc and +696 (Mpc/h)³ at 0.2 h/Mpc. Where a shape is
   negative, a positive coefficient raises the power.
-- **The templates.** `counterterm_templates` returns each shape with the minus
-  sign of equation (1), $`T_a = \partial P_\mathrm{EFT}/\partial c_a`$, and
-  `assemble_eft_pk` adds $`\sum_a c_a T_a`$ to the SPT spectrum.
-- **The names.** In the code, `c_s1_sq` is $`c_{s,1}^2`$, `c_bar_s_sq` is
-  $`\bar{c}_s^2`$, `c_quad` is $`c_\mathrm{quad}`$, `c_bar_4` is $`\bar{c}_4`$
-  and `c_bar_stoch` is $`\bar{c}_\mathrm{stoch}`$, in the order of $`\vec{c}`$
-  (`COUNTERTERM_NAMES_1LOOP` and `COUNTERTERM_NAMES_2LOOP` of
-  `ir_resummation.py`). The Cobaya parameters add the prefix `cudeft_` (Table 1).
+- **The names.** The code names are those of Table 1 without the prefix
+  `cudeft_`, in the order of $`\vec{c}`$. `counterterm_templates` returns each
+  shape with the minus sign of equation (1).
 
-**The UV completion.** With `k_uv` set, the spectrum above
-$`k_\mathrm{UV}/D(z)`$ is the nonlinear spectrum of the provider,
-$`P_\mathrm{UV}`$, times a factor $`A(z)`$ that makes it continuous:
+## The UV completion <a name="uv_completion"></a>
+
+With `k_uv` set, `apply_uv_completion` of `ir_resummation.py` replaces the
+spectrum above $`k_\mathrm{UV}/D(z)`$ by the nonlinear spectrum of the provider,
+$`P_\mathrm{UV}`$, times a factor $`A(z)`$ that makes it continuous, as
+arXiv:2603.13031 does:
 
 ```math
 P(k, z) =
@@ -388,9 +388,19 @@ A(z) = \frac{P_\mathrm{EFT}\bigl(k_\mathrm{UV}/D(z), z\bigr)}{P_\mathrm{UV}\bigl
 \qquad (5)
 ```
 
-The section [The UV completion](#uv_completion) gives the details. In the
-products, $`P_\mathrm{EFT}`$ means the spectrum of equation (5): with `k_uv`
-set, it includes the UV completion.
+In the products, $`P_\mathrm{EFT}`$ means the spectrum of equation (5): with
+`k_uv` set, it includes the UV completion.
+
+- $`A(z)`$ takes $`P_\mathrm{EFT}`$ interpolated linearly in $`\ln k`$, and
+  $`P_\mathrm{UV}`$ interpolated in $`\ln P`$ against $`\ln k`$, at
+  $`k_\mathrm{UV}/D(z)`$.
+- If $`k_\mathrm{UV}/D(z)`$ is at or above `eval_kmax`, nothing changes at that
+  redshift. If it is at or below `eval_kmin`, the whole row becomes
+  $`A P_\mathrm{UV}`$, with $`A`$ from the first wavenumber.
+- The matching scale grows as $`1/D(z)`$ for the reason of
+  [The background counterterms](#background).
+- The completion comes after the counterterms, so the check of positivity
+  covers it.
 
 ## IR resummation <a name="ir_resummation"></a>
 
@@ -439,26 +449,28 @@ $`P_\mathrm{lin}(k, z)\, P_\mathrm{nw}(k, 0)/P_\mathrm{lin}(k, 0)`$.
 the first terms of the series of the damping. For example, the one-loop term
 holds $`-k^2\Sigma^2`$ times the wiggles of $`P_\mathrm{L}`$. The sum takes
 these terms out of the exponential, so that the damping is not counted twice.
-An example with $`S = 1`$ at two loops: $`\mathcal{D}_2 = 2.5/e = 0.920`$,
+An example with $`y = 1`$ at two loops: $`\mathcal{D}_2 = 2.5/e = 0.920`$,
 $`\mathcal{D}_1 = 2/e = 0.736`$ and $`\mathcal{D}_0 = 1/e = 0.368`$.
 
 **The damping scale.** `ir_damping_sigma2` computes
 
 ```math
-\Sigma^2(0) = \frac{1}{6\pi^2} \int_{q_\mathrm{min}}^{k_s} dq\, P_\mathrm{nw}(q, 0)
+\Sigma^2(0) = \frac{1}{6\pi^2} \int_{q_\mathrm{min}}^{k_\mathrm{IR}} dq\, P_\mathrm{nw}(q, 0)
 \left[1 - j_0(q\, r_\mathrm{BAO}) + 2 j_2(q\, r_\mathrm{BAO})\right] ,
 \qquad
 \Sigma^2(z) = D(z)^2\, \Sigma^2(0) ,
 \qquad (6)
 ```
 
-in (Mpc/h)², with 192 Gauss–Legendre points (the nodes of a quadrature rule) in
-$`\ln q`$. $`j_0`$ and $`j_2`$ are spherical Bessel functions. For
-$`x = q\, r_\mathrm{BAO} \ll 1`$ the bracket is about $`0.3\, x^2`$, so flows
-with $`q`$ well below $`1/r_\mathrm{BAO} \approx 0.01`$ h/Mpc add little.
+in (Mpc/h)², with 192 Gauss–Legendre points in $`\ln q`$: the nodes of a
+weighted sum that integrates a polynomial of degree up to 383 exactly. $`j_0`$
+and $`j_2`$ are spherical Bessel functions. For $`x = q\, r_\mathrm{BAO} \ll 1`$
+the bracket is about $`0.3\, x^2`$, so flows with $`q`$ well below
+$`1/r_\mathrm{BAO} \approx 0.01`$ h/Mpc add little.
 
-$`k_s`$ = 0.2 h/Mpc ends the integral, and $`q_\mathrm{min}`$ is the larger of
-the first row and $`10^{-4}`$ h/Mpc. The metadata of the product holds
+$`k_\mathrm{IR}`$ = `ir_k_s` = 0.2 h/Mpc ends the integral, and
+$`q_\mathrm{min}`$ is the larger of the first row of the table of
+$`P_\mathrm{lin}`$ and $`10^{-4}`$ h/Mpc. The metadata of the product holds
 $`\Sigma^2(0)`$ as `sigma2_0`.
 
 **The no-wiggle spectrum.** `nowiggle_spectrum` divides $`P_\mathrm{lin}`$ by
@@ -467,17 +479,16 @@ the smooth fit without wiggles of
 Features in the Matter Transfer Function", with $`\Omega_m`$, $`\Omega_b`$,
 $`h`$ and $`n_s`$ of the provider.
 
-A discrete sine transform of the logarithm of the ratio, on 1024 points evenly
-spaced in $`k`$ up to 1.2 h/Mpc, maps the wiggles to distances near
-$`r_\mathrm{BAO}`$. The code removes the band from 60 to 220 Mpc/h and
-transforms back.
+A discrete sine transform of the logarithm of the ratio maps the wiggles to
+distances near $`r_\mathrm{BAO}`$. The code replaces the coefficients from 60
+to 220 Mpc/h by a smooth interpolation of their neighbors and transforms back.
 
 From 0.003 to 1 h/Mpc the result joins $`P_\mathrm{lin}`$ with smooth weights;
 outside, $`P_\mathrm{nw} = P_\mathrm{lin}`$. The docstring of
-`nowiggle_spectrum` gives the steps. These settings, $`r_\mathrm{BAO}`$, $`k_s`$
-and the 192 nodes are arguments of `EFTPowerProducer` (`ir_r_bao_h`, `ir_k_s`,
-`ir_r_lo`, `ir_r_hi`, `ir_n_dst`, `ir_n_q`); the Cobaya class keeps their
-defaults.
+`nowiggle_spectrum` gives the steps. These settings, $`r_\mathrm{BAO}`$,
+$`k_\mathrm{IR}`$ and the 192 nodes are arguments of `EFTPowerProducer`
+(`ir_r_bao_h`, `ir_k_s`, `ir_r_lo`, `ir_r_hi`, `ir_n_dst`, `ir_n_q`); the Cobaya
+class keeps their defaults.
 
 ## Counterterm modes and parameter names <a name="pk_modes"></a>
 
@@ -526,7 +537,8 @@ with $`n_B - 4`$ interior knots evenly spaced between them. The defaults, 9
 splines on [0, 4], have the interior knots 2/3, 4/3, 2, 8/3 and 10/3.
 
 - $`\sum_j B_j(z) = 1`$ from `spline_zmin` to `spline_zmax`, so equal
-  coefficients give a constant.
+  coefficients give a constant. At the knot $`z = 2`$, $`B_4 = 1/6`$,
+  $`B_5 = 2/3`$ and $`B_6 = 1/6`$, and the others are 0.
 - At `spline_zmin` only $`B_1`$ is nonzero, and at `spline_zmax` only
   $`B_{n_B}`$: with the defaults, $`\Delta c_a(0) = c_{a,1}`$ and
   $`\Delta c_a(4) = c_{a,9}`$.
@@ -566,37 +578,24 @@ $`\bar{c}_\mathrm{stoch}`$. In Python, with indices from 0, the row is
 `a*n_spline + j`.
 
 $`U`$ needs $`n_\mathrm{ct} n_B`$ rows (9 at one loop, 45 at two loops) and at
-least `n_pca` columns; the block keeps the first `n_pca` columns. The Roman
-example and the tests use orthonormal columns, but the code takes any finite
-matrix (`load_pca_basis` of `cudeft_pk/model.py`). Give it as `pca_basis_file`,
-a `.npy` file or a `.npz` file with one array or a key `pca_basis`, `U` or
-`basis`, or as `pca_basis`, the matrix in the YAML file; not both.
+least `n_pca` columns; the block keeps the first `n_pca` columns. Give it as
+`pca_basis_file` (`.npy` or `.npz`) or as `pca_basis`, not both;
+`load_pca_basis` of `cudeft_pk/model.py` lists the accepted files. No program
+of the repository writes this file: the Roman example computes its PCA inside
+its scripts.
 
-No program of the repository writes this file. The Roman example computes its
-PCA inside its scripts
-([python/examples/roman_eft/README.md](../../examples/roman_eft/README.md)).
-
-**A coefficient constant in redshift.** In the mode `"constant"` without a
-background, the coefficients are the same at every redshift. Relative to
-$`P_\mathrm{L}`$, the loops shrink as $`D(z)^2`$, but the counterterm
-$`2\pi^2 c\, (k/k_\mathrm{NL})^2 P_\mathrm{L}`$ does not.
-
-- Without `k_uv`, $`P_\mathrm{EFT}`$ is used, and checked, up to `eval_kmax` =
-  5 h/Mpc at every redshift; with `k_uv`, up to $`k_\mathrm{UV}/D(z)`$, which
-  grows with redshift.
-- The counterterm can then exceed $`P_\mathrm{L}`$ and make
-  $`P_\mathrm{EFT} \le 0`$: $`c = 0.05`$ at $`k = 2`$ h/Mpc gives
-  $`2\pi^2 \times 0.05 \times 4 = 3.9`$ times $`P_\mathrm{L}`$.
-- arXiv:2603.13031 uses a background fit at every redshift with deviations in
-  B-splines and a PCA: the modes `"spline"` or `"pca"` with
-  `calibrate_background: true`.
+In the mode `"constant"` the coefficients are the same at every redshift, and
+large ones can make $`P_\mathrm{EFT}`$ negative
+([FAQ: Why can the mode "constant" make P_EFT negative?](#faq_constant)).
 
 ## The background counterterms <a name="background"></a>
 
 With `calibrate_background: true`, the block fits $`\vec{c}_\mathrm{bg}`$ at
 each redshift $`z_i`$ of its grid to the nonlinear spectrum $`P_\mathrm{ref}`$
 of the provider. With CAMB and `halofit_version: mead2020`, this is HMCode2020,
-a halo-model fit of the nonlinear spectrum, without the feedback of baryons.
+a fit of the nonlinear spectrum built on the halo model, without the feedback
+of baryons.
+
 arXiv:2603.13031 fits in a similar way to an emulator of simulations of dark
 matter alone. `fit_background_counterterms` of `ir_resummation.py` minimizes
 
@@ -604,11 +603,12 @@ matter alone. `fit_background_counterterms` of `ir_resummation.py` minimizes
 \chi^2_\mathrm{MPS}(z_i)
 = \sum_{k_\mathrm{min} \le k_j \le k_\mathrm{fit}/D(z_i)}
 \left[\frac{P_\mathrm{EFT}(k_j, z_i) - P_\mathrm{ref}(k_j, z_i)}{P_\mathrm{ref}(k_j, z_i)}\right]^2
-+ \lambda \left\lvert \vec{c}(z_i) - \vec{c}(z_{i-1}) \right\rvert^2 .
++ \lambda \left\lvert \vec{c}_\mathrm{bg}(z_i) - \vec{c}_\mathrm{bg}(z_{i-1}) \right\rvert^2 .
 \qquad (10)
 ```
 
-- MPS stands for matter power spectrum. The $`k_j`$ are the wavenumbers of the
+- MPS stands for matter power spectrum. $`P_\mathrm{EFT}`$ here has
+  $`\vec{c} = \vec{c}_\mathrm{bg}`$. The $`k_j`$ are the wavenumbers of the
   loops. $`k_\mathrm{fit}`$ = `k_fit_z0` is the limit at $`z = 0`$: by default
   0.15 h/Mpc at one loop and 0.70 h/Mpc at two loops, the choices of the paper.
 - $`k_\mathrm{min}`$ = 0.01 h/Mpc is a choice of the block; the sum of the
@@ -620,38 +620,21 @@ matter alone. `fit_background_counterterms` of `ir_resummation.py` minimizes
   $`k_\mathrm{NL}`$ is the fixed pivot).
 - $`\lambda`$ = `fit_lambda` = 0.01 ties each redshift to the one before it, so
   that $`\vec{c}_\mathrm{bg}`$ changes smoothly. The first redshift, $`z = 0`$,
-  has no such term. Its strength depends on the step of the grid:
-  arXiv:2603.13031 uses $`\lambda = 0.01`$ on 513 redshifts from 0 to 10, the
-  block on `nz` = 64 from 0 to 4.5, a mean step 3.7 times larger.
+  has no such term. arXiv:2603.13031 uses $`\lambda = 0.01`$ on 513 redshifts
+  from 0 to 10, the block on `nz` = 64 from 0 to 4.5, a mean step 3.7 times
+  larger.
+- For a given slope of $`\vec{c}_\mathrm{bg}`$ in $`z`$, the difference between
+  neighbors grows with the step, so the same $`\lambda`$ ties a coarser grid
+  more strongly.
 - Equation (4) is linear in $`\vec{c}`$, so the minimum is the exact solution of
-  a linear least-squares problem. `np.linalg.lstsq` solves it with a singular
-  value decomposition. It does not form the normal equations, whose condition
-  number is the square of that of the problem.
-- The second term of equation (10) enters as $`n_\mathrm{ct}`$ extra rows,
-  $`\sqrt{\lambda}\, \vec{c}(z_i) = \sqrt{\lambda}\, \vec{c}(z_{i-1})`$. A
-  redshift with fewer than $`n_\mathrm{ct}`$ wavenumbers in its range copies
-  $`\vec{c}(z_{i-1})`$; at $`z = 0`$ it keeps $`\vec{c} = 0`$.
+  a linear least-squares problem, which `np.linalg.lstsq` solves. A redshift
+  with fewer than $`n_\mathrm{ct}`$ wavenumbers in its range copies
+  $`\vec{c}_\mathrm{bg}(z_{i-1})`$; at $`z = 0`$ it keeps 0. The docstring of
+  `fit_background_counterterms` explains the solver.
 
 The fit uses the IR-resummed spectra, and its result enters equation (7).
 Without Cobaya, `EFTPowerProducer.prepare` also takes a fixed background, the
 argument `c_bg`; it refuses `c_bg` together with `calibrate_background`.
-
-## The UV completion <a name="uv_completion"></a>
-
-With `k_uv` set, `apply_uv_completion` of `ir_resummation.py` applies
-equation (5), as arXiv:2603.13031 does. $`P_\mathrm{UV}`$ is the nonlinear
-spectrum of the provider.
-
-- $`A(z)`$ takes $`P_\mathrm{EFT}`$ interpolated linearly in $`\ln k`$, and
-  $`P_\mathrm{UV}`$ interpolated in $`\ln P`$ against $`\ln k`$, at
-  $`k_\mathrm{UV}/D(z)`$.
-- If $`k_\mathrm{UV}/D(z)`$ is at or above `eval_kmax`, nothing changes at that
-  redshift. If it is at or below `eval_kmin`, the whole row becomes
-  $`A P_\mathrm{UV}`$, with $`A`$ from the first wavenumber.
-- The matching scale grows as $`1/D(z)`$ for the reason of
-  [The background counterterms](#background).
-- The completion comes after the counterterms, so the check of positivity
-  covers it.
 
 ## Products and unit conventions <a name="pk_products"></a>
 
@@ -662,7 +645,8 @@ spectrum of the provider.
 A likelihood that needs only the interpolator can request
 `eft_Pk_interpolator` and call `self.provider.get_eft_Pk_interpolator()`, or
 `get_eft_Pk_interpolator(extrap_kmin, extrap_kmax)` with other limits in
-1/Mpc. `get_result("eft_Pk_interpolator")` does not work: that name is not an
+1/Mpc; give both limits, because a limit left out gives no power law on its
+side. `get_result("eft_Pk_interpolator")` does not work: that name is not an
 entry of the state.
 
 **Table 2.** The entries of `eft_matter_power`.
@@ -696,14 +680,17 @@ requested $`k`$. $`P_\mathrm{NL,base}`$ is the nonlinear spectrum of the
 provider. $`S`$ comes from a cubic spline of $`\ln S`$ in $`z`$ and $`\ln k`$
 on the grid of the block, with these rules:
 
-- $`S = 1`$ above `zmax` and below `eval_kmin`;
+- $`S = 1`$ above `zmax` and below `eval_kmin`; the spline is not forced to 1
+  there, so $`S`$ jumps at these limits;
 - above `eval_kmax`, $`S`$ keeps its value at `eval_kmax`;
 - with `k_uv`, $`S = A(z)`$ from $`k_\mathrm{UV}/D(z)`$ on, if
   $`k_\mathrm{UV}/D(z)`$ is below `eval_kmax`.
 
-The block asks the provider for its nonlinear spectrum when a likelihood
-requests `baryon_suppression`, and also when `k_uv` is set or
-`calibrate_background` is true.
+Above `eval_kmax` the two products differ: the interpolator continues
+$`P_\mathrm{EFT}`$ as a power law, while $`S`$ keeps its last value and so
+follows the likelihood's own spectrum. The block asks the provider for its
+nonlinear spectrum when a likelihood requests `baryon_suppression`, and also
+when `k_uv` is set or `calibrate_background` is true.
 
 ## Configuration options <a name="pk_options"></a>
 
@@ -725,9 +712,9 @@ Table 3 lists the YAML options of `cudeft_pk`, in YAML spelling.
 | `fit_lambda` | `0.01` | λ of equation (10) |
 | `k_uv` | `null` | k_UV of equation (5) [h/Mpc]; `null` gives no UV completion |
 | `k_nl` | `1.0` | the pivot k_NL [h/Mpc] |
-| `zmax`, `nz` | `4.5`, `64` | the grid of redshifts: nz points from 0 to zmax |
-| `power_nk` | `512` | the rows of the table of P_lin(k, 0) |
-| `eval_nk`, `eval_kmin`, `eval_kmax` | `96`, `0.001`, `5.0` | the wavenumbers of the loops [h/Mpc], evenly spaced in ln k |
+| `zmax`, `nz` | `4.5`, `64` | the grid of redshifts: nz points from 0 to zmax, evenly spaced; nz at least 4 |
+| `power_nk` | `512` | the rows of the table of P_lin(k, 0), at least 4 |
+| `eval_nk`, `eval_kmin`, `eval_kmax` | `96`, `0.001`, `5.0` | the wavenumbers of the loops [h/Mpc], evenly spaced in ln k; eval_nk at least 4 |
 | `kmax_boltzmann` | `10.0` | k_max of the provider [1/Mpc] |
 | `growth_k` | `0.05` | the wavenumber of D(z) [1/Mpc] |
 | `use_emulator` | `0` | 0: CAMB; 2: EMUL2 ([FAQ: How do the blocks work with EMUL2 instead of CAMB?](#faq_emul2)) |
@@ -735,10 +722,18 @@ Table 3 lists the YAML options of `cudeft_pk`, in YAML spelling.
 | `reject_negative_pk` | `true` | refuse a point with P_EFT ≤ 0 ([Two-level caching and negative-power rejection](#pk_cache)) |
 
 The section [The functions p_mm and b_mmm](../../../README.md#functions) of the
-main README explains the options of `p_mm`. The settings of IR resummation,
-$`k_\mathrm{min}`$ of the fit (0.01 h/Mpc) and the sizes of the caches (8 each)
-are not options of the Cobaya class; it keeps the defaults of
-`EFTPowerProducer`.
+main README explains the options of `p_mm`. Their defaults were chosen with
+$`\Lambda`$ = 10 h/Mpc and $`0.005 \le k \le 0.5`$ h/Mpc
+([How the default accuracy was chosen](../../../README.md#default_accuracy) of
+the main README).
+
+The block evaluates from `eval_kmin` = 0.001 to `eval_kmax` = 5 h/Mpc, and the
+YAML example below uses $`\Lambda`$ = 50 h/Mpc: no test measures the error
+there.
+
+The settings of IR resummation, $`k_\mathrm{min}`$ of the fit (0.01 h/Mpc) and
+the sizes of the caches (8 each) are not options of the Cobaya class; it keeps
+the defaults of `EFTPowerProducer`.
 
 ## Two-level caching and negative-power rejection <a name="pk_cache"></a>
 
@@ -751,23 +746,27 @@ used least recently leaves it (LRU).
 
 1. **The loop cache.** Its key covers the bytes of the table of $`k`$, of
    $`P_\mathrm{lin}(k, 0)`$ and of the wavenumbers of the loops, and the
-   settings of the loops, among them the four parameters of the Eisenstein–Hu
-   fit. It keeps the results of `cudeft.p_mm` at $`z = 0`$, from
-   $`P_\mathrm{lin}`$ and from $`P_\mathrm{nw}`$, and $`\Sigma^2(0)`$.
+   settings of the loops. With IR resummation they include its settings and the
+   four parameters of the smooth fit of arXiv:astro-ph/9709112. It keeps the
+   results of `cudeft.p_mm` at $`z = 0`$, from $`P_\mathrm{lin}`$ and, with IR
+   resummation, from $`P_\mathrm{nw}`$, and $`\Sigma^2(0)`$.
 2. **The output cache.** Its key adds to the loop key the redshifts,
    $`D(z)`$, the counterterm parameters, $`P_\mathrm{lin}(k, z)`$,
    $`P_\mathrm{UV}`$, $`U`$, and the settings of the counterterms, of the fit
    and of the UV completion. It keeps the final arrays.
 
-Every result is a copy, so a caller that changes an array does not change the
-cache. [FAQ: Why does cudeft_pk use two SHA-256 caches?](#faq_two_level_cache)
-explains what the two levels save in a chain.
+A call that changes only counterterm parameters finds its loops in the loop
+cache and makes no call of `p_mm`. It repeats the fit of the background, if
+any, and array operations on `nz` × `eval_nk` = 64 × 96 = 6,144 numbers. A
+change of cosmology changes the bytes of the table, and with them the key, so
+the block never returns the loops of another cosmology. Every result is a copy,
+so a caller that changes an array does not change the cache.
 
 **Negative power.** After the assembly and the UV completion, `prepare` raises
 `NonPositivePowerError`, a subclass of ValueError, if a value of
 $`P_\mathrm{EFT}`$ is not finite, or is zero or negative. `calculate` raises it
 as well if a ratio of `baryon_suppression` is not positive. Large counterterms
-cause it ([Counterterm modes and parameter names](#pk_modes)).
+cause it ([FAQ: Why can the mode "constant" make P_EFT negative?](#faq_constant)).
 
 - With `reject_negative_pk: true`, `calculate` catches the error and returns
   `False`. Cobaya then gives the point zero likelihood, $`\ln L = -\infty`$, and
@@ -831,9 +830,10 @@ three-point correlation function, is the average product of a field at the
 three corners of a triangle: the counterpart of the bispectrum in position
 space.
 
-The products and the table of the block have the names and the layout of the
-block `bihalofit` of CosmoLike Core, so a likelihood that reads this table can
-take either block.
+The block `bihalofit` of CosmoLike Core gives the nonlinear matter bispectrum
+of a fitting formula. In its mode `baseline_mode: table`, its products and
+table have the names and the layout of this block, so a likelihood that reads
+such a native table can take either block.
 
 ## The tree-level formula and four-dimensional table <a name="bisp_equations"></a>
 
@@ -910,11 +910,17 @@ $`193 \times 97 \times 33 + 2 = 617{,}795`$.
 - With `cudeft.b_mmm(..., term="0")`, on the processor, in chunks of
   `block_size` triangles: the triangles with $`u \ge 10^{-4}`$,
   $`k_s > 10^{-5}`$ h/Mpc, $`\lvert\ln k\rvert \le 40`$ for each side and for
-  $`k_m + k_s`$, and $`\ln P`$ of each side from −300 to 48.
+  $`k_m + k_s`$, $`\ln P`$ of each side from −300 to 48, and $`\ln P`$ at most
+  48 at $`k_m + k_s`$.
 - With the same formula in a form without cancellation
   ([FAQ: How does cudeft_bispectrum handle ultra-squeezed triangles?](#faq_squeezed)):
   all other triangles. These are all triangles if the table of
   $`P_\mathrm{lin}`$ has $`\lvert\ln k\rvert > 48`$ or $`\ln P > 48`$ in a row.
+
+With the default axes, the conditions on $`u`$, $`k_s`$ and $`\ln k`$ keep
+149,193 of the 617,793 triangles of a slice, 24%, in the first region; the
+conditions on $`\ln P`$ can only move more to the second. The metadata entries
+`cudeft_triangles` and `corner_triangles` give the counts of a run.
 
 The bounds keep a margin from the limits of `b_mmm`: it refuses a $`\ln k`$ or
 a $`\ln P`$ beyond 50, counts a side of $`10^{-6}`$ h/Mpc or less as zero, and
@@ -1042,23 +1048,26 @@ and pytest reports it as passed, not as skipped.
 
 The section
 [The tests of the theory blocks and of the Roman helpers](../../../tests/README.md#theory_tests)
-of tests/README.md says what each test proves and how. These parts of the
-blocks have no test:
+of tests/README.md says what each test proves and how. What the tests check of
+the blocks, and what they leave out:
 
-- the mode `"spline"` of `cudeft_pk`: the test
-  `test_eft_power_producer_1loop_2loop_and_two_level_cache` runs one loop only,
-  and `test_eft_power_producer_2loop_spline_and_pca` runs the mode `"pca"`
-  only;
-- a comparison of `EFTPowerProducer` with direct calls of `cudeft.p_mm`;
-- the EMUL2 route (`use_emulator: 2`) of both blocks, and
-  `growth_mode: evolving` inside Cobaya;
-- `reject_negative_pk`, `get_eft_Pk_interpolator` and the loading of
-  `pca_basis_file`;
-- the values of `baryon_suppression` above $`k_\mathrm{UV}/D(z)`$ and above
-  `eval_kmax`;
-- a numerical comparison of the second region of `cudeft_bispectrum` with
-  `b_mmm`. The tests compare with `b_mmm` only in the first region, and check
-  only that the second region gives finite values.
+- `cudeft_pk` inside Cobaya: one test, at one loop. It checks that the
+  interpolator and `baryon_suppression` give finite, positive values, and
+  that $`S = 1`$ below `eval_kmin`, where the block sets 1 by rule. No test
+  compares a value of $`S`$ with $`P_\mathrm{EFT}/P_\mathrm{NL,base}`$, or the
+  units of the interpolator with the arrays.
+- The default `loop_order: 2` runs only in the producer, in the mode `"pca"`.
+  No test runs two loops inside Cobaya, so none declares or reads the five
+  two-loop parameters of the mode `"constant"`.
+- No test runs the mode `"spline"`, compares `EFTPowerProducer` with direct
+  calls of `cudeft.p_mm`, or runs the EMUL2 route (`use_emulator: 2`) of either
+  block.
+- No test runs `reject_negative_pk`, `get_eft_Pk_interpolator`, the loading of
+  `pca_basis_file`, `growth_mode: evolving` inside Cobaya, or the routes
+  `class:` and the Cocoa links; the tests give the classes with `external`.
+- `cudeft_bispectrum`: the tests compare the table with `b_mmm` only in the
+  first region, and check only that the second region, at least three quarters
+  of a default slice, gives finite values.
 
 # Appendices about the theory blocks <a name="appendix_theory"></a>
 
@@ -1079,35 +1088,54 @@ With `cudeft_pk`, $`S = P_\mathrm{EFT}/P_\mathrm{NL,base}`$, so the likelihood
 uses $`P_\mathrm{lik}\, P_\mathrm{EFT}/P_\mathrm{NL,base}`$, where
 $`P_\mathrm{lik}`$ is its own nonlinear spectrum.
 
-- This is $`P_\mathrm{EFT}`$, up to the interpolation of $`S`$, if the
+- This is $`P_\mathrm{EFT}`$, up to the interpolation of $`S`$ and inside the
+  grid of the block ([Products and unit conventions](#pk_products)), if the
   likelihood takes the nonlinear spectrum of the same provider: in `lsst_y1`,
   `non_linear_emul: 2`, the nonlinear spectrum of CAMB.
 - It is not $`P_\mathrm{EFT}`$ if the likelihood uses another model: in
   `lsst_y1`, `non_linear_emul: 1`, EuclidEmulator2, an emulator of simulations
   of dark matter.
-- Outside the grid of the block, $`S`$ follows the rules of
-  [Products and unit conventions](#pk_products). Above `zmax` and below
-  `eval_kmin`, $`S = 1`$ and the likelihood keeps its own spectrum.
 
 No code of the likelihood changes.
 
 ## :interrobang: FAQ: Why does cudeft_pk use two SHA-256 caches? <a name="faq_two_level_cache"></a>
 
-Cobaya sorts the parameters by the cost of the blocks that depend on them. The
-counterterm parameters enter only `cudeft_pk`, while the cosmological parameters
-also enter CAMB. The Markov chain Monte Carlo (MCMC) sampler of Cobaya can
-therefore change the counterterm parameters more often, at a fixed cosmology
-(its options `oversample_power` and `drag`).
+The loop cache serves calls that change only the counterterm parameters
+([Two-level caching and negative-power rejection](#pk_cache)). Cobaya makes
+such calls when its MCMC sampler (Markov chain Monte Carlo) changes the
+counterterm parameters at a fixed cosmology.
 
-For such a step Cobaya keeps the result of CAMB and runs `cudeft_pk` again. The
-table of $`P_\mathrm{lin}(k, 0)`$ has the same bytes, so the loop cache returns
-the loops. The step costs no integral: it repeats the fit of the background, if
-any, and array operations on `nz` × `eval_nk` = 64 × 96 = 6,144 numbers.
+The counterterm parameters enter only `cudeft_pk`, while the cosmological
+parameters also enter CAMB. Cobaya then keeps the result of CAMB and runs
+`cudeft_pk` again, and the loop cache returns the loops.
 
-A step that changes the cosmology changes the bytes of the table, and with them
-the key. The block therefore never returns the loops of another cosmology. The
-output cache returns a state that comes back, such as A after A → B, without
-the loops, the fit or the assembly.
+Cobaya itself keeps the last three states of each block, so a state that comes
+back after one or two steps never reaches `calculate`. The output cache serves
+older states, states after `must_provide` cleared Cobaya's cache, and scripts
+that call `prepare` directly.
+
+At the start of an MCMC, Cobaya measures the speed of each block at new
+cosmologies (option `measure_speeds`, true by default). There `cudeft_pk`
+computes its loops, so Cobaya counts it as slow and oversamples the counterterm
+parameters little. To use the cheap counterterm steps, give the MCMC the
+option `blocking`, the parameter blocks and their oversampling factors, or the
+speeds of the blocks.
+
+## :interrobang: FAQ: Why can the mode "constant" make P_EFT negative? <a name="faq_constant"></a>
+
+In the mode `"constant"` without a background, the coefficients are the same at
+every redshift. Relative to $`P_\mathrm{L}`$, the loops shrink as $`D(z)^2`$,
+but the counterterm $`2\pi^2 c\, (k/k_\mathrm{NL})^2 P_\mathrm{L}`$ does not.
+
+- Without `k_uv`, $`P_\mathrm{EFT}`$ is used, and checked, up to `eval_kmax` =
+  5 h/Mpc at every redshift; with `k_uv`, up to $`k_\mathrm{UV}/D(z)`$, which
+  grows with redshift.
+- The counterterm can then exceed $`P_\mathrm{L}`$ and make
+  $`P_\mathrm{EFT} \le 0`$: $`c = 0.05`$ at $`k = 2`$ h/Mpc gives
+  $`2\pi^2 \times 0.05 \times 4 = 3.9`$ times $`P_\mathrm{L}`$.
+- arXiv:2603.13031 uses a background fit at every redshift with deviations in
+  B-splines and a PCA: the modes `"spline"` or `"pca"` with
+  `calibrate_background: true`.
 
 ## :interrobang: FAQ: How does cudeft_bispectrum handle ultra-squeezed triangles? <a name="faq_squeezed"></a>
 
@@ -1134,15 +1162,9 @@ and $`r_{s\ell}`$ (`reg_sm` and `reg_sl`) stay finite as $`u \to 0`$. The two
 terms $`\pm v/(2u)`$ cancel into $`(v/2u)\, P_s (P_m - P_\ell)`$, which
 equation (14) writes with $`e^{\Delta} - 1`$.
 
-The code computes $`e^{\Delta} - 1`$ with `np.expm1` and $`\Delta`$ from the
-slopes of the table, so no difference of large numbers remains. It keeps
-$`F_2(\mathbf{k}_m, \mathbf{k}_\ell)/u^2`$, which stays finite, and adds the
-logarithms, so no product $`P_i P_j`$ is formed.
-
-If $`u`$ is 0 (it underflows only for $`\ln u`$ below about −745), the code uses
-the limit of $`(e^{\Delta} - 1)/u`$. The comments of `_triangle_geometry` and
-`_eval_corner_chunk` give each step. The tests check only that the second
-region gives finite values ([Verification tests](#tests)).
+The comments of `_triangle_geometry` and `_eval_corner_chunk` give the other
+steps. The tests check only that the second region gives finite values
+([Verification tests](#tests)).
 
 ## :interrobang: FAQ: How do the blocks work with EMUL2 instead of CAMB? <a name="faq_emul2"></a>
 
@@ -1154,8 +1176,8 @@ the provider.
 - `cudeft_pk` requests `omegam` and `omegab` in place of CAMB's `Omega_b`,
   `Omega_cdm` and `Omega_nu_massive` at $`z = 0`$. In both modes it also
   requests `ns`, $`H(z = 0)`$ and the spectra. $`\Omega_m`$, $`\Omega_b`$ and
-  $`n_s`$ serve only the Eisenstein–Hu fit of the no-wiggle spectrum;
-  $`h = H(0)/100`$ also converts the units of the spectra.
+  $`n_s`$ serve only the smooth fit of arXiv:astro-ph/9709112 in the no-wiggle
+  spectrum; $`h = H(0)/100`$ also converts the units of the spectra.
 - `cudeft_bispectrum` requests `H0`, `omegam`, `omegab`, `mnu`, $`H(z)`$ on the
   background redshifts and the linear spectrum, in place of $`\Omega_b(z)`$,
   $`\Omega_\mathrm{cdm}(z)`$, $`\Omega_{\nu,\mathrm{massive}}(z)`$ and $`H(0)`$.

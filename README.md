@@ -5,8 +5,10 @@ spectrum and of the matter bispectrum in perturbation theory, the integrals
 that the effective field theory of large-scale structure needs. From a table of
 the linear matter power spectrum, it computes the power spectrum at one and two
 loops, and the bispectrum at tree level and at one loop, with the shapes of
-their counterterms. The integrals run in compiled C code, on all cores of the
-processor or on an NVIDIA GPU.
+their counterterms.
+
+The integrals run in compiled C code, on all cores of the processor or on an
+NVIDIA GPU.
 
 This page shows how to install the package, run the main example, call its two
 functions and choose their accuracy. The other pages explain the rest:
@@ -89,10 +91,12 @@ $`\delta`$.
 
 **Counterterms.** The loop integrals reach momenta where perturbation theory
 fails. The effective field theory of large-scale structure (EFT;
-arXiv:1206.2926, "The Effective Field Theory of Cosmological Large Scale
-Structures") stops the loop momenta at a cutoff $`\Lambda`$. The loop terms then
-depend on $`\Lambda`$. The EFT adds counterterms, shapes in $`k`$ whose free
-coefficients absorb this dependence, and which an analysis fits to data.
+[arXiv:1206.2926](https://arxiv.org/abs/1206.2926), "The Effective Field
+Theory of Cosmological Large Scale Structures") stops the loop momenta at a
+cutoff $`\Lambda`$. The loop terms then depend on $`\Lambda`$.
+
+The EFT adds counterterms, shapes in $`k`$ whose free coefficients absorb this
+dependence, and which an analysis fits to data.
 
 **The bispectrum** $`B(k_1, k_2, k_3)`$ is the three-point function of
 $`\delta`$ in Fourier space. Its three wavevectors close a triangle,
@@ -142,7 +146,9 @@ your system.
   conda create --name cudeft --channel conda-forge --override-channels python=3.11 c-compiler cxx-compiler armadillo spdlog git
   ```
 
-- macOS. The compiler of conda-forge needs the OpenMP library `llvm-openmp`.
+- macOS. The compiler of conda-forge needs the OpenMP library `llvm-openmp`,
+  which runs the calculation on several cores
+  ([FAQ: What does the installation need?](#needs)).
 
   ```bash
   conda create --name cudeft --channel conda-forge --override-channels python=3.11 c-compiler cxx-compiler llvm-openmp armadillo spdlog git
@@ -236,7 +242,8 @@ and what a failure means.
 
 The likelihood code of a galaxy survey, the program that compares a model with
 the data, often needs the nonlinear matter power spectrum at a few redshifts,
-on a grid of wavenumbers that a spline then interpolates. The program
+on a grid of wavenumbers that a spline, a smooth curve made of polynomial
+pieces, then interpolates. The program
 [python/examples/matter_power.py](python/examples/matter_power.py) computes the
 loops on such a grid, for one linear spectrum from CAMB (Table 1).
 
@@ -254,8 +261,25 @@ $`P_\mathrm{lin}(k, z) = D(z)^2 P_\mathrm{lin}(k, 0)`$
 | wavenumbers | 31, 15 per decade from 0.005 to 0.5 h/Mpc |
 | redshifts | 0, 0.5, 1 and 2, by the growth factor: D(z)⁴ for one loop and quad, D(z)⁶ for two loops |
 | cutoff Λ | 10 h/Mpc |
-| accuracy | the defaults of `p_mm`, meant for a Markov chain Monte Carlo (MCMC): the error of P(k) is below 0.1% ([How the default accuracy was chosen](#default_accuracy)) |
-| linear spectrum | CAMB, flat ΛCDM (cold dark matter and a cosmological constant) with one massive neutrino of 0.06 eV, 1200 rows evenly spaced in ln k from 10⁻⁴ to 10 h/Mpc; above 10 h/Mpc the example accepts the power law of the last row |
+| accuracy | the defaults of `p_mm`, chosen for a Markov chain Monte Carlo (MCMC) of LSST Y1 (see the text below the table) |
+| linear spectrum | CAMB (`matter_spectra` of `camb_spectrum.py`), flat ΛCDM (cold dark matter and a cosmological constant): Ωm = 0.3, Ωb = 0.048, H0 = 67 km/s/Mpc, ns = 0.97, 10⁹ As = 2.1, one massive neutrino of 0.06 eV; 1200 rows evenly spaced in ln k from 10⁻⁴ to 10 h/Mpc; above 10 h/Mpc the example accepts the power law of the last row |
+
+**The accuracy of the example.** The defaults keep the error of $`P(k)`$ below
+0.1% at the 100 cosmologies of the 95% region of the test
+([How the default accuracy was chosen](#default_accuracy)). The cosmology of
+this example lies outside that region.
+
+The center of the region has $`\Omega_\mathrm{b} = 0.0442 \pm 0.0017`$ and
+$`H_0 = 70.7 \pm 1.3`$ km/s/Mpc, as `mcmc_settings.py` prints, so the example
+lies 2.3 and 2.8 standard deviations away in these two parameters. The correlations of the parameters put the point
+far outside the region ([The cosmologies](#test_cosmologies)).
+
+The example lies inside the ranges from which the test draws its 25 broad
+cosmologies: $`10^9 A_\mathrm{s}`$ from 1 to 3.5, $`n_\mathrm{s}`$ from 0.89 to
+1.04, $`H_0`$ from 55 to 85 km/s/Mpc and $`\Omega_\mathrm{m}`$ from 0.2 to 0.475;
+its $`\Omega_\mathrm{b} h^2 = 0.0215`$ lies 1.2 standard deviations from the
+prior of big-bang nucleosynthesis. At the broad cosmologies, the largest error
+of the defaults is 0.195%.
 
 **Step :one:** Go to the folder of the examples. The program writes its tables
 and its figure into the folder where it runs, and the short call of
@@ -277,15 +301,19 @@ python matter_power.py
 It prints the growth factors $`D(z)`$ and the time of each term, writes four
 tables to the folder `matter_boost_tables/`, one for each redshift
 (`matter_boost_z0p0.dat` to `matter_boost_z2p0.dat`), and the figure
-`matter_power.png`. The three terms take 0.13 seconds on an NVIDIA H200 and
-0.7 seconds on the 64 cores of an Intel Xeon Platinum 8592+
-([The times](#times)). CAMB, which runs first, takes another 0.3 seconds on
-the 64 cores.
+`matter_power.png`.
+
+The three terms take 0.13 seconds on an NVIDIA H200 NVL,
+and 0.7 seconds with 64 threads on the processors of the same computer, two
+Intel Xeon Platinum 8592+ ([The times](#times)). CAMB, which runs first, takes
+another 0.3 seconds there.
 
 **Step :three:** Read a table in Python. Its columns are $`k`$, the linear
 spectrum, the three terms at that redshift, and three ratios to the linear
 spectrum: one loop, two loops, and the nonlinear spectrum of HMCode2020 from
-CAMB, for comparison. HMCode2020 (arXiv:2009.01858, "HMcode-2020: Improved
+CAMB, for comparison.
+
+HMCode2020 ([arXiv:2009.01858](https://arxiv.org/abs/2009.01858), "HMcode-2020: Improved
 modelling of non-linear cosmological power spectra with baryonic feedback") is
 a model of the nonlinear spectrum that was adjusted to simulations.
 
@@ -299,7 +327,10 @@ boost_2loop = table[:, 6]   # (P_lin + P_1loop + P_2loop)/P_lin at z = 0.5
 
 The ratios contain no counterterm. A fit adds them, for example
 $`c\,k^2 P_\mathrm{lin}`$ with a free coefficient $`c`$, and a coefficient times
-`P_quad`, with coefficients from simulations or data.
+`P_quad`, with coefficients from simulations or data. The column `P_quad` holds
+the term `"quad"` of `p_mm`, which is $`2 P_\text{quad}`$ in the notation of
+source/README.md, equation (7).
+
 [python/examples/README.md](python/examples/README.md) explains the program
 step by step.
 
@@ -337,7 +368,9 @@ Every array is copied, so the arrays of the caller never change.
 The table of the linear spectrum should cover every momentum that the integrals
 read. These are the loop momenta from $`10^{-4}`$ h/Mpc to $`\Lambda`$, and the
 open momenta: the arguments of a linear spectrum that are not loop momenta,
-such as $`\mathbf{k} - \mathbf{q}`$. The longest open momentum is $`k + \Lambda`$
+such as $`\mathbf{k} - \mathbf{q}`$.
+
+The longest open momentum is $`k + \Lambda`$
 at one loop and $`k + 2\Lambda`$ at two loops, and for `b_mmm` the longest side of
 a triangle plus $`\Lambda`$. Outside its rows, the code continues the first and
 the last straight line of $`\ln P`$ against $`\ln k`$, a power law.
@@ -362,8 +395,9 @@ order with F₃. P_i is P_lin(k_i).
 
 The loop terms are computed at the redshift of the input spectrum. The
 shapes `"quad"`, `"soundspeed"` and `"quad1"` to `"quad3"` come without their
-coefficients, which a fit determines. The sections
-[The power spectrum at one loop](source/README.md#one_loop),
+coefficients, which a fit determines.
+
+The sections [The power spectrum at one loop](source/README.md#one_loop),
 [The power spectrum at two loops](source/README.md#two_loops) and
 [The bispectrum](source/README.md#bispectrum) of source/README.md give every
 formula.
@@ -424,10 +458,14 @@ return the error. A request that needs more samples than the cap that
 `n_calls` sets stops at the cap and writes one warning line on the standard
 error stream ([FAQ: What are the known limits?](#limits)).
 
-**Threads.** On the processor, OpenMP starts one thread for each hardware
-thread by default. With hyperthreading, a core has two hardware threads, which
-share its arithmetic units, so the default puts two threads on each core. Use
-one thread for each core instead: set `OMP_NUM_THREADS` to the number of
+**Threads.** On the processor, the calculation runs on threads, paths through
+the program that run at the same time on different cores, and OpenMP starts
+them ([FAQ: What does the installation need?](#needs)). By default, OpenMP starts
+one thread for each hardware thread. With hyperthreading, a core has two
+hardware threads, which share its arithmetic units, so the default puts two
+threads on each core.
+
+Use one thread for each core instead: set `OMP_NUM_THREADS` to the number of
 cores, before Python starts. The results have the same digits for any number
 of threads.
 
@@ -469,7 +507,9 @@ always run on the processor.
 64-bit number about 16. The kernels subtract large numbers that almost cancel,
 so at some samples 32 bits leave no correct digit.
 
-**Why mix.** A vector of the processor holds eight 32-bit numbers but only four
+**Why mix.** A SIMD instruction computes a vector, a short row of numbers, at
+once ([FAQ: How does the code use vectors and 32-bit numbers?](#vectors)). A
+vector of the processor holds eight 32-bit numbers but only four
 64-bit numbers. An RTX 3090 does 64 times more 32-bit than 64-bit operations in
 the same time: its chip GA102 computes 64-bit numbers at 1/64 of the rate of
 32-bit numbers (NVIDIA Ampere GA102 GPU Architecture whitepaper).
@@ -495,6 +535,7 @@ operations in the time of one 64-bit operation.
 The first rounds of an integral adapt the importance grid, which puts more
 samples where the integrand is large
 ([Samples from a lattice](#lattice_samples)). These rounds always use 64 bits.
+
 On a GPU that is slow in 64 bits, a bucket of two loops also returns to 64 bits
 when more than 55% of the samples of its first main round go to 64 bits: the
 hard samples and the correction points.
@@ -530,8 +571,9 @@ The settings of CAMB in the examples, `AccuracyBoost=1.5` and
 The cosmologies have five parameters: the amplitude $`A_\mathrm{s}`$ and the
 tilt $`n_\mathrm{s}`$ of the primordial spectrum, the Hubble constant $`H_0`$,
 and the densities $`\Omega_\mathrm{b}`$ of the baryons and $`\Omega_\mathrm{m}`$ of
-all matter, in units of the critical density. The test uses a Gaussian
-posterior of these five parameters. Its 95% region is the ellipsoid around the
+all matter, in units of the critical density.
+
+The test uses a Gaussian posterior of these five parameters. Its 95% region is the ellipsoid around the
 center that holds 95% of the probability. The posterior is the product of
 three parts:
 
@@ -572,30 +614,42 @@ probability of two parameters, and the region 95% of all five.
 **Broad cosmologies.** The test adds 25 broad cosmologies: $`A_\mathrm{s}`$,
 $`n_\mathrm{s}`$, $`H_0`$ and $`\Omega_\mathrm{m}`$ uniform in the whole range of
 the priors of the LSST Y1 analysis, $`\Omega_\mathrm{b} h^2`$ from the BBN prior,
-and $`0.6 \le \sigma_8 \le 1`$. $`\sigma_8`$ is the standard deviation of the linear density contrast in spheres
-of the radius 8 Mpc/h at $`z = 0`$. The broad cosmologies show what happens far
-from the region, but they do not choose the settings.
+and $`0.6 \le \sigma_8 \le 1`$. The symbol $`\sigma_8`$ is the standard deviation
+of the linear density contrast in spheres of the radius 8 Mpc/h at $`z = 0`$.
+
+The broad cosmologies show what happens far from the region, but they do not
+choose the settings.
 
 ## The rule and the choice <a name="choice"></a>
 
-**The error of a candidate.** The program tests candidates in a fixed order,
-from the fewest to the most samples. It compares each with a reference whose
-requested errors are at least 5 times smaller than those of the chosen
-settings. The error of a candidate at one cosmology is
+**The candidates.** The program tests the candidates of each step in the fixed
+order of its lists `CAMB_CANDIDATES`, `P_CANDIDATES` and `B_CANDIDATES`. Down
+the list of CAMB, `k_per_logint` and then `AccuracyBoost` grow. Down that of
+`p_mm`, `epsabs` never grows and `n_calls` never falls. That of `b_mmm` lowers
+`epsabs` at `epsrel=1e-3`, and then `epsrel`.
+
+The order is not one of cost: the fifth candidate of `b_mmm` takes less time
+than the fourth ([candidates.txt](tests/settings/candidates.txt)).
+
+**The error of a candidate.** The program compares each candidate with a
+reference whose requested errors are at least 5 times smaller than those of the
+chosen settings. The error of a candidate at one cosmology is
 
 ```math
-e = \max_k \frac{\max\left( \lvert \Delta P_\text{1-loop} + \Delta P_\text{2-loop} \rvert ,\; \lvert \Delta P_\text{quad} \rvert \right)}{P_\text{HMCode2020}(k)} ,
+e = \max_k \frac{\max\left( \lvert \Delta P_\text{1-loop} + \Delta P_\text{2-loop} \rvert ,\; \lvert \Delta\, \text{quad} \rvert \right)}{P_\text{HMCode2020}(k)} ,
 \qquad (3)
 ```
 
-where $`\Delta`$ is the candidate minus the reference, and $`k`$ runs over the 31
-wavenumbers of the main example, from 0.005 to 0.5 h/Mpc, at $`z = 0`$. The
-shape quad enters on its own, because a fit gives it its own coefficient. The
-scale is the nonlinear spectrum, because the loops with their counterterms
+where $`\Delta`$ is the candidate minus the reference, quad is the term `"quad"`
+of `p_mm`, and $`k`$ runs over the 31 wavenumbers of the main example, from
+0.005 to 0.5 h/Mpc, at $`z = 0`$. The shape quad enters on its own, because a fit
+gives it its own coefficient.
+
+The scale is the nonlinear spectrum, because the loops with their counterterms
 describe it; the sum of the loops alone can vanish.
 
-**The rule.** The first candidate that satisfies two conditions at all 100
-cosmologies becomes the default:
+**The rule.** The first candidate of the list that satisfies two conditions at
+all 100 cosmologies becomes the default (`choose` of `mcmc_settings.py`):
 
 - $`e`$ is below 0.1%;
 - no integral stops at the largest number of samples.
@@ -607,7 +661,8 @@ hardest case.
 Near the zero of the two-loop term, some integrals of the reference stop at
 their own largest number of samples, 1.3 billion: 32 times the `n_calls` of the
 reference, 40,000,000. Their error there is above the error that the reference
-requests, and `mcmc_settings.py` does not record by how much.
+requests, and `mcmc_settings.py` does not record by how much. Near the zero,
+$`e`$ therefore contains an unknown part that comes from the reference itself.
 
 **The candidates of `p_mm`** keep `epsrel=1e-3` and change `epsabs` and the
 `n_calls` of two loops (Figure 2). The first three exceed 0.1%. The fourth stays
@@ -620,9 +675,11 @@ samples. The fifth, with twice the `n_calls`, satisfies both conditions.
 cosmology, triangles for the 95% region and circles for the broad cosmologies,
 with the limit of 0.1% (dashed). The number above each candidate counts the
 cosmologies of the 95% region where an integral stopped at the largest number
-of samples. Bottom: the time of the three terms for one cosmology of the 95%
-region on an NVIDIA H200, median (square) and range (line). The gray band marks
-the choice.
+of samples.
+
+Bottom: the time of the three terms for one cosmology of the 95% region on an
+NVIDIA H200 NVL, median (square) and range (line). The gray band marks the
+choice.
 
 [candidates.txt](tests/settings/candidates.txt) holds the errors and the times of
 every candidate, and [points.txt](tests/settings/points.txt) every cosmology with
@@ -667,10 +724,10 @@ The four candidates of `b_mmm` with `epsrel=1e-3` exceed 0.1%, even with
 `n_calls=100000`, stays below it (0.099%) without a missed integral, and is the
 default. This is why the default `epsrel` of `b_mmm` is half that of `p_mm`.
 
-To repeat the test, use a computer with an NVIDIA GPU and the active
-environment of the [Installation](#install), in a terminal at the root of this
-repository. The test takes about 10 minutes on an NVIDIA H200 (the time of one
-run; the program does not print it).
+To repeat the test, use a computer with an NVIDIA GPU, an installation with GPU
+code (`CUDEFT_GPU=ON`, [Installation](#install)), and a terminal at the root of
+this repository. The test takes about 10 minutes on an NVIDIA H200 NVL (the
+time of one run; the program does not print it).
 
 **Step :one:** Go to the folder of the test.
 
@@ -697,9 +754,9 @@ python plot_mcmc_settings.py
 # Speed <a name="speed"></a>
 
 The main example asks for 93 integrals: three terms at 31 wavenumbers. They
-take 0.13 seconds on an NVIDIA H200, 0.3 seconds on an RTX 3090, and 0.7
-seconds on the 64 cores of an Intel Xeon Platinum 8592+ (Table 5). None of the
-steps below changes the integrands. The speed has four reasons:
+take 0.13 seconds on an NVIDIA H200 NVL, 0.3 seconds on an NVIDIA RTX 3090,
+and 0.7 seconds with 64 threads on two Intel Xeon Platinum 8592+ (Table 5).
+None of the steps below changes the integrands. The speed has four reasons:
 
 - the loop momenta are measured in units of $`k`$, so one set of samples serves
   a bucket of up to 64 wavenumbers;
@@ -718,11 +775,11 @@ equations.
 **Table 5.** The times of the main example, in seconds, with the default
 accuracy, that of an MCMC: the three calls of `p_mm` that `matter_power.py`
 times after its warm-up call. CAMB is not included. Each time is the median of
-three runs of `matter_power.py` or more (five on the H200 and at 24 cores), and
-of one run on one core, on a computer that ran nothing else. On the processor,
-`OMP_NUM_THREADS` sets the number of cores, without binding.
+three runs of `matter_power.py`, five on the NVIDIA H200 NVL, on the RTX 3090
+and with 24 threads, and of one run with one thread. On the processor, the
+column Threads gives `OMP_NUM_THREADS`, the number of OpenMP threads.
 
-| Device | Cores | `"1"` | `"quad"` | `"2"` | All three |
+| Device | Threads | `"1"` | `"quad"` | `"2"` | All three |
 | --- | --- | --- | --- | --- | --- |
 | NVIDIA H200 NVL | | 0.001 | 0.001 | 0.129 | 0.132 |
 | NVIDIA RTX 3090 | | 0.006 | 0.005 | 0.302 | 0.314 |
@@ -733,18 +790,29 @@ of one run on one core, on a computer that ran nothing else. On the processor,
 | Intel Xeon Platinum 8592+ | 4 | 0.021 | 0.020 | 8.023 | 8.065 |
 | Intel Xeon Platinum 8592+ | 1 | 0.060 | 0.059 | 29.477 | 29.596 |
 
+**The computers.** The rows of the H200 NVL and of the Xeon come from one
+computer, which ran nothing else: an NVIDIA H200 NVL and two Intel Xeon
+Platinum 8592+, with 128 cores and 256 hardware threads in all. Every row has
+fewer threads than the computer has cores, so each thread can have a core of
+its own.
+
+The RTX 3090 sits in another computer. Its GPU was idle, but other users kept
+its processor busy (a load of about 15), which slows CAMB. The five two-loop
+times of the RTX 3090 lie between 0.294 and 0.305 s.
+
 Table 5 shows four things:
 
 - The two-loop term takes 96% of the time or more: its kernels have five
-  legs, and its integral five variables.
-- The time of two loops falls almost in proportion to the number of cores up to
-  24, which are 21.6 times faster than one; 64 cores are 42 times faster. A
-  main round of two loops has 1,024 parts, 64 for each of the 16 replicates,
+  momenta, and its integral five variables.
+- The time of two loops falls almost in proportion to the number of threads up
+  to 24, which are 21.6 times faster than one; 64 threads are 42 times faster.
+  A main round of two loops has 1,024 parts, 64 for each of the 16 replicates,
   which the threads share: 16 parts for each of 64 threads, so few threads wait
   at the end of a round ([How the bits stay reproducible](source/README.md#bits)).
-  The measurements do not show why 64 cores give 42 times and not 64 times.
-- The H200 computes two loops in 64 bits only, 2.3 times faster than the RTX
-  3090 with its mixed sum and 5.4 times faster than the 64 cores of the Xeon.
+  The measurements do not show why 64 threads give 42 times and not 64 times.
+- The H200 NVL computes two loops in 64 bits only, 2.3 times faster than the
+  RTX 3090 with its mixed sum, and 5.4 times faster than 64 threads on the Xeon
+  processors.
 - The terms `"1"` and `"quad"` take a few hundredths of a second or less.
 
 To measure the times on another computer, use the active environment of the
@@ -757,9 +825,9 @@ computer that does nothing else.
 cd python/examples
 ```
 
-**Step :two:** Use one thread for each core, here for 64 cores, without
-binding ([Accuracy, threads and the GPU](#accuracy)). A smaller number measures
-fewer cores.
+**Step :two:** Set the number of OpenMP threads, at most one for each core,
+here 64 ([Accuracy, threads and the GPU](#accuracy)). A smaller number measures
+fewer threads.
 
 ```bash
 export OMP_NUM_THREADS=64
@@ -795,6 +863,7 @@ this out for $`P_{22}`$.
 **Shared samples.** The code turns each integral into an average over samples:
 points of the unit cube that it maps to the loop momenta in units of $`k`$,
 each with its volume ([The variables of the samples](source/README.md#variables)).
+
 Apart from the spectra and the factor $`k^3`$, the wavenumber enters only
 through the range of $`r`$, from $`q_\mathrm{min}/k`$ to $`\Lambda/k`$, with
 $`q_\mathrm{min} = 10^{-4}`$ h/Mpc. So the same samples serve every wavenumber
@@ -813,8 +882,8 @@ smoother than its errors suggest.
 **What the buckets gain.** Table 6 compares one call for all wavenumbers with
 one call for each wavenumber.
 
-**Table 6.** The time of the two-loop term on the 64 cores of the Intel
-Xeon Platinum 8592+, with the cutoff 10 h/Mpc and the default accuracy,
+**Table 6.** The time of the two-loop term with 64 threads on the Intel Xeon
+processors of Table 5, with the cutoff 10 h/Mpc and the default accuracy,
 measured with a separate program outside the repository. "One call" is the
 median of five calls; "one call for each wavenumber" is the sum of the separate
 calls.
@@ -829,9 +898,8 @@ calls.
 One call gains the most where the wavenumbers of a bucket need similar numbers
 of samples: 0.069 s against 0.464 s in the first row, and 0.002 s against
 0.023 s in the third. In one call, the 16 wavenumbers of the second row take
-longer than the 64 of the first row in the same range. The record of these
-measurements did not keep the number of samples of each call, and does not
-explain this.
+longer than the 64 of the first row in the same range. These measurements do
+not show why.
 
 The main example is slower in one call, because sharing gains little there and
 costs more than it gains:
@@ -844,19 +912,22 @@ costs more than it gains:
   Alone, the slowest of them take 0.081 s ($`k = 0.368`$ h/Mpc), 0.080 s
   (0.429 h/Mpc) and 0.041 s (0.315 h/Mpc). One importance grid serves the whole
   bucket ([Samples from a lattice](#lattice_samples)), and it fits each
-  wavenumber less well than a grid of its own: no wavenumber of this bucket
-  needs more than 64 million samples alone, but the bucket needs 256 million.
+  wavenumber less well than a grid of its own. So the bucket can need more
+  samples than its slowest wavenumber needs alone.
 
-The time of one call scatters from run to run. On 64 cores, the two-loop term
-of the main example took 0.657 to 0.737 s in the three runs of Table 5, and
-0.529 to 0.738 s in the five calls of Table 6. The two medians, 0.701 s and
-0.533 s, differ by this scatter.
+The time of one call scatters from run to run. With 64 threads, the two-loop
+term of the main example took 0.657 to 0.737 s in the three runs of Table 5,
+and 0.529 to 0.738 s in the five calls of Table 6, so the two medians, 0.701 s
+and 0.533 s, differ by this scatter. Even the fastest of the calls of Table 6
+is slower than the 0.423 s of the separate calls.
 
 ## The kernels once for each sample <a name="kernels_once"></a>
 
 At each sample, the code evaluates the kernels once and adds the sample to
 every wavenumber of the bucket that is not finished yet. The work of one sample
-is then about $`C_K + N_b\, C_P`$. Here $`C_K`$ is the cost of the kernels,
+is then about $`C_K + N_b\, C_P`$.
+
+Here $`C_K`$ is the cost of the kernels,
 $`N_b`$ the number of these wavenumbers, and $`C_P`$ the cost at one wavenumber:
 a few reads of the table of the linear spectrum
 ([The linear spectrum as a table](source/README.md#table)), a test of the
@@ -900,8 +971,9 @@ integrand is large and gives each of them a smaller weight, so the error falls
 for the same number of samples.
 
 The code uses the grid of the VEGAS algorithm ("A new algorithm for adaptive
-multidimensional integration", J. Comput. Phys. 27, 192 (1978)). Each axis has 64 cells of adjustable width, and every cell
-receives the same number of lattice points, so a narrow cell has many samples.
+multidimensional integration", J. Comput. Phys. 27, 192 (1978)). Each axis has
+64 cells of adjustable width, and every cell receives the same number of lattice
+points, so a narrow cell has many samples.
 All wavenumbers of a bucket share one grid, which the first rounds adapt to all
 of them ([The importance grid](source/README.md#grid)).
 
@@ -955,7 +1027,9 @@ nvcc --version
 ```
 
 **Step :two:** Skip this step on a computer with the GPU and CMake 3.24 or later.
-The build then compiles for the GPU of the computer that builds. On a computer
+`cmake --version` prints the CMake of the `PATH`: pip uses it if it is 3.20 or
+later, and otherwise installs a recent one. The build then compiles for the GPU
+of the computer that builds. On a computer
 without the GPU, such as the login node of a cluster, or with an older CMake, name
 the GPU with its number in Table 8.
 
@@ -1010,8 +1084,8 @@ export ROOTDIR="${HOME}/cocoa/Cocoa"
 ```
 
 With `ROOTDIR` set, the build itself searches the active conda environment and
-then `${ROOTDIR}/.local` ([python/cmake/FindCudeftDeps.cmake](python/cmake/FindCudeftDeps.cmake)).
-It finds OpenMP in the conda environment, and Armadillo, spdlog and CARMA in
+then `${ROOTDIR}/.local`
+([python/cmake/FindCudeftDeps.cmake](python/cmake/FindCudeftDeps.cmake)). It finds OpenMP in the conda environment, and Armadillo, spdlog and CARMA in
 `${ROOTDIR}/.local`, because the conda environment of Cocoa holds none of the
 three. It finds SIMDe in `${ROOTDIR}/external_modules/code/simde`.
 
@@ -1107,8 +1181,9 @@ or with `Could not find a package configuration file provided by "spdlog"`.
 CMake looks first in the active conda environment and in `${ROOTDIR}/.local`,
 which the build adds to its own search list, and then in the folders of the
 environment variable `CMAKE_PREFIX_PATH`
-([python/cmake/FindCudeftDeps.cmake](python/cmake/FindCudeftDeps.cmake)). With
-Cocoa, set `ROOTDIR` as in the appendix
+([python/cmake/FindCudeftDeps.cmake](python/cmake/FindCudeftDeps.cmake)).
+
+With Cocoa, set `ROOTDIR` as in the appendix
 [FAQ: How can users install cudeft with the libraries of Cocoa?](#install_cocoa).
 For a library in another folder, add the folder that contains `include/armadillo`
 or `lib/cmake/spdlog` to the environment variable; a copy in the conda
@@ -1134,7 +1209,9 @@ find them. Two causes stop it:
 
 Run pip on a computer with internet access, or add the folders of the headers to
 `CMAKE_PREFIX_PATH`: the folder whose `include/` contains `carma.h`, and the folder
-whose `include/` contains `simde/`.
+whose `include/` contains `simde/`. In a download of CARMA, the main header is
+called `carma`: copy `include/carma` to `include/carma.h` first, as the build
+does (`python/cmake/FindCudeftDeps.cmake`).
 
 ## :interrobang: FAQ: Why is nvcc not found? <a name="nvcc"></a>
 
@@ -1198,19 +1275,25 @@ CAMB.
 ## :interrobang: FAQ: How does cudeft share the cores with CAMB? <a name="bound_threads"></a>
 
 The pip package of CAMB brings its own copy of the OpenMP library, and `cudeft`
-uses the copy of the system or of conda. With `OMP_PROC_BIND`, the copy that
-Python loads first binds the main thread to one core. The other copy asks Linux
-which cores the main thread may use, and would find this core only.
+uses the copy of the system or of conda. With `OMP_PROC_BIND` or `OMP_PLACES`,
+the copy that Python loads first binds the main thread to one core. The other
+copy asks Linux which cores the main thread may use, and would find this core
+only.
 
 `cudeft` avoids this on Linux when Python imports it. It gives the main thread all
 its cores while its compiled module loads, and then restores the thread as it was
 (`_load_compiled_module` of `python/cudeft/__init__.py`). Both copies then know all
-the cores, in either order of the imports. Under MPI, these are the cores that the
-launcher gives to the process. macOS does not bind threads to cores, so there the
-import skips this step.
+the cores, in either order of the imports.
 
-A CAMB that is compiled in the same conda environment, as in Cocoa, uses the same
-copy of the library as `cudeft`. There is then one copy, and nothing to share.
+Under MPI ([FAQ: How can each walker of an MCMC use its own GPU?](#mpi)), these
+are the cores that the MPI launcher gives to the process. macOS does not bind
+threads to cores, so there the import skips this step.
+
+A CAMB that is compiled in the same conda environment as `cudeft`, as Cocoa's
+own CAMB is, uses the same copy of the library. There is then one copy, and
+nothing to share. The virtual environment of
+[FAQ: How can users install cudeft with the libraries of Cocoa?](#install_cocoa)
+gets the pip package of CAMB, so the paragraphs above apply there.
 
 ## :interrobang: FAQ: How can each walker of an MCMC use its own GPU? <a name="mpi"></a>
 
@@ -1264,7 +1347,9 @@ The main example rescales, so it calls the package once for all redshifts.
 
 Two approximations enter here. First, the kernels $`F_n`$ are those of a universe of
 matter alone; with a cosmological constant they are a good approximation, whether
-or not one rescales. Second, with these kernels a loop term computed from
+or not one rescales.
+
+Second, with these kernels a loop term computed from
 $`P_\mathrm{lin}(k, z)`$ equals $`D(z)^4`$ or $`D(z)^6`$ times the term from
 $`P_\mathrm{lin}(k, 0)`$ when the growth does not depend on $`k`$. Massive neutrinos
 make it depend on $`k`$ a little, so the rescaling is then an approximation as
@@ -1305,9 +1390,10 @@ adds 4 or 16 samples of a round
   0.1% of a step, and finite numbers. The code refuses another table: interpolate
   it first, and replace $`P = 0`$ by a small number. It also refuses a table whose
   first or last straight line climbs above $`\ln P = 50`$ at a momentum that the
-  calculation reads: give more rows at that end. On the processor, the code
-  copies the table onto finer rows, and it refuses a table so steep or so fine
-  that the copy needs more than 4 million rows.
+  calculation reads: give more rows at that end.
+
+  On the processor, the code copies the table onto finer rows, and it refuses a
+  table so steep or so fine that the copy needs more than 4 million rows.
 - **No errors, one warning.** The functions return the values, not their errors.
   An integral that does not reach the requested error before the largest number of
   samples returns the value it has, and one line on the standard error stream
@@ -1328,24 +1414,26 @@ adds 4 or 16 samples of a round
 - **GPU digits.** The GPU adds its samples in an order that changes from run to run.
   Its results change too: by more than rounding, because the sums also move the
   importance grid, but by much less than the requested error.
-- **Processes.** After a first call, do not copy the Python process with `fork`,
-  the default of `multiprocessing` on Linux. The threads of OpenMP do not survive
-  the copy, and the next call in the copy can wait forever, after a call on the
-  processor or on the GPU. After a call on the GPU, or after `has_gpu()`, the copy
-  cannot use the GPU either. Use `multiprocessing.set_start_method("spawn")`, or
-  start the processes before the first call.
+- **Processes.** Do not copy the Python process with `fork`, the default of
+  `multiprocessing` on Linux, after a first call. After a call on the
+  processor, the threads of OpenMP do not survive the copy, and the first call
+  on the processor in the copy can wait forever. After a call on the GPU, or
+  after `has_gpu()`, CUDA has started, and the copy cannot use the GPU.
+
+  Use `multiprocessing.set_start_method("spawn")`, or start the processes before
+  the first call.
 - **Very large cutoffs.** At a loop momentum $`q \gg k`$, a kernel is a small
   difference of large numbers, and a 64-bit number keeps fewer of its digits as
-  $`q/k`$ grows. Above a limit of $`\Lambda/k`$ the samples scatter, and the call
-  warns that it did not reach the requested error. The main example has
-  $`\Lambda/k \le 2000`$, far below the limits:
-  - two loops: about $`10^5`$;
-  - one loop: a limit that depends on how fast $`P_\mathrm{lin}`$ falls at large
-    $`k`$. It is about $`10^6`$ for $`P_\mathrm{lin} \propto k^{-1}`$, $`10^8`$ for
-    $`k^{-2}`$ and $`10^9`$ for cold dark matter.
+  $`q/k`$ grows. The main example has $`\Lambda/k \le 2000`$. Where the
+  kernels lose their digits, the samples scatter, and the scatter of the
+  replicates makes the call warn that it did not reach the requested error.
 
-  Above about $`\Lambda/k = 10^{15}`$, the results can be wrong by any factor
-  without a warning.
+  The code itself sets no limit on $`\Lambda/k`$. Only its general checks can
+  refuse a large cutoff:
+  $`\ln\Lambda > 50`$ (`MAX_ABS_LN` of `source/structs.c`), a table whose last
+  straight line climbs above $`\ln P = 50`$ within the reach of the integrals,
+  and, on the processor, a table that needs more than 4 million rows
+  (`MAX_TABLE_ROWS` of `source/batch.c`).
 - **Stopping a call.** Ctrl-C takes effect when the running call of `cudeft` ends.
 - **Processors.** On x86 processors, the build uses the AVX2 instructions
   (`-march=x86-64-v3`), so the package runs only on processors that have them.

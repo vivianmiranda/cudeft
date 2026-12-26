@@ -10,7 +10,8 @@ Neither Cobaya nor Cocoa is needed.
 `fom_convergence_exercise.py` checks that numerical noise in the derivatives
 of the Fisher forecast is negligible. `roman_eft_pca.py` fits four models of
 the matter power spectrum to three synthetic data vectors, one without and two
-with baryonic feedback, and draws the analogues of two figures of the paper.
+with baryonic feedback, and draws the analogues of three figures of the paper,
+two of them in `figures/`.
 
 # Table of contents
 1. [Overview](#overview)
@@ -54,11 +55,7 @@ python/examples/roman_eft/
 ```
 
 `roman_eft_common.py` holds the parts that both scripts use. The figures are
-outputs of `roman_eft_pca.py` (Figures 1 and 2 below). The script also writes
-`roman_counterterms.png`, the background counterterms of the section
-[The EFT spectra and the background counterterms](#eft_spectra), and
-`roman_eft_results.json`, the record of every χ² and $`S_8`$ value. The
-repository holds neither file.
+outputs of `roman_eft_pca.py` (Figures 1 and 2 below).
 
 ## The physics in brief <a name="physics"></a>
 
@@ -87,8 +84,11 @@ repository holds neither file.
   nuclei (AGN) move matter on small scales. A hydrodynamical simulation gives
   the ratio $`S(k, z) = P_\mathrm{hydro}/P_\mathrm{DMO}`$ to the spectrum with
   dark matter only (DMO).
-- **EE2.** EuclidEmulator2 gives the DMO nonlinear spectrum
-  $`P_\mathrm{EE2}(k, z)`$ of N-body simulations.
+- **EE2 and HMCode2020.** EuclidEmulator2 gives the DMO nonlinear spectrum
+  $`P_\mathrm{EE2}(k, z)`$ of N-body simulations. HMCode2020 is the halo-model
+  fit to the DMO nonlinear spectrum that CAMB computes (`mead2020`).
+- **BAO.** The baryon acoustic oscillations are wiggles in
+  $`P_\mathrm{L}(k)`$; the no-wiggle spectrum $`P_\mathrm{nw}`$ has them removed.
 - **S8.** $`S_8 = \sigma_8 \sqrt{\Omega_m/0.3}`$, with $`\sigma_8`$ the
   root-mean-square linear density contrast in spheres of 8 Mpc/h at $`z = 0`$:
   the combination that cosmic shear measures best.
@@ -99,7 +99,8 @@ repository holds neither file.
 The forecast asks which model of $`P_\mathrm{NL}`$ (linear, EE2, EFT at one or
 two loops) fits the shear of a universe with baryonic feedback, down to which
 scale $`k_\mathrm{UV}`$ ([UV–IR scale cuts](#fig5)), and with which error and
-bias on $`S_8`$ ([The Fisher matrix and the figure of merit](#fisher)).
+bias on $`S_8`$ ([The fit of each model to each data vector](#fit)). A Fisher
+forecast answers this without sampling ([The Fisher matrix and the figure of merit](#fisher)).
 
 ## The survey and the parameters <a name="survey"></a>
 
@@ -109,6 +110,9 @@ priors of $`A_s`$, $`\Omega_m`$ and the nuisance parameters follow the section
 "Roman Space Telescope and cosmic shear" and Table I of arXiv:2603.13031. The
 paper does not list the parameters of the redshift distribution, the area, the
 shape noise or the galaxy density; the values below are those of the code.
+
+Table I also gives flat priors, [1.7, 2.5] on $`10^9 A_s`$, [0.24, 0.40] on
+$`\Omega_m`$ and [−5, 5] on $`a_1`$ and $`\eta_1`$, which a Fisher matrix ignores.
 
 - **Sources.** `smail_tomographic_nz` of `cosmolike-core` gives a parent
   density proportional to $`z^2 \exp[-(z/z_0)^{0.740}]`$, $`z_0 = 0.181`$, a
@@ -123,7 +127,7 @@ shape noise or the galaxy density; the values below are those of the code.
 - **Covariance.** `compute_roman_shear_covariance` gives the Gaussian term,
   the super-sample covariance (SSC, from modes larger than the survey) and the
   connected non-Gaussian term (cNG, from nonlinear coupling), at the fiducial
-  model. It uses HMCode2020 with its own CAMB settings (`kmax=20`,
+  model. It uses HMCode2020 with its own CAMB settings (`kmax=20` [1/Mpc],
   `k_per_logint=20`) and no intrinsic alignments, whatever the options say.
 - **Nuisance parameters.** Intrinsic alignments (IA) of galaxy shapes follow
   the nonlinear alignment model (NLA): amplitude $`a_1`$, power law in
@@ -172,54 +176,74 @@ The example follows the method of the paper with other tools at several steps
 | IR resummation | IR-resummed linear spectra inside the loop integrals | loops of the full and of the no-wiggle linear spectrum, with their difference damped (`ir_resum_piece`) |
 | Background counterterms | fitted at 899 cosmologies and 513 redshifts, then interpolated by a neural network | fitted at each cosmology that a derivative needs, on the redshift grid of the CAMB tables; the λ term of equation (7) links neighbors of that grid, so its effect depends on the spacing |
 | Priors of the PC amplitudes | fits to the simulations (Antilles among them) at the 899 cosmologies | fits to the 11 tables of `cosmolike-core`, without Antilles, at the fiducial model only |
-| Prior on cosmology | Gaussian prior from the first acoustic peak of the CMB | none |
+| Prior on cosmology | Gaussian prior from the first acoustic peak of the CMB | none in `roman_eft_pca.py`; the convergence test puts priors on n_s, H_0 and Ω_b (Table 1) |
 | Error of S8 | MCMC over the Fisher-approximated likelihood; S8 from an approximation formula | the Fisher matrix itself; σ8 from the top-hat integral of the linear spectrum |
 
 # Prerequisites and standalone pip setup <a name="install"></a>
 
 The scripts need `cudeft` and `cosmolike-core` in one Python environment, with
 Python 3.10 to 3.12 and NumPy 1, the bounds of both packages. The section
-"Install a local wheel" of `STANDALONE.md` asks for a fresh environment,
-separate from Cocoa: not Cocoa's `cocoapy311`, and not in a shell where
-`start_cocoa.sh` ran. No program of the repository checks a combined
-environment.
+"Install a local wheel" of `STANDALONE.md` sets three conditions: a fresh
+CPython environment (its example is a venv), separate from Cocoa (not
+`cocoapy311`, not its `.local`), made in a clean shell with no active conda
+environment and without `start_cocoa.sh`.
+
+The conda environment of the [Installation](../../../README.md#install) of the
+main README does not meet "no active conda environment", and no program of the
+repository tests the two packages in one environment. The section "OpenMP in
+Python" of `STANDALONE.md` warns that two OpenMP runtimes in one process can
+crash or compete for cores; CAMB, `cudeft` and the wheel of `cosmolike-core`
+can each bring one.
 
 **Step :one:** Install `cudeft` with its extra `examples` (CAMB, matplotlib and
-SciPy) at the root of this repository, as in the
-[Installation](../../../README.md#install) of the main README, which makes a
-fresh conda environment.
+SciPy) at the root of this repository, as in that Installation.
 
 ```bash
 python -m pip install ".[examples]"
 ```
 
 **Step :two:** Install `cosmolike-core` with its extra `camb`. It is not on
-PyPI: build or take its wheel as in the section "Install a local wheel" of
-[STANDALONE.md](https://github.com/SBU-COSMOLIKE/cocoa-cosmolike-core/blob/lowrank_fftlog/STANDALONE.md),
-which uses a venv. Then, in a checkout of that repository with the wheel in
-`wheelhouse/`:
+PyPI, and a fresh clone of
+[its repository](https://github.com/SBU-COSMOLIKE/cocoa-cosmolike-core/blob/lowrank_fftlog/STANDALONE.md)
+holds no wheel. Build one as in its section "Build from source", which needs a
+native SDK (FFTW3, GSL, Armadillo, OpenBLAS, ARPACK, HDF5, Boost, spdlog, CARMA,
+SIMDe), or copy a wheel for your Python and machine into its `wheelhouse/`.
+
+Then, at the root of that checkout:
 
 ```bash
 python -m pip install --find-links ./wheelhouse 'cosmolike-core[camb]==0.1.0'
 ```
 
-**Step :three:** Install EuclidEmulator2 from PyPI.
+**Step :three:** (optional) EuclidEmulator2. `compute_ee2_boost` calls
+`get_boost2`, which the fork that Cocoa pins provides:
+`https://github.com/vivianmiranda/EuclidEmulator2.git` at commit
+`77084311ef6ce94b44f731281b157be75260c8ad` (`EE2_URL` and `EE2_GIT_COMMIT` of
+Cocoa's `set_installation_options.sh`).
 
-```bash
-python -m pip install euclidemu2
-```
+The package `euclidemu2` of PyPI lacks `get_boost2`. With it installed, the
+import succeeds and the scripts stop with an `AttributeError` instead of
+using HMCode2020.
 
-Without `euclidemu2`, `roman_eft_pca.py` warns and uses the HMCode2020
-spectrum of CAMB (`mead2020`) in place of EE2; the curves and columns labeled
-"EE2" then show HMCode2020. `fom_convergence_exercise.py` uses HMCode2020
-unless it gets `--use-ee2`, which limits it to the FoM of $`(\Omega_m, A_s)`$;
-without `euclidemu2` it stays on HMCode2020 without a message.
+Cocoa clones that fork and checks out the commit (`setup_ee2.sh`). It then
+installs the folder inside its own environment (`compile_ee2.sh`) with
+`pip install <folder> --no-dependencies --no-index --no-build-isolation`. The
+`setup.py` of the fork links GSL, Armadillo, LAPACK, OpenBLAS and ARPACK. This
+README gives no recipe for the environment of this example.
+
+Without `euclidemu2`, `roman_eft_pca.py` prints "WARNING: euclidemu2 not
+installed; falling back to HMCode2020 reference." and uses the HMCode2020
+spectrum of CAMB in place of EE2; the curves and columns labeled "EE2" then
+show HMCode2020. `fom_convergence_exercise.py` uses HMCode2020 unless it gets
+`--use-ee2`, which limits it to the FoM of $`(\Omega_m, 10^9 A_s)`$; without
+`euclidemu2` it stays on HMCode2020 without a message.
 
 # Running the scripts <a name="run"></a>
 
 Open a terminal in `python/examples/roman_eft`. The appendix
 [FAQ: Which thread environment variables prevent OpenMP oversubscription?](#faq_omp)
-explains the three variables of each command.
+explains the three variables of each command. Any number of threads up to the
+number of cores works; the commands use 12 and 10.
 
 **Step :one:** Run the Fisher FoM convergence test.
 
@@ -251,29 +275,36 @@ OMP_WAIT_POLICY=PASSIVE OMP_NUM_THREADS=10 OPENBLAS_NUM_THREADS=1 \
     --out-dir roman_eft_output
 ```
 
-- `--device auto` uses the GPU if the installation can
+- `--device auto` uses the GPU if `cudeft` was installed with
+  `CUDEFT_GPU=ON` and CUDA sees a GPU
   ([Accuracy, threads and the GPU](../../../README.md#accuracy) of the main
   README), else the processor; `cpu` and `gpu` choose one.
 - `--threads` sets the number of threads of CosmoLike.
 - `--settings fisher` selects the named accuracy setting
   ([Accuracy settings, step sizes, and EFT Fisher stability](#fom_results)).
 - `--adopt-limber-ss 1` projects the shear with Limber, as the paper does;
-  `0` selects the non-Limber method FKEM of the same section.
+  `0` selects FKEM, a method without the Limber approximation, of the same
+  section.
 - `--lambda-cutoff` sets $`\Lambda`$ (default 50 h/Mpc).
 - `--no-ir-resummation` turns the IR resummation off.
 - `--allsims-hdf5` reads the baryon ratios from an HDF5 library.
 - `--no-plot` skips the figures.
 
-The script writes `roman_scalecuts.png` (Figure 1), `roman_chi2_kuv.png`
-(Figure 2), `roman_counterterms.png` and `roman_eft_results.json` into
-`roman_eft_output`. With an AMD EPYC 7452 processor and an NVIDIA RTX 3090 GPU
-(`sm_86`), the command took 398.9 s, the time that the script prints at its
-end, without the figures.
+The script writes into `roman_eft_output` the files `roman_scalecuts.png`
+(Figure 1), `roman_chi2_kuv.png` (Figure 2), `roman_counterterms.png` (the
+background counterterms of [The EFT spectra and the background counterterms](#eft_spectra))
+and `roman_eft_results.json` (every χ² and $`S_8`$ value). The repository
+holds neither of the last two.
 
-The repository does not record the run behind Figures 1 and 2 and Tables 4
-and 5; `roman_eft_results.json` stores whether EE2 was installed
-(`settings.use_euclidemu2`). On the GPU the sums of `cudeft` change from run to
-run by much less than the requested error
+With an AMD EPYC 7452 processor and an NVIDIA RTX 3090 GPU (`sm_86`), the
+command took 398.9 s, the time that the script prints at its end, without the
+figures. The repository does not record whether that run made Figures 1 and 2
+and Tables 4 and 5, whether it had the EuclidEmulator2 fork, whether `cudeft`
+was built with `CUDEFT_GPU=ON`, or whether the computer was otherwise idle.
+
+A run of your own stores whether EE2 was installed in
+`settings.use_euclidemu2` of `roman_eft_results.json`. On the GPU the sums of
+`cudeft` change from run to run by much less than the requested error
 ([Reproducibility](../../../source/cuda/README.md#reproducible) of the GPU
 README), so another run need not repeat the last digits.
 
@@ -312,7 +343,7 @@ The diagonal $`F_\Pi`$ holds the Gaussian priors, $`1/\sigma^2`$ for a prior of
 width $`\sigma`$. $`C`$ is the forecast covariance of the parameters, and
 $`\sigma_j = \sqrt{C_{jj}}`$ the marginalized error of $`p_j`$, its error when
 every other parameter is free. The figure of merit (FoM) of a pair $`w`$, such
-as $`(\Omega_m, A_s)`$ or $`(w_0, w_a)`$, uses the 2 × 2 block $`C_w`$:
+as $`(\Omega_m, 10^9 A_s)`$ or $`(w_0, w_a)`$, uses the 2 × 2 block $`C_w`$:
 
 ```math
 \mathrm{FoM} = \left[\det C_w\right]^{-1/2} .
@@ -415,7 +446,8 @@ no non-Limber early exit; `configs` of `fom_convergence_exercise.py` lists the
 five configurations of the test.
 
 **The early exit.** With `--adopt-limber-ss 0`, the shear spectra below the
-multipole 225 use FKEM, the non-Limber method of
+multipole 225 (800 in `post`) use FKEM, a projection without the Limber
+approximation, named after the authors of
 [arXiv:1911.11947](https://arxiv.org/abs/1911.11947), *"Beyond Limber:
 efficient computation of angular power spectra for galaxy clustering and weak
 lensing"* (Fang, Krause, Eifler & MacCrann).
@@ -425,9 +457,11 @@ lensing"* (Fang, Krause, Eifler & MacCrann).
 different multipoles, which puts a step into the derivative.
 
 The test uses all 1080 entries, FKEM shear (the default) and HMCode2020.
-`refined_boost3` is `fisher` with higher accuracy. The FoM of
-$`(\Omega_m, A_s)`$ frees $`A_s`$, $`\Omega_m`$ and the nuisance parameters;
-that of $`(w_0, w_a)`$ frees all seven cosmological parameters.
+`refined_boost3` is `fisher` with `accuracy_boost=3.0`,
+`integration_accuracy=2`, `CAMBAccuracyBoost=2.5`, `CLAccuracyBoost=3.0`,
+`k_per_logint=75` and `kmax=22.5` [1/Mpc]. The FoM of $`(\Omega_m, 10^9 A_s)`$
+frees $`A_s`$, $`\Omega_m`$ and the nuisance parameters; that of
+$`(w_0, w_a)`$ frees all seven cosmological parameters.
 
 **Table 3.** FoM convergence, with 12 threads. The step scale multiplies the
 steps of Table 1. "Sum" is the sum of equation (5); "Diff." is the absolute
@@ -435,7 +469,7 @@ relative difference from `refined_boost3`. The script prints the FoM, the sums
 and PASS or FAIL (last column); the differences are `relative_to_refined` in
 `fom_convergence.json`.
 
-| Setting | Step scale | FoM(Ωm, As) | Sum R²aσ² | Diff. | FoM(w₀, wₐ) | Sum R²aσ² | Diff. | Both sums below 10⁻² |
+| Setting | Step scale | FoM(Ωm, 10⁹As) | Sum R²aσ² | Diff. | FoM(w₀, wₐ) | Sum R²aσ² | Diff. | Both sums below 10⁻² |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
 | `mcmc` | 1.0 | 11166.89 | 1.43e-04 | 0.052% | 11.25 | 3.17e-03 | 0.021% | yes |
 | `fisher` | 1.0 | 11174.99 | 1.87e-04 | 0.021% | 11.26 | 4.24e-03 | 0.073% | yes |
@@ -447,19 +481,23 @@ and PASS or FAIL (last column); the differences are `relative_to_refined` in
   within 0.073%. With FKEM shear `fisher` keeps switches of multipole out of a
   stencil; `roman_eft_pca.py` projects with Limber by default, where no switch
   occurs, and there `fisher` gives the denser tables.
-- **Steps.** Among the three steps, $`\mathrm{FoM}(\Omega_m, A_s)`$ changes by
-  at most 0.014% (half step against `fisher`). At fixed noise $`a_j`$ grows as
-  $`1/\varepsilon_j^2`$: at half step the $`(w_0, w_a)`$ sum is 1.13e-02, above
-  the limit, with an exact ratio of 1.005630.
+- **Steps.** Among the three steps, $`\mathrm{FoM}(\Omega_m, 10^9 A_s)`$
+  changes by at most 0.014% (half step against `fisher`). At fixed noise
+  $`a_j`$ grows as $`1/\varepsilon_j^2`$: at half step the $`(w_0, w_a)`$ sum is
+  1.13e-02, above the limit, with a predicted ratio of 1.005630.
+- **The half step.** Its $`\mathrm{FoM}(w_0, w_a)`$, 11.20, is 0.543% below
+  that of `refined_boost3`, 11.26, while noise can only raise a FoM. The check
+  flags a risk of inflation; it does not measure one.
 - **EFT Fisher matrices.** `roman_eft_pca.py` runs the test at
   $`k_\mathrm{UV} = 0.50\,h/\mathrm{Mpc}`$ for EE2, one loop with 1 PC and two
-  loops with 5 PCs, at both $`\alpha`$, for $`(\Omega_m, A_s)`$ (sections
+  loops with 5 PCs, at both $`\alpha`$, for $`(\Omega_m, 10^9 A_s)`$ (sections
   [UV–IR scale cuts](#fig5) and [Smooth B-spline counterterm basis and PCA](#pca_method)).
   The sums run from 3.42e-07 to 1.57e-05, about 640 to 29,000 times below the limit.
 - **What it leaves out.** The script sets $`a_j = 0`$ for the PC columns
   without measuring their noise: the model is linear in the counterterms, and
-  both points of a column use the same tables, EE2 spectrum and loops. The
-  $`A_s`$ stencil scales the fiducial loops, so `cudeft` adds no noise there.
+  both points of a column use the same tables, EE2 spectrum and loops. Nor
+  does `cudeft` add noise to the $`A_s`$ column, whose loops are scaled
+  (step 5 of [The EFT spectra and the background counterterms](#eft_spectra)).
 
 # UV–IR scale cuts <a name="fig5"></a>
 
@@ -488,11 +526,18 @@ removed side gets $`\ln P = -80`$. A bin passes the criterion of the paper if
 The scripts use $`\alpha = 0.01`$ ($`\alpha_{0.01}`$, conservative) and
 $`\alpha = 0.05`$ ($`\alpha_{0.05}`$, aggressive), with two more rules:
 
-- **Large angles only** (a choice of the script). For each pair and each of
-  $`\xi_\pm`$, the kept bins run without a gap from $`\theta_\mathrm{UV}`$, the
-  first passing bin above the last failing bin among the 12 smallest angles, to
-  250 arcmin. Failures in the three largest-angle bins do not count: $`\xi_+`$
-  crosses zero there, which makes the ratio large without UV modes.
+- **Large angles only.** The paper keeps the angles above
+  $`\theta_\mathrm{UV}`$. In each row (one pair, $`\xi_+`$ or $`\xi_-`$, bins
+  0 to 14 counted from the smallest angle), the script sets `first_keep` to the
+  bin after the last failure among bins 0 to 11, or to 0 if they all pass.
+  $`\theta_\mathrm{UV}`$ is the first passing bin at or above `first_keep`;
+  the row keeps every bin from there to bin 14, and nothing if none passes.
+- **The three largest angles.** Bins 12 to 14 never set `first_keep`, so a
+  failure there is kept if it lies above $`\theta_\mathrm{UV}`$ (the code
+  comment: $`\xi_+`$ crosses zero there). A failure below it is dropped: if
+  bin 11 fails, `first_keep` is 12, and a failing bin 12 is skipped.
+- **Example.** Failures at the bins 3, 7 and 13 keep the bins 8 to 14, bin 13
+  included (the comment of `compute_uv_ir_scalecuts`).
 - **Monotonic in k_UV** (the rule of the paper). A bin is kept at one
   $`k_\mathrm{UV}`$ only if the rule above keeps it at every larger one.
 
@@ -525,43 +570,53 @@ $`\Omega_m`$ (Table 1).
    $`P_\mathrm{L}(k, z)`$, $`D(z)`$ and HMCode2020; EuclidEmulator2 gives
    $`P_\mathrm{EE2} = P_\mathrm{L} \times`$ its boost (`compute_ee2_boost`).
    $`\sigma_8`$ comes from $`P_\mathrm{L}(k, 0)`$ with a top-hat of 8 Mpc/h.
-2. **Loops at z = 0.** `cudeft.p_mm` computes `"1"` (one loop), `"quad"` (the
-   shape of $`c_\mathrm{quad}`$) and `"2"` (two loops) at 96 wavenumbers from
-   $`10^{-3}`$ to 6 h/Mpc with $`\Lambda = 50\,h/\mathrm{Mpc}`$. The table of
-   $`P_\mathrm{L}`$ continues as a power law to 150 h/Mpc, because the two-loop
-   integrand reads it up to $`k + 2\Lambda = 106\,h/\mathrm{Mpc}`$.
-3. **Accuracy of the loops.** The default accuracy of `cudeft`
+2. **Loops at z = 0.** `cudeft.p_mm` computes `"1"` (one loop), `"quad"`
+   (twice the $`P_\mathrm{quad}`$ of the counterterm $`c_\mathrm{quad}`$) and
+   `"2"` (two loops) at 96 wavenumbers from $`10^{-3}`$ to 6 h/Mpc, with
+   $`\Lambda = 50\,h/\mathrm{Mpc}`$. The two-loop integrand reads
+   $`P_\mathrm{L}`$ up to $`k + 2\Lambda = 106\,h/\mathrm{Mpc}`$.
+3. **The table of P_L.** `_extend_linear_table` puts $`\ln P_\mathrm{L}`$ on
+   1024 rows evenly spaced in $`\ln k`$, from $`10^{-4}`$ h/Mpc to the larger of
+   150 h/Mpc and the end of the CAMB table, and continues it as a power law
+   beyond that end. The CAMB table ends at 100 1/Mpc, $`100/h \approx 151`$
+   h/Mpc for $`h = 0.662`$, so here the function only resamples the CAMB rows.
+4. **Accuracy of the loops.** The default accuracy of `cudeft`
    (`epsrel=1e-3`, `epsabs=5e-4`) was chosen for an MCMC at
    $`\Lambda = 10\,h/\mathrm{Mpc}`$ and $`0.005 \le k \le 0.5\,h/\mathrm{Mpc}`$
    ([How the default accuracy was chosen](../../../README.md#default_accuracy)).
    No test of the repository measures its error at the cutoff and wavenumbers
    of this example.
-4. **The A_s points.** $`P_\mathrm{L} \propto A_s`$, so the fiducial loops times
+5. **The A_s points.** $`P_\mathrm{L} \propto A_s`$, so the fiducial loops times
    $`(A_s/A_{s,\mathrm{fid}})^2`$ (one loop, quad) or $`(\dots)^3`$ (two loops)
    serve there. `cudeft` runs at five cosmologies, six calls each: every term
    with $`P_\mathrm{L}`$ and with its no-wiggle version $`P_\mathrm{nw}`$.
-5. **Redshift and IR resummation.** Each loop over $`P_\mathrm{L}`$ goes onto
-   the CAMB wavenumbers by a cubic spline in $`\ln k`$ (falling as $`k^2`$ below
-   $`10^{-3}`$, constant above 6 h/Mpc). The loops scale as $`D(z)^4`$ and
-   $`D(z)^6`$, the Einstein–de Sitter approximation of the paper (the growth of
-   a universe of matter alone), and equation (2) of the theory README damps the
-   BAO wiggles ([IR resummation](../../cudeft/theory/README.md#ir_resummation)).
-6. **Background counterterms.** `fit_background_counterterms` finds
+6. **Redshift.** The ratio of each loop to $`P_\mathrm{L}`$ goes onto the CAMB
+   wavenumbers by a cubic spline in $`\ln k`$; the ratio falls as $`k^2`$ below
+   $`10^{-3}`$ h/Mpc and stays constant above 6 h/Mpc. The loops scale as
+   $`D(z)^4`$ and $`D(z)^6`$, with $`D(z)`$ of CAMB for the actual cosmology:
+   the Einstein–de Sitter approximation of the paper, in which the kernels of
+   the loops keep the form they have in a universe of matter alone.
+7. **IR resummation.** Equation (2) of the theory README damps the BAO wiggles
+   of each term
+   ([The EFT matter power spectrum and counterterms](../../cudeft/theory/README.md#eft_equations));
+   its section [IR resummation](../../cudeft/theory/README.md#ir_resummation)
+   explains the damping.
+8. **Background counterterms.** `fit_background_counterterms` finds
    $`\vec{c}_\mathrm{EE2}(z \mid \boldsymbol{\Theta})`$ at each redshift $`z_i`$
    of the CAMB table, for the cosmological parameters $`\boldsymbol{\Theta}`$,
    by minimizing equation (7).
 
 ```math
 \chi^2_\mathrm{MPS}(z_i)
-= \sum_{0.01 \le k_j \le k_c(0)/D(z_i)}
+= \sum_{0.01 \le k_j \le k_\mathrm{fit}(0)/D(z_i)}
 \left[\frac{P_\mathrm{EFT}(k_j, z_i) - P_\mathrm{EE2}(k_j, z_i)}{P_\mathrm{EE2}(k_j, z_i)}\right]^2
 + \lambda \bigl|\vec{c}(z_i) - \vec{c}(z_{i-1})\bigr|^2 .
 \qquad (7)
 ```
 
-The fit reaches $`k_c(0) = 0.15\,h/\mathrm{Mpc}`$ at one loop and 0.70 h/Mpc at
-two loops, as in the paper, with $`\lambda = 0.01`$. The lower limit 0.01 h/Mpc
-is `k_min_fit`; the paper writes none.
+The fit reaches $`k_\mathrm{fit}(0) = 0.15\,h/\mathrm{Mpc}`$ at one loop and
+0.70 h/Mpc at two loops, as in the paper, with $`\lambda = 0.01`$. The lower
+limit 0.01 h/Mpc is `k_min_fit`; the paper writes none.
 [The background counterterms](../../cudeft/theory/README.md#background) of the
 theory README explains the solver and the $`\lambda`$ term.
 
@@ -581,6 +636,11 @@ the data move them, equation (8) adds a smooth function of redshift:
 + \sum_{j=1}^{9} \vec{c}^{\,B}_j\, B_j(z) .
 \qquad (8)
 ```
+
+The coefficients $`\vec{c}^{\,B}_j`$ (the notation of the paper) are the
+$`c_{a,j}`$ of equation (8) of the theory README
+([Counterterm modes and parameter names](../../cudeft/theory/README.md#pk_modes)),
+one per counterterm $`a`$.
 
 The $`B_j`$ are nine clamped cubic B-splines on [0, 4] (`bspline_basis`), with
 the interior knots 2/3, 4/3, 2, 8/3 and 10/3: they sum to 1 on [0, 4], vanish
@@ -637,12 +697,14 @@ with `owls_AGN-1`, at $`10^{8.0}`$ K, a stronger feedback.
 The models are **EE2** ($`P_\mathrm{EE2}`$ at every $`k`$), **Linear**
 ($`P_\mathrm{L}`$), and the **one-loop** and **two-loop** EFT with the UV
 completion and $`N_\mathrm{PC} = 0`$, 1 or 5 amplitudes. Each has the 20
-parameters $`A_s`$, $`\Omega_m`$, $`a_1`$, $`\eta_1`$, $`\Delta z_i`$, $`m_i`$
-and its amplitudes, whose Jacobian columns are $`J_\mathrm{ct}\boldsymbol{u}_i`$.
+parameters $`A_s`$, $`\Omega_m`$, $`a_1`$, $`\eta_1`$, $`\Delta z_i`$, $`m_i`$,
+plus its $`N_\mathrm{PC}`$ amplitudes, whose Jacobian columns are
+$`J_\mathrm{ct}\boldsymbol{u}_i`$.
 
 The other columns use equation (3): each point of $`A_s`$ and $`\Omega_m`$ has
-its own CAMB tables, EE2, loops and background counterterms, and $`a_1`$,
-$`\eta_1`$, $`\Delta z_i`$ vary at the fiducial cosmology. On the kept entries,
+its own CAMB tables, EE2 and background counterterms, with loops computed
+($`\Omega_m`$) or scaled ($`A_s`$); $`a_1`$, $`\eta_1`$, $`\Delta z_i`$ vary
+at the fiducial cosmology. On the kept entries,
 the linearized maximum a posteriori (MAP) fit is
 
 ```math
@@ -671,8 +733,7 @@ and $`C`$ from equation (1) with the priors of the model:
 \qquad (11)
 ```
 
-The scan skips $`k_\mathrm{UV} < 0.15\,h/\mathrm{Mpc}`$ and any scale cut with
-fewer than 12 kept entries.
+The scan starts at $`k_\mathrm{UV} = 0.15\,h/\mathrm{Mpc}`$.
 
 ## Dark Matter, BAHAMAS, and OWLS-AGN results <a name="chi2_results"></a>
 
@@ -702,12 +763,14 @@ OWLS-AGN values of EE2, one loop with 1 PC and two loops with 0, 1 and 5 PCs.
 | OWLS-AGN | 0.70 | 8.568 | 905.64 | 19.715 / 4.366 / 4.337 | 9.497 / 6.936 / 0.414 |
 
 On BAHAMAS and OWLS-AGN, EE2 and two loops with 0 PCs track each other (3.375
-and 3.469, 4.501 and 4.613 at 0.50 h/Mpc).
+and 3.469, 4.501 and 4.613 at 0.50 h/Mpc). With 0 PCs the two-loop
+counterterms are the background fitted to EE2.
 
 **As in the paper.**
 
-- Linear gives $`\chi^2 > 100`$ at $`k_\mathrm{UV} = 0.25\,h/\mathrm{Mpc}`$ on
-  every data vector (100.92 to 119.45).
+- Linear gives $`\chi^2 > 100`$ under $`\alpha_{0.05}`$ at
+  $`k_\mathrm{UV} = 0.25\,h/\mathrm{Mpc}`$ on every data vector (100.92 to
+  119.45); the paper finds that linear "almost never produces a good fit".
 - Two loops with 5 PCs give the smallest $`\chi^2`$ on the contaminated
   vectors: 0.189 to 0.263 on BAHAMAS and 0.260 to 0.481 on OWLS-AGN at the
   three $`k_\mathrm{UV}`$ of Table 4.
@@ -717,11 +780,14 @@ and 3.469, 4.501 and 4.613 at 0.50 h/Mpc).
 - One loop with 0 PCs departs from 1 and 5 PCs (7.826 against 2.973 and 2.797
   on Dark Matter at 0.50 h/Mpc); in the paper the one-loop curves of every
   number of PCs overlap.
-- On Dark Matter, two loops reach 0.041 with 0 PCs and 0.007 with 5 PCs at
-  0.70 h/Mpc. The paper finds the two loops under $`\alpha_{0.05}`$ "very
-  sensitive to the number of PCs" and names as a possible source the
-  interpolation errors of the background fit; the script fits the background
-  at each cosmology, without interpolation (Table 2).
+- On Dark Matter under $`\alpha_{0.05}`$, two loops give $`\chi^2 \le 0.041`$
+  with 0, 1 or 5 PCs at the three $`k_\mathrm{UV}`$ of Table 4. The paper finds
+  them "very sensitive to the number of PCs" and names two possible causes:
+  PCs that correct interpolation errors of the background fit, which the
+  script does not have (Table 2), and PCs that overfit beyond 0.5 h/Mpc.
+- Under $`\alpha_{0.05}`$ the paper finds $`\chi^2 \sim 1`$ for the one loop at
+  0.2 h/Mpc on BAHAMAS and OWLS-AGN. Here one loop with 1 PC gives 0.357 and
+  0.423 at 0.25 h/Mpc, and 1.320 and 1.530 at 0.50 h/Mpc.
 
 ## Forecasted S8 precision and bias <a name="s8_results"></a>
 
@@ -746,10 +812,26 @@ means a MAP value of $`S_8`$ below the truth.
 - Under $`\alpha_{0.05}`$, two loops with 5 PCs give −0.28σ on BAHAMAS, inside
   the 0.3σ limit that the paper takes from DES, and −0.87σ on OWLS-AGN, where
   their $`\chi^2`$ is 0.481: a small $`\chi^2`$ does not mean a small bias.
-- The paper gives 0.9% for $`\alpha_{0.05}`$ and 1.4% for $`\alpha_{0.01}`$ at
-  0.5 h/Mpc (section "Conclusion"); this example gives 0.90% and 1.73%.
+
+**As in the paper.**
+
+- On BAHAMAS under $`\alpha_{0.01}`$ every model stays inside 0.3σ (−0.11σ to
+  −0.22σ).
+- On Dark Matter under $`\alpha_{0.05}`$ two loops with 5 PCs give −0.00σ.
+
+**Unlike the paper.**
+
+- For two loops with 5 PCs at 0.5 h/Mpc the paper gives 0.9% for
+  $`\alpha_{0.05}`$ and 1.4% for $`\alpha_{0.01}`$ (section "Conclusion"); this
+  example gives 0.90% and 1.73%.
+- The paper finds two loops unbiased on OWLS-AGN under $`\alpha_{0.01}`$ up to
+  0.7 h/Mpc; this example gives −0.34σ at 0.50 h/Mpc.
 - The paper finds the one loop unbiased up to 0.5 h/Mpc under
   $`\alpha_{0.05}`$ on Dark Matter; this example gives −1.83σ there.
+- The paper finds the one-loop error comparable to that of EE2, and that of
+  two loops with 5 PCs about 30% larger than both. Here one loop with 1 PC has
+  the largest error: 1.04% against 0.65% (EE2) and 0.90% (two loops) under
+  $`\alpha_{0.05}`$, and 1.78% against 1.33% and 1.73% under $`\alpha_{0.01}`$.
 
 # Appendices about the Roman EFT example <a name="appendix_roman"></a>
 
@@ -765,13 +847,17 @@ installation, Cobaya or a likelihood file.
 
 The counterterms of `roman_counterterms.png` need not match the figure of the
 best-fit counterterms versus redshift of arXiv:2603.13031 (its Fig. 2), for
-two reasons:
+these reasons:
 
 - The figure of the paper shows the median and the 67% band over 899
   cosmologies; the script fits the fiducial model only.
 - The paper emulates the loops and puts IR-resummed spectra into the
   integrals; the script computes the loops with `cudeft` and damps the wiggles
   of each loop (Table 2).
+- The fit of equation (7) differs in two settings: the λ term ties neighbors of
+  the CAMB redshift grid, not of the 513 redshifts of the paper, and the sum
+  starts at 0.01 h/Mpc.
+- Without EuclidEmulator2 the fit uses HMCode2020 in place of EE2.
 
 The loops also depend on the cutoff $`\Lambda`$ through terms with the shape of
 a counterterm, such as $`k^2 P_\mathrm{L}`$ at one loop, which the fit absorbs.
@@ -807,7 +893,12 @@ the main README explains the threads of `cudeft`.
 the IR damping, the fit of equation (7) with $`\lambda = 0`$ (it must recover
 known counterterms exactly), the continuity of the UV completion, equation (5)
 against the exact ratio, equations (3) and (4) on polynomials, and the analytic
-shear calibration columns. No test checks the $`\lambda`$ term of equation (7).
+shear calibration columns.
+
+No test checks the $`\lambda`$ term of equation (7), the scale-cut rules, the
+PCA, the priors of equation (9) or the fit of equation (10). The test of
+equation (5) also passes with another weight in place of 130/144, because its
+exact ratio uses the same $`a_j`$ (its docstring).
 
 Run it at the root of the repository, with the package installed as in
 [Running the tests](../../../tests/README.md#running) of the tests README;
