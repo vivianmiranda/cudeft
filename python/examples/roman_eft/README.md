@@ -187,15 +187,25 @@ non-Limber shear) with ~2–3% five-point steps
 Table I $`\Lambda\mathrm{CDM}`$ target $`(\Omega_m, 10^9 A_s)`$ and the full
 $`w_0 w_a\mathrm{CDM}`$ dark-energy target $`(w_0, w_a)`$.
 
-**Table 1.** Roman cosmic-shear Eq. (86) FoM convergence exercise (`fom_convergence_exercise.py`, 12 threads, FKEM shear). `rel diff` is measured against `refined_boost3` (`accuracy_boost=3.0`, `integration_accuracy=2`, `CAMBAccuracyBoost=2.5`, `CLAccuracyBoost=3.0`, `k_per_logint=75`, `kmax=22.5` 1/Mpc).
+**Table 1.** Roman cosmic-shear Eq. (86) FoM convergence exercise for the ΛCDM target (Ωm, 10⁹ As) (`fom_convergence_exercise.py`, 12 threads, FKEM shear). `Rel. diff` is measured against `refined_boost3` (`accuracy_boost=3.0`, `integration_accuracy=2`, `CAMBAccuracyBoost=2.5`, `CLAccuracyBoost=3.0`, `k_per_logint=75`, `kmax=22.5` 1/Mpc).
 
-| Setting | Step scale | $`\mathrm{FoM}(\Omega_m, A_s)`$ | $`\sum R_j^2 a_j \sigma_j^2`$ | Exact ratio | Rel. diff | $`\mathrm{FoM}(w_0, w_a)`$ | $`\sum R_j^2 a_j \sigma_j^2`$ | Exact ratio | Rel. diff | Gate |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| `mcmc` | `1.0` | `11166.89` | `1.43e-04` | `1.000072` | `0.052%` | `11.25` | `3.17e-03` | `1.001584` | `0.021%` | PASS |
-| **`fisher`** | **`1.0`** | **`11174.99`** | **`1.87e-04`** | **`1.000093`** | **`0.021%`** | **`11.26`** | **`4.24e-03`** | **`1.002115`** | **`0.073%`** | **PASS** |
-| `fisher_step_half` | `0.5` | `11176.51` | `5.11e-04` | `1.000256` | `0.035%` | `11.20` | `1.13e-02` | `1.005630` | `0.543%` | FAIL (`w0-wa`) |
-| `fisher_step_double` | `2.0` | `11176.42` | `4.90e-05` | `1.000024` | `0.034%` | `11.26` | `3.15e-03` | `1.001575` | `0.032%` | PASS |
-| `refined_boost3` | `1.0` | `11172.66` | `1.42e-04` | `1.000071` | `0.000%` | `11.26` | `2.72e-03` | `1.001361` | `0.000%` | PASS |
+| Setting | Step | FoM(Ωm, As) | Σ R² a σ² | δ ln FoM | Exact ratio | Rel. diff | Gate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| `mcmc` | `1.0` | `11166.89` | `1.43e-04` | `7.17e-05` | `1.000072` | `0.052%` | PASS |
+| **`fisher`** | **`1.0`** | **`11174.99`** | **`1.87e-04`** | **`9.34e-05`** | **`1.000093`** | **`0.021%`** | **PASS** |
+| `fisher_step_half` | `0.5` | `11176.51` | `5.11e-04` | `2.56e-04` | `1.000256` | `0.035%` | PASS |
+| `fisher_step_double` | `2.0` | `11176.42` | `4.90e-05` | `2.45e-05` | `1.000024` | `0.034%` | PASS |
+| `refined_boost3` | `1.0` | `11172.66` | `1.42e-04` | `7.10e-05` | `1.000071` | `0.000%` | PASS |
+
+**Table 2.** Same Roman cosmic-shear Eq. (86) FoM convergence exercise for the w₀wₐCDM dark-energy target (w₀, wₐ).
+
+| Setting | Step | FoM(w₀, wₐ) | Σ R² a σ² | δ ln FoM | Exact ratio | Rel. diff | Gate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| `mcmc` | `1.0` | `11.25` | `3.17e-03` | `1.59e-03` | `1.001584` | `0.021%` | PASS |
+| **`fisher`** | **`1.0`** | **`11.26`** | **`4.24e-03`** | **`2.12e-03`** | **`1.002115`** | **`0.073%`** | **PASS** |
+| `fisher_step_half` | `0.5` | `11.20` | `1.13e-02` | `5.65e-03` | `1.005630` | `0.543%` | FAIL |
+| `fisher_step_double` | `2.0` | `11.26` | `3.15e-03` | `1.58e-03` | `1.001575` | `0.032%` | PASS |
+| `refined_boost3` | `1.0` | `11.26` | `2.72e-03` | `1.36e-03` | `1.001361` | `0.000%` | PASS |
 
 Three conclusions stand out:
 
@@ -215,9 +225,9 @@ Three conclusions stand out:
 
 ## Per-column Table 16 breakdown <a name="table16_columns"></a>
 
-**Table 2.** Leading column contributions to Eq. (86) for `settings="fisher"` on the $`(w_0, w_a)`$ target (`fom_convergence.json`). Columns not shown (`a1`, `eta1`, remaining `dz_i`, and analytic `m_i`) each contribute below $`4 \times 10^{-9}`$.
+**Table 3.** Leading column contributions to Eq. (86) for `settings="fisher"` on the $`(w_0, w_a)`$ target (`fom_convergence.json`). Columns not shown (`a1`, `eta1`, remaining `dz_i`, and analytic `m_i`) each contribute below $`4 \times 10^{-9}`$.
 
-| Parameter $`j`$ | $`\hat{\sigma}_j`$ | Step $`\varepsilon_j`$ | $`a_j`$ | $`\sigma_j`$ | $`R_j^2`$ | $`R_j^2 a_j \sigma_j^2`$ |
+| Parameter | Noise σ̂ | Step ε | Prior a | Marg. σ | Weight R² | R² a σ² |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `omegam` | `1.57e-02` | `0.008` | `3.47e+00` | `0.0287` | `0.8793` | `2.51e-03` |
 | `wa` | `1.95e-03` | `0.06` | `9.52e-04` | `0.7950` | `1.0000` | `6.01e-04` |
@@ -239,16 +249,16 @@ $`P_2 \propto A_s^3`$, $`\Sigma^2 \propto A_s`$) and `cudeft` runs with
 `epsrel = 1e-3, epsabs = 5e-4`, every EFT Fisher matrix clears the $`10^{-2}`$
 gate by three to four orders of magnitude:
 
-**Table 3.** Eq. (86) convergence check on the Roman EFT Fisher matrices at $`k_{\mathrm{UV}} = 0.50\,h/\mathrm{Mpc}`$ (`roman_eft_results.json`).
+**Table 4.** Eq. (86) convergence check on the Roman EFT Fisher matrices at $`k_{\mathrm{UV}} = 0.50\,h/\mathrm{Mpc}`$ (`roman_eft_results.json`).
 
-| Model and cut | $`\mathrm{FoM}(\Omega_m, A_s)`$ | $`\sum R_j^2 a_j \sigma_j^2`$ | $`\delta\ln\mathrm{FoM}`$ | Exact ratio | Gate |
+| Model and cut | FoM(Ωm, As) | Σ R² a σ² | δ ln FoM | Exact ratio | Gate |
 | --- | ---: | ---: | ---: | ---: | :---: |
-| EE2, $`\alpha_{0.01}`$ | `1298.38` | `3.42e-07` | `1.71e-07` | `1.0000002` | PASS |
-| 1-loop (1 PC), $`\alpha_{0.01}`$ | `950.98` | `2.11e-06` | `1.06e-06` | `1.0000011` | PASS |
-| 2-loop (5 PCs), $`\alpha_{0.01}`$ | `988.27` | `8.71e-06` | `4.35e-06` | `1.0000044` | PASS |
-| EE2, $`\alpha_{0.05}`$ | `3319.00` | `1.51e-06` | `7.55e-07` | `1.0000008` | PASS |
-| 1-loop (1 PC), $`\alpha_{0.05}`$ | `2120.17` | `7.32e-06` | `3.66e-06` | `1.0000037` | PASS |
-| 2-loop (5 PCs), $`\alpha_{0.05}`$ | `2397.82` | `1.57e-05` | `7.84e-06` | `1.0000078` | PASS |
+| EE2, α = 0.01 | `1298.38` | `3.42e-07` | `1.71e-07` | `1.0000002` | PASS |
+| 1-loop (1 PC), α = 0.01 | `950.98` | `2.11e-06` | `1.06e-06` | `1.0000011` | PASS |
+| 2-loop (5 PCs), α = 0.01 | `988.27` | `8.71e-06` | `4.35e-06` | `1.0000044` | PASS |
+| EE2, α = 0.05 | `3319.00` | `1.51e-06` | `7.55e-07` | `1.0000008` | PASS |
+| 1-loop (1 PC), α = 0.05 | `2120.17` | `7.32e-06` | `3.66e-06` | `1.0000037` | PASS |
+| 2-loop (5 PCs), α = 0.05 | `2397.82` | `1.57e-05` | `7.84e-06` | `1.0000078` | PASS |
 
 # UV–IR scale cuts (Fig. 5) <a name="fig5"></a>
 
@@ -333,9 +343,9 @@ $`\alpha_{0.05}`$ (bottom). Curves show EE2 (blue, $`\chi^2 = 0`$ on Dark
 Matter by construction), Linear (purple), One-Loop EFT (red), and Two-Loop EFT
 (orange) for 0 PCs (dashed), 1 PC (dotted), and 5 PCs (solid).
 
-**Table 4.** Selected Roman cosmic-shear $`\chi^2`$ values under $`\alpha_{0.05}`$ (`roman_eft_results.json`).
+**Table 5.** Selected Roman cosmic-shear $`\chi^2`$ values under $`\alpha_{0.05}`$ (`roman_eft_results.json`).
 
-| Dataset | $`k_{\mathrm{UV}}`$ [h/Mpc] | EE2 | Linear | 1-loop (0 / 1 / 5 PCs) | 2-loop (0 / 1 / 5 PCs) |
+| Dataset | k_UV [h/Mpc] | EE2 | Linear | 1-loop (0 / 1 / 5 PCs) | 2-loop (0 / 1 / 5 PCs) |
 | --- | ---: | ---: | ---: | --- | --- |
 | Dark Matter | `0.25` | `0.000` | `119.45` | `0.152 / 0.099 / 0.099` | `0.009 / 0.009 / 0.008` |
 | Dark Matter | `0.50` | `0.000` | `633.29` | `7.826 / 2.973 / 2.797` | `0.007 / 0.007 / 0.006` |
@@ -366,16 +376,16 @@ Key features matching Fig. 7 of `arXiv:2603.13031`:
 
 ## Forecasted S8 precision and bias <a name="s8_results"></a>
 
-**Table 5.** Marginalized $`S_8`$ relative precision $`\sigma(S_8)/S_8`$ and bias $`\Delta S_8 / \sigma(S_8)`$ at $`k_{\mathrm{UV}} = 0.50\,h/\mathrm{Mpc}`$ (pure Roman cosmic shear without external CMB prior, `roman_eft_results.json`).
+**Table 6.** Marginalized $`S_8`$ relative precision $`\sigma(S_8)/S_8`$ and bias $`\Delta S_8 / \sigma(S_8)`$ at $`k_{\mathrm{UV}} = 0.50\,h/\mathrm{Mpc}`$ (pure Roman cosmic shear without external CMB prior, `roman_eft_results.json`).
 
 | Scale cut | Dataset | EE2 | 1-loop (1 PC) | 2-loop (0 PCs) | 2-loop (5 PCs) |
 | --- | --- | --- | --- | --- | --- |
-| $`\alpha_{0.01}`$ | Dark Matter | `1.33% (+0.00σ)` | `1.78% (-0.12σ)` | `1.33% (-0.01σ)` | `1.73% (-0.00σ)` |
-| $`\alpha_{0.01}`$ | BAHAMAS | `1.33% (-0.18σ)` | `1.78% (-0.22σ)` | `1.33% (-0.19σ)` | `1.73% (-0.11σ)` |
-| $`\alpha_{0.01}`$ | OWLS-AGN | `1.33% (-0.53σ)` | `1.78% (-0.44σ)` | `1.33% (-0.54σ)` | `1.73% (-0.34σ)` |
-| $`\alpha_{0.05}`$ | Dark Matter | `0.65% (+0.00σ)` | `1.04% (-1.83σ)` | `0.65% (-0.02σ)` | `0.90% (-0.00σ)` |
-| $`\alpha_{0.05}`$ | BAHAMAS | `0.65% (-0.89σ)` | `1.04% (-1.28σ)` | `0.65% (-0.92σ)` | `0.90% (-0.28σ)` |
-| $`\alpha_{0.05}`$ | OWLS-AGN | `0.65% (-1.76σ)` | `1.04% (-1.65σ)` | `0.65% (-1.78σ)` | `0.90% (-0.87σ)` |
+| α = 0.01 | Dark Matter | `1.33% (+0.00σ)` | `1.78% (-0.12σ)` | `1.33% (-0.01σ)` | `1.73% (-0.00σ)` |
+| α = 0.01 | BAHAMAS | `1.33% (-0.18σ)` | `1.78% (-0.22σ)` | `1.33% (-0.19σ)` | `1.73% (-0.11σ)` |
+| α = 0.01 | OWLS-AGN | `1.33% (-0.53σ)` | `1.78% (-0.44σ)` | `1.33% (-0.54σ)` | `1.73% (-0.34σ)` |
+| α = 0.05 | Dark Matter | `0.65% (+0.00σ)` | `1.04% (-1.83σ)` | `0.65% (-0.02σ)` | `0.90% (-0.00σ)` |
+| α = 0.05 | BAHAMAS | `0.65% (-0.89σ)` | `1.04% (-1.28σ)` | `0.65% (-0.92σ)` | `0.90% (-0.28σ)` |
+| α = 0.05 | OWLS-AGN | `0.65% (-1.76σ)` | `1.04% (-1.65σ)` | `0.65% (-1.78σ)` | `0.90% (-0.87σ)` |
 
 At $`k_{\mathrm{UV}} = 0.50\,h/\mathrm{Mpc}`$ under $`\alpha_{0.05}`$, two-loop
 EFT with 5 PCs achieves **0.90%** $`S_8`$ precision (matching the 0.9% headline

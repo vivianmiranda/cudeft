@@ -197,8 +197,8 @@ A(z) = \frac{P_{\mathrm{EFT}}\bigl(k_{\mathrm{UV}}/D(z),\, z\bigr)}{P_{\mathrm{U
 
 | Product | Units | Contents |
 | --- | --- | --- |
-| `eft_matter_power` | $`k`$ in $`1/\mathrm{Mpc}`$, $`P`$ in $`\mathrm{Mpc}^3`$ (interpolator); raw tables in $`h`$-units | `Pk_interpolator` (`.P(z, k)` and `.logP(z, k)`), `z`, `k_h`, `p_eft`, `p_linear`, `p_linear_ir`, `growth`, `counterterms`, `c_bg`, `metadata` |
-| `baryon_suppression` | requested $`k`$ in $`1/\mathrm{Mpc}`$, dimensionless ratio | Dictionary `{float(z_i): S(k_req, z_i)}` where $`S(k, z) = P_{\mathrm{EFT}}(k, z) / P_{\mathrm{NL,base}}(k, z)`$ on the exact `(z, k)` grid requested in `must_provide` |
+| `eft_matter_power` | k in 1/Mpc, P in Mpc³ (interpolator); raw tables in h-units | `Pk_interpolator` (`.P(z, k)` and `.logP(z, k)`), `z`, `k_h`, `p_eft`, `p_linear`, `p_linear_ir`, `growth`, `counterterms`, `c_bg`, `metadata` |
+| `baryon_suppression` | requested k in 1/Mpc, dimensionless ratio | Dictionary `{float(z_i): S(k_req, z_i)}` where S(k, z) = P_EFT(k, z) / P_NL,base(k, z) on the exact `(z, k)` grid requested in `must_provide` |
 
 ## Counterterm modes and parameter names <a name="pk_modes"></a>
 
@@ -218,11 +218,11 @@ loop, `0.70` at two loops) with sequential smoothing penalty `fit_lambda`
 
 **Table 2.** Counterterm parameterization modes and Cobaya input parameters.
 
-| `counterterm_mode` | Form of $`\Delta\vec{c}(z)`$ | Cobaya parameter names (1-loop / 2-loop) |
+| `counterterm_mode` | Form of Δc(z) | Cobaya parameter names (1-loop / 2-loop) |
 | --- | --- | --- |
-| `"constant"` | Redshift-independent $`\Delta\vec{c}`$ | `cudeft_c_s1_sq` (1 param) / `cudeft_c_bar_s_sq`, `cudeft_c_s1_sq`, `cudeft_c_quad`, `cudeft_c_bar_4`, `cudeft_c_bar_stoch` (5 params) |
-| `"spline"` | $`\sum_{j=1}^{n_B} \vec{c}_j^B B_j(z)`$ on clamped cubic B-splines | `cudeft_<name>_b1` … `cudeft_<name>_b<n_spline>` (9 params / 45 params for `n_spline: 9`) |
-| `"pca"` | $`\Delta\vec{c}^B = U_{\mathrm{PCA}} \vec{\gamma}`$ projected through the B-spline basis | `cudeft_gamma_1` … `cudeft_gamma_<n_pca>` |
+| `"constant"` | Redshift-independent Δc | `cudeft_c_s1_sq` (1 param) / `cudeft_c_bar_s_sq`, `cudeft_c_s1_sq`, `cudeft_c_quad`, `cudeft_c_bar_4`, `cudeft_c_bar_stoch` (5 params) |
+| `"spline"` | Σ c_j^B B_j(z) on clamped cubic B-splines | `cudeft_<name>_b1` … `cudeft_<name>_b<n_spline>` (9 params / 45 params for `n_spline: 9`) |
+| `"pca"` | Δc^B = U_PCA γ projected through the B-spline basis | `cudeft_gamma_1` … `cudeft_gamma_<n_pca>` |
 
 In `"constant"` mode with `calibrate_background: false`, keep in mind that
 $`2\pi^2 \approx 19.74`$ multiplies $`c_{s,1}^2 (k/k_{\mathrm{NL}})^2 P_{\mathrm{L}}`$:
@@ -238,20 +238,20 @@ is small. For multi-redshift photometric lensing analyses, use
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `loop_order` | `2` | EFT loop order (`1` or `2`) |
-| `lambda_cutoff` | `10.0` | Loop-momentum UV cutoff $`\Lambda`$ in $`h/\mathrm{Mpc}`$ |
+| `lambda_cutoff` | `10.0` | Loop-momentum UV cutoff Λ in h/Mpc |
 | `use_ir_resummation` | `true` | Apply real-space BAO IR resummation |
 | `counterterm_mode` | `"constant"` | `"constant"`, `"spline"`, or `"pca"` |
 | `n_spline`, `spline_zmin`, `spline_zmax` | `9`, `0.0`, `4.0` | Cubic B-spline count and redshift support |
-| `n_pca`, `pca_basis_file`, `pca_basis` | `5`, `None`, `None` | Number of PCs and `.npy`/`.npz`/`.txt` orthonormal basis $`U`$ |
-| `calibrate_background` | `false` | Fit $`\vec{c}_{\mathrm{bg}}(z \mid \Theta)`$ to the provider's nonlinear spectrum |
-| `k_fit_z0`, `fit_lambda` | `None` (`0.15`/`0.70`), `0.01` | Background fit $`z=0`$ cutoff and continuity penalty $`\lambda`$ |
-| `k_uv`, `k_nl` | `None`, `1.0` | Continuity-matched UV matching scale $`k_{\mathrm{UV}}`$ and pivot $`k_{\mathrm{NL}}`$ in $`h/\mathrm{Mpc}`$ |
+| `n_pca`, `pca_basis_file`, `pca_basis` | `5`, `None`, `None` | Number of PCs and `.npy`/`.npz`/`.txt` orthonormal basis U |
+| `calibrate_background` | `false` | Fit c_bg(z, Θ) to the provider's nonlinear spectrum |
+| `k_fit_z0`, `fit_lambda` | `None` (`0.15`/`0.70`), `0.01` | Background fit z = 0 cutoff and continuity penalty λ |
+| `k_uv`, `k_nl` | `None`, `1.0` | Continuity-matched UV matching scale k_UV and pivot k_NL in h/Mpc |
 | `zmax`, `nz` | `4.5`, `64` | Internal redshift grid `[0, zmax]` |
-| `power_nk`, `eval_nk`, `eval_kmin`, `eval_kmax` | `512`, `64`, `1e-3`, `2.0` | Linear table and loop evaluation $`k`$ grids in $`h/\mathrm{Mpc}`$ |
-| `kmax_boltzmann`, `growth_k` | `10.0`, `0.05` | Provider $`k_{\max}`$ and growth-factor wavenumber in $`1/\mathrm{Mpc}`$ |
+| `power_nk`, `eval_nk`, `eval_kmin`, `eval_kmax` | `512`, `64`, `1e-3`, `2.0` | Linear table and loop evaluation k grids in h/Mpc |
+| `kmax_boltzmann`, `growth_k` | `10.0`, `0.05` | Provider k_max and growth-factor wavenumber in 1/Mpc |
 | `use_emulator` | `0` | `0` for CAMB (`Omega_b`/`cdm`/`nu_massive`), `2` for EMUL2 |
 | `epsrel`, `epsabs`, `epsabs_scale`, `n_calls`, `device` | `1e-3`, `5e-4`, `true`, `None`, `"auto"` | `cudeft.p_mm` quadrature controls and device (`"auto"`, `"cpu"`, `"gpu"`) |
-| `reject_negative_pk` | `true` | Return `False` from `calculate()` when $`P_{\mathrm{EFT}} \le 0`$ |
+| `reject_negative_pk` | `true` | Return `False` from `calculate()` when P_EFT ≤ 0 |
 
 ## Two-level caching and negative-power rejection <a name="pk_cache"></a>
 
@@ -372,12 +372,12 @@ in `tests/test_theory_bispectrum.py`) and into Cocoa's `des_3pcf` likelihoods.
 | `baseline_nz`, `baseline_nk`, `baseline_nu`, `baseline_nv` | `49`, `193`, `97`, `33` | 4D table dimensions |
 | `baseline_zmax`, `baseline_logk_min`, `baseline_logk_max`, `baseline_logu_min` | `3.1`, `-18.0`, `12.0`, `-24.0` | Uniform 4D grid limits |
 | `baseline_z`, `baseline_logk`, `baseline_logu`, `baseline_v` | `None` | Optional explicit uniform 1D axes overriding the counts and bounds |
-| `background_nz`, `power_nk` | `125`, `256` | Provider redshift and log-$`k`$ sampling counts |
+| `background_nz`, `power_nk` | `125`, `256` | Provider redshift and log-k sampling counts |
 | `baseline_boost`, `baseline_domain` | `1`, `"error"` | CosmoLike table refinement boost and domain policy (`"error"` or `"clamp"`) |
-| `growth_mode` | `"factorized"` | `"factorized"` ($`D(z)^4`$) or `"evolving"` (per-$`z`$ linear spectra) |
+| `growth_mode` | `"factorized"` | `"factorized"` (D(z)⁴) or `"evolving"` (per-z linear spectra) |
 | `block_size`, `lambda_cutoff` | `65536`, `10.0` | Chunk size per `cudeft.b_mmm` call and passthrough cutoff |
 | `native_input_hash` | `false` | Compute output SHA-256 over the full table (disabled by default in MCMC) |
-| `use_emulator`, `kmax_boltzmann`, `growth_k` | `0`, `5.0`, `0.05` | Provider route (`0` CAMB, `2` EMUL2), transfer $`k_{\max}`$, growth $`k_*`$ |
+| `use_emulator`, `kmax_boltzmann`, `growth_k` | `0`, `5.0`, `0.05` | Provider route (`0` CAMB, `2` EMUL2), transfer k_max, growth k* |
 
 ## Cobaya YAML example <a name="bisp_yaml"></a>
 
