@@ -18,7 +18,7 @@ source/cuda/           its GPU version; source/batch_gpu.h is the interface
 source/interface.cpp   pybind11 module; loops_wrapper.cpp converts Armadillo arrays. No calculation in C++.
 python/cudeft/         __init__.py: p_mm, b_mmm, has_gpu, set_log_level_debug
 python/examples/       matter_power.py (the main example) and camb_spectrum.py
-tests/                 pytest; tests/data/reference.txt holds the reference values
+tests/                 pytest; tests/data holds the reference values and the values at fixed samples
 ```
 
 ## Rules

@@ -990,8 +990,8 @@ the instructions of the processor: AVX2 on x86, NEON on Apple Silicon.
   lane of eight.
 
 `add_block` and `add_last` make the same operations for each sample and wavenumber,
-and add the results in the order of the samples. So a value has the same bits,
-whichever of the two computes it.
+and add the results in the order of the samples. So a value at a wavenumber inside
+the table of the spectrum has the same bits, whichever of the two computes it.
 
 **Fused multiply-adds.** A fused multiply-add computes $`ab + c`$ with one rounding
 and one instruction. The code writes each of them: `MADD` in the shared kernel
@@ -1051,8 +1051,8 @@ of 64, one point in 64, and the choice does not depend on the value. So its
 average is the sum of
 $`J(f_{64} - f_{32})`$ over all easy samples. Equation (36) therefore has the
 average of the 64-bit sum, and only the error grows a little. The argument needs
-a multiple of 64 points in a round. The goals of the rounds are multiples of 64;
-only a last round cut at a cap that is not a multiple of 64 has a small bias.
+a multiple of 64 points in a round. The goals of the rounds are multiples of 64,
+and the code rounds the cap down to a multiple of 64.
 
 **When.** On the processor, only two loops use 32 bits, and only if
 $`\Lambda/k_{\max} \le 250`$ for the bucket (`MAX_CUTOFF_F32`). With a larger ratio
@@ -1105,7 +1105,7 @@ the importance grid, with the functions that the CPU path uses (the shared part 
 - it reads the spectrum from the rows of the input, with the straight lines of
   equation (35), not from the finer table of the processor;
 - on a GPU that is slow in 64 bits, a two-loop bucket returns to 64 bits when more
-  than 55% of the samples of its first main round are hard;
+  than 55% of the samples of its first main round need a 64-bit value;
 - the power spectrum spreads its buckets over all GPUs that CUDA shows; the
   bispectrum uses the first GPU.
 

@@ -194,7 +194,7 @@ extern "C" {
 //
 // Whole vectors. add_block (batch_samples.h) reads the wavenumbers 8 at a
 // time in 32 bits, so the length is a multiple of 8. The places after the
-// last wavenumber hold zeros (cudeft_bucket explains how add_block reads
+// last wavenumber hold zeros (cudeft_bucket explains when add_block reads
 // them).
 #define CUDEFT_MAX_BATCH_K 64  // largest number of wavenumbers in one bucket
 
@@ -510,9 +510,10 @@ typedef struct
 // when wavenumbers finish.
 //
 // The places after the last wavenumber. The places from nk to
-// CUDEFT_MAX_BATCH_K - 1 hold zeros. add_block reads only their k^3, k^6
-// and adapt_w, which are 0. For the table reads it repeats the last
-// wavenumber, so these lanes add 0 and stay inside the table.
+// CUDEFT_MAX_BATCH_K - 1 hold zeros. In an adaptation round, the last vector
+// of add_block can reach them. It reads only their k^3, k^6 and adapt_w, which
+// are 0. For the table reads it repeats the last wavenumber, so these lanes
+// add 0 and stay inside the table. The other rounds do not read these places.
 // ---------------------------------------------------------------------------
 typedef struct
 {

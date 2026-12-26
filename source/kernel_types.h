@@ -8,9 +8,9 @@
 // and a v8f eight floats: 256 bits each. Each position in a vector is a lane.
 // The operators +, -, * and / act lane by lane, as on numbers side by side,
 // so lane l of a result depends only on lane l of the inputs. What a lane
-// holds depends on the place: one sample in the kernels of spt_kernels.h, one
-// wavenumber of a bucket in add_block of batch_samples.h (source/README.md,
-// section Vectors of four and eight numbers).
+// holds depends on the place: one wavenumber of a bucket in add_block of
+// batch_samples.h, and one sample everywhere else, such as in the kernels of
+// spt_kernels.h (source/README.md, section Vectors of four and eight numbers).
 //
 // SIMDe. The library SIMDe (headers only) defines the AVX2 and FMA functions
 // of x86 processors, simde_mm256_*, for every processor. It turns them into
@@ -497,8 +497,8 @@ static inline v4d exp_v4d(const v4d x)
 //
 // Example: x = 1/3 gives y = pi/6 = 0.5236 and sin(y) = 0.5 = cos(pi/3).
 //
-// Accuracy. The first term left out is y^23/23! < 2e-18. The error is below
-// 3e-16, about that of cos(pi x) with cos of math.h, where the product pi x
+// Accuracy. The first term left out is y^23/23! < 2e-18. The error is at most
+// about 3e-16, as that of cos(pi x) with cos of math.h, where the product pi x
 // rounds as well.
 //
 // Side effects: none. Thread safety: any number of threads may call it.

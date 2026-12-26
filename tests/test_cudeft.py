@@ -55,6 +55,7 @@ K_MIN = 1.0e-4  # smallest loop momentum of the engine [h/Mpc]
 # The reference values: one row for each integral (tests/README.md, section
 # The reference values reference.txt).
 REFERENCE = os.path.join(os.path.dirname(__file__), "data", "reference.txt")
+FIXED_SAMPLES = os.path.join(os.path.dirname(__file__), "data", "fixed_samples.txt")
 # A mark for the checks of the GPU: pytest skips them, with the reason
 # "no GPU", if the package has no GPU code or CUDA finds no GPU.
 needs_gpu = pytest.mark.skipif(not cudeft.has_gpu(), reason="no GPU")
@@ -247,20 +248,24 @@ def test_bispectrum_at_tree_level():
     np.testing.assert_allclose(sound, (k1**2 + k2**2 + k3**2)*pairs, rtol=1.0e-4)
 
 
-def reference_cases():
-    """Read tests/data/reference.txt, grouped by function and term.
+def reference_cases(path=REFERENCE):
+    """Read a file of tests/data, grouped by function and term.
 
     A line that starts with # is a comment. Every other line has 7 columns:
     the function, the term, three columns of the wavenumbers and the angle,
-    the value and the relative error that was requested for it.
+    the value, and a number that says how it was computed: the requested
+    relative error in reference.txt, n_calls in fixed_samples.txt.
+
+    Arguments:
+      path = the file, reference.txt by default.
 
     Returns:
-      dictionary: (function, term) -> list of rows (a, b, c, value, epsrel).
-      a, b and c stay text, "-" for an unused column; value and epsrel are
-      floats.
+      dictionary: (function, term) -> list of rows (a, b, c, value, epsrel),
+      with n_calls in place of epsrel for fixed_samples.txt. a, b and c stay
+      text, "-" for an unused column; value and the last number are floats.
     """
     cases = {}
-    for line in open(REFERENCE):
+    for line in open(path):
         if line.startswith("#"):
             continue
         name, term, a, b, c, value, epsrel = line.split()
@@ -317,6 +322,36 @@ def test_reference_values(case):
     epsrel).
     """
     assert_reference(*case, reference_cases()[case], 2.0e-3, "cpu")
+
+
+@pytest.mark.parametrize("case", list(reference_cases(FIXED_SAMPLES)), ids="-".join)
+def test_values_at_a_fixed_number_of_samples(case):
+    """The same samples give the values of fixed_samples.txt, up to rounding.
+
+    No integral reaches the relative error 1e-12, so every call runs to its
+    largest number of samples, which n_calls sets. The samples are then
+    fixed, and their statistical error is the same in both values. A
+    difference is a change of the samples or of the arithmetic, even if it
+    is far smaller than the errors that the other tests allow.
+
+    The limit is 1e-9 of the value, and 1e-6 for two loops, whose kernels
+    lose more digits. The two-loop rows have a cutoff above 250 k, where
+    every sample is computed in 64 bits. The n_calls of the other rows are
+    no multiple of 4, so the last vector of some blocks is not full.
+    """
+    name, term = case
+    rows = reference_cases(FIXED_SAMPLES)[case]
+    options = {"epsrel": 1.0e-12, "epsabs": 0.0, "n_calls": int(rows[0][4]), "device": "cpu"}
+    logk = np.log([float(row[0]) for row in rows])
+    if "p_mm" == name:
+        value = cudeft.p_mm(logk, LOG_P, LOG_K, CUTOFF, term, **options)
+    else:
+        logk2 = np.log([float(row[1]) for row in rows])
+        angle = [float(row[2]) for row in rows]
+        value = cudeft.b_mmm(logk, logk2, angle, LOG_P, LOG_K, CUTOFF, term, **options)
+    expected = np.array([row[3] for row in rows])
+    limit = 1.0e-6 if "2" == term else 1.0e-9
+    np.testing.assert_allclose(value, expected, rtol=limit)
 
 
 # ---------------------------------------------------------------------------

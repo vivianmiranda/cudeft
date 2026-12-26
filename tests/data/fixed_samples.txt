@@ -1,0 +1,29 @@
+# Values of the check test_values_at_a_fixed_number_of_samples of
+# tests/test_cudeft.py (tests/README.md, section The values of fixed samples
+# fixed_samples.txt).
+#
+# Each value is the result of one call on the processor with epsrel=1e-12,
+# epsabs=0 and the n_calls of its last column, for the linear spectrum
+# smooth_spectrum() of tests/test_cudeft.py and the cutoff 10 h/Mpc. The rows
+# of one function and term belong to one call. No integral reaches this
+# error, so each call stops at its largest number of samples. The values
+# contain the statistical error of these samples: they serve to compare two
+# versions of the code, not as accurate values of the integrals.
+#
+# One row for each value, 7 columns separated by spaces, as in reference.txt.
+# Only the last column differs.
+# Columns: function, term, a, b, c, value, n_calls.
+p_mm 1 0.05 - - -3.019667055328405e+02 262147
+p_mm 1 0.1 - - -3.692775921760011e+01 262147
+p_mm 1 0.15 - - 3.890276148223291e+02 262147
+p_mm 1 0.2 - - 6.962032556083861e+02 262147
+p_mm 1 0.3 - - 9.645473096925506e+02 262147
+p_mm quad 0.05 - - 2.723930506818540e+02 262147
+p_mm quad 0.1 - - 9.174956196342100e+02 262147
+p_mm quad 0.15 - - 1.354011144459126e+03 262147
+p_mm quad 0.2 - - 1.555510800505735e+03 262147
+p_mm quad 0.3 - - 1.589394445376608e+03 262147
+p_mm 2 0.01 - - -1.322091101216475e+01 32768
+p_mm 2 0.02 - - -6.062836252830246e+01 32768
+p_mm 2 0.03 - - -1.264396065503417e+02 32768
+b_mmm 1 0.12 0.15 1.8 1.727631471900968e+07 524291

@@ -282,8 +282,11 @@ static void SPT(fill_two_loops)(
 // The same bits. Each contribution comes from the same operations as in
 // add_block, only in another lane, and the loop at the end adds the
 // contributions to total one by one, in the order of the samples. An entry
-// that does not count in a lane has the kernel 0 there and adds 0. So the
-// result does not depend on which of the two loops computes it.
+// that does not count in a lane has the kernel 0 there and adds 0. So for a
+// wavenumber inside the table of the spectrum, the result does not depend on
+// which of the two loops computes it. For a wavenumber below the first row it
+// can differ by rounding: such an entry reads P at k itself, outside the
+// table, and linear_spectrum then takes exp of math.h for the whole vector.
 //
 // The numbers of the samples first. The shifts are ln(s_e/k) density, as in
 // add_block. They serve every wavenumber, so the first part computes them

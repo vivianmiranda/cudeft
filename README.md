@@ -168,7 +168,8 @@ test may fail. Without a GPU, pytest skips the five GPU tests.
 The tests compare the one-loop results with a direct quadrature of the textbook
 formulas, the tree-level bispectrum with its formula, and every term with
 reference values computed at high accuracy (`tests/data/reference.txt`). They
-also check that the digits do not depend on the number of threads.
+also check that the digits do not depend on the number of threads, and that a fixed
+set of samples gives the values saved in `tests/data/fixed_samples.txt`.
 [tests/README.md](tests/README.md) explains every test, how to run one of them,
 and what a failure means.
 
@@ -468,6 +469,9 @@ $`1/\sqrt{N}`$. An importance grid puts more samples where the integrand is larg
   processor or on the GPU. After a call on the GPU, or after `has_gpu()`, the copy
   cannot use the GPU either. Use `multiprocessing.set_start_method("spawn")`, or
   start the processes before the first call.
+- **Very large cutoffs.** Where the cutoff is more than about $`10^9`$ times $`k`$,
+  the terms of the kernels cancel beyond the digits of a 64-bit number. The loops
+  can then be wrong without a warning.
 - **Stopping a call.** Ctrl-C takes effect when the running call of `cudeft` ends.
 - **Processors.** On x86 processors, the build uses the AVX2 instructions
   (`-march=x86-64-v3`), so the package runs only on processors that have them.
@@ -775,5 +779,5 @@ well.
 | [python/examples/](python/examples/README.md) | the main example and its CAMB helper |
 | [source/](source/README.md) | the C code, its GPU version ([cuda/](source/cuda/README.md)) and the C++ connection to Python |
 | `python/cmake/` | how the build finds the libraries |
-| [tests/](tests/README.md) | the tests; `tests/data/reference.txt` holds their reference values |
+| [tests/](tests/README.md) | the tests; `tests/data/` holds the values that they compare with |
 | `pyproject.toml`, `CMakeLists.txt` | the instructions of the build for pip and for CMake |

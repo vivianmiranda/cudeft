@@ -206,7 +206,7 @@ header gives versions that refuse the request.
 | `cudeft_gpu_bispec_1loop_batch` | the one-loop bispectrum of every triangle | `cudeft_bispec_batch` |
 
 **The stages.** Table 5 lists every stage with the work of one thread. The
-stages of two loops and of the bispectrum come in sets of four: the 64-bit sum,
+stages of two loops and of the bispectrum come in sets of three: the 64-bit sum,
 and the two stages of the mixed calculation.
 
 **Table 5.** The stages, and what one thread of each computes.
@@ -613,7 +613,7 @@ because every addition rounds
 ([How the bits stay reproducible](../README.md#bits)). On the GPU:
 
 - **The samples are fixed.** The lattice positions are 64-bit integers that
-  follow from the seed, with the formula of `lattice_point` in
+  follow from the seed, with the formula of `lattice_points` in
   [../batch.c](../batch.c). The GPU and the processor place the same points.
 - **The order of the sums is not.** The blocks add their totals with
   `atomicAdd` in the order in which they finish, which changes from run to
@@ -629,7 +629,7 @@ because every addition rounds
 The GPU and the processor agree within their errors, not in every bit:
 
 - the GPU computes the angle with `cospi` and the 32-bit stages with `__cosf`,
-  the processor with `cos`;
+  the processor with its own function `cos_pi_v4d`;
 - the GPU reads $`P`$ from the input rows, the processor from its finer table;
 - a GPU that is slow in 64 bits computes most samples in 32 bits, with other
   limits of the hard samples than the processor;

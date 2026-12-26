@@ -82,8 +82,9 @@
 //        c. the kernels of one block    fill_one_loop, or place_two_loops
 //           of samples                  and fill_two_loops_v4d/_v8f
 //                                       (batch_samples.h)
-//        d. every k of the bucket       add_block_v4d, add_block_v8f
-//                                       (batch_samples.h)
+//        d. every k of the bucket       add_block_v4d, add_block_v8f, and
+//                                       add_last_v4d, add_last_v8f for the
+//                                       last few k (batch_samples.h)
 //        e. errors and the next round   cudeft_replicate_error,
 //                                       cudeft_allowed_error,
 //                                       cudeft_next_goal
@@ -134,9 +135,10 @@
 //   - simde_mm256_sqrt_pd(v) and simde_mm256_max_pd(a, b) give the square
 //     root, and the larger of two numbers, in each lane.
 //
-// What a lane holds depends on the place: a sample in fill_one_loop and
-// add_bispectrum, and a wavenumber in add_block. A comment at each loop says
-// which, and shows the calculation for a single number.
+// What a lane holds depends on the place: a wavenumber in add_block, and a
+// sample everywhere else (fill_one_loop, place_two_loops, add_bispectrum, and
+// add_last). A comment at each loop says which, and shows the calculation for
+// a single number.
 //
 // The precision. The one-loop terms and the bispectrum use v4d only. At two
 // loops most samples use v8f, and the hard samples v4d. Every 64th point
@@ -202,7 +204,7 @@
 // samples of a block go through the kernels together (fill_one_loop,
 // fill_two_loops_*), and then through the sums over the wavenumbers
 // (add_block_*). The arrays of a block (batch_samples.h) have this length
-// and live on the stack of the thread, about 100 KB in all.
+// and live on the stack of the thread, about 150 KB in all.
 //
 // A multiple of NLANES_F32 = 8, so that the 32-bit arrays of a full block
 // fill whole vectors of eight lanes.
@@ -1914,7 +1916,7 @@ static void add_bispectrum(
 // 64 bits only, so the 32-bit list is empty there and never needs weights.
 //
 // Side effects: adds to out. Thread safety: any number of threads, each
-// with its own out. Each call uses about 100 KB of the stack of its thread.
+// with its own out. Each call uses about 150 KB of the stack of its thread.
 //
 // Parameters:
 //   f        - the integrand
