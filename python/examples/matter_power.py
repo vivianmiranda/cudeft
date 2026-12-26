@@ -214,12 +214,8 @@ def main():
     # the threads of OpenMP; on a GPU, it creates the CUDA context and loads
     # the GPU code. This costs time once, which the times printed below
     # should not contain. The call computes one wavenumber, the first, of
-    # the one-loop term "1", so it is short. epsrel=1.0e-2 raises only the
-    # relative part of the allowed error, and n_calls=10000 does not change
-    # the cap of the samples: at one loop, n_calls changes it only above
-    # 262,144 (README.md, FAQ What are the known limits?). Neither changes
-    # what the warm-up is for: the threads and the GPU start the same way at
-    # any accuracy. Its result is not used: the name _ says so.
+    # the one-loop term "1", so it is short. epsrel=1.0e-2 lets it stop after
+    # the initial rounds, and its result is discarded.
     _ = cudeft.p_mm(
         logk_eval[:1],
         log_plin_z0,
@@ -227,7 +223,6 @@ def main():
         LAMBDA_CUTOFF,
         "1",
         epsrel=1.0e-2,
-        n_calls=10000,
         device=args.device,
     )
 

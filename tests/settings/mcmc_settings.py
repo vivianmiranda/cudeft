@@ -582,11 +582,9 @@ def main():
                       N_REGION)
 
     # --- THE FILES ---
-    # A bare file name opens the file in the working folder, the folder
-    # where the program started (the module docstring, How to run).
-    # candidates.txt: one row for each candidate of the three steps, in the
-    # columns of its header.
-    with open("candidates.txt", "w") as file:
+    # Write candidates.txt and points.txt into FOLDER (tests/settings) so they
+    # sit where plot_mcmc_settings.py reads them regardless of working folder.
+    with open(os.path.join(FOLDER, "candidates.txt"), "w") as file:
         file.write(
             "# The candidates of mcmc_settings.py, in the order of the test.\n"
             "# setting1 to setting3: AccuracyBoost and k_per_logint (camb), or epsrel,\n"
@@ -622,7 +620,7 @@ def main():
         1.0e3*p_seconds.T,
     ))
     np.savetxt(
-        "points.txt",
+        os.path.join(FOLDER, "points.txt"),
         columns,
         fmt="%.6g",
         header="The cosmologies of mcmc_settings.py, one in each row.\n"

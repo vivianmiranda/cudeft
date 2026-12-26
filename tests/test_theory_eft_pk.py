@@ -190,9 +190,10 @@ def test_eft_power_producer_1loop_2loop_and_two_level_cache():
     assert res_b["metadata"]["output_cache_hit"] is False
     assert not np.allclose(res_b["p_eft"], res_a2["p_eft"])
 
-    # A again must give the bits of the second A. The output cache holds up
-    # to 8 results, so A should still be in it; the test does not check that
-    # this call is a hit.
+    # A again must hit the output cache and match res_a2 bit for bit.
+    # Also verify nested metadata isolation from caller mutations.
+    res_a["metadata"]["loop_input_sha256"]["k_lin_h"] = "tampered"
+    res_a["metadata"]["output_input_sha256"]["z"] = "tampered"
     res_a3 = prod_1l.prepare(
         k_lin_h=k_lin,
         p_linear0=p_lin0,
@@ -201,7 +202,132 @@ def test_eft_power_producer_1loop_2loop_and_two_level_cache():
         counterterms={"c_s1_sq": 0.03},
         p_uv_zk=p_uv_zk,
     )
+    assert res_a3["metadata"]["output_cache_hit"] is True
+    assert "tampered" != res_a3["metadata"]["loop_input_sha256"]["k_lin_h"]
+    assert "tampered" != res_a3["metadata"]["output_input_sha256"]["z"]
     np.testing.assert_array_equal(res_a3["p_eft"], res_a2["p_eft"])
+
+    # Cosmology change (scaled P_lin0) must miss both caches.
+    res_c = prod_1l.prepare(
+        k_lin_h=k_lin,
+        p_linear0=1.1 * p_lin0,
+        z=z_grid,
+        growth=growth,
+        counterterms={"c_s1_sq": 0.03},
+        p_uv_zk=1.1 * p_uv_zk,
+    )
+    assert res_c["metadata"]["loop_cache_hit"] is False
+    assert res_c["metadata"]["output_cache_hit"] is False
+    assert not np.allclose(res_c["p_eft"], res_a2["p_eft"])
+
+    # Direct comparison against cudeft.p_mm without IR resummation or UV cut,
+    # on a non-uniform k_eval_h grid (verifying p_mm parity and non-uniform eval).
+    k_eval_nonunif = np.array([0.01, 0.025, 0.07, 0.14, 0.25])
+    prod_direct = EFTPowerProducer(
+        k_eval_h=k_eval_nonunif,
+        loop_order=1,
+        lambda_cutoff=10.0,
+        use_ir_resummation=False,
+        counterterm_mode="constant",
+        k_uv=None,
+        epsrel=1.0e-2,
+        epsabs=1.0e-3,
+        device="cpu",
+    )
+    res_dir = prod_direct.prepare(
+        k_lin_h=k_lin,
+        p_linear0=p_lin0,
+        z=np.array([0.0]),
+        growth=np.array([1.0]),
+        counterterms={"c_s1_sq": 0.0},
+    )
+    p1_direct = cudeft.p_mm(
+        np.log(k_eval_nonunif),
+        np.log(p_lin0),
+        np.log(k_lin),
+        10.0,
+        "1",
+        epsrel=1.0e-2,
+        epsabs=1.0e-3,
+        device="cpu",
+    )
+    p_lin_direct = np.exp(np.interp(np.log(k_eval_nonunif), np.log(k_lin), np.log(p_lin0)))
+    np.testing.assert_allclose(res_dir["p_eft"][0], p_lin_direct + p1_direct, rtol=1.0e-12)
+
+    # Output cache must be consulted before the loop cache: when output_cache_size >
+    # loop_cache_size, returning to A after B evicts A from the loop cache must
+    # still hit the output cache without recomputing loops.
+    prod_order = EFTPowerProducer(
+        k_eval_h=k_eval_nonunif,
+        loop_order=2,
+        lambda_cutoff=10.0,
+        use_ir_resummation=False,
+        counterterm_mode="constant",
+        k_uv=None,
+        epsrel=2.0e-2,
+        epsabs=5.0e-3,
+        n_calls=100_000,
+        loop_cache_size=1,
+        output_cache_size=4,
+        device="cpu",
+    )
+    ct2_zero = {k_name: 0.0 for k_name in prod_order.counterterm_names}
+    r2_a = prod_order.prepare(
+        k_lin_h=k_lin,
+        p_linear0=p_lin0,
+        z=np.array([0.0]),
+        growth=np.array([1.0]),
+        counterterms=ct2_zero,
+    )
+    assert r2_a["metadata"]["loop_cache_hit"] is False
+    assert r2_a["metadata"]["output_cache_hit"] is False
+    r2_b = prod_order.prepare(
+        k_lin_h=k_lin,
+        p_linear0=1.05 * p_lin0,
+        z=np.array([0.0]),
+        growth=np.array([1.0]),
+        counterterms=ct2_zero,
+    )
+    assert r2_b["metadata"]["loop_cache_hit"] is False
+    assert 2 == prod_order.cache_stats()["loop_misses"]
+    r2_a_hit = prod_order.prepare(
+        k_lin_h=k_lin,
+        p_linear0=p_lin0,
+        z=np.array([0.0]),
+        growth=np.array([1.0]),
+        counterterms=ct2_zero,
+    )
+    assert r2_a_hit["metadata"]["output_cache_hit"] is True
+    assert 2 == prod_order.cache_stats()["loop_misses"]
+    np.testing.assert_array_equal(r2_a_hit["p_eft"], r2_a["p_eft"])
+
+    # k_lin_h uniformity check must match structs.c (row position vs mean step):
+    # cumulative +5e-4 / -5e-4 step drift passes a per-step check vs step0 but
+    # deviates from i * mean_step by > 1e-3 and must be rejected before p_mm.
+    lnk_drift = np.linspace(np.log(1.0e-4), np.log(40.0), 256)
+    base_step = float(lnk_drift[1] - lnk_drift[0])
+    lnk_drift[1:128] += np.arange(1, 128) * (5.0e-4 * base_step)
+    lnk_drift[128:-1] += np.arange(127, 0, -1) * (5.0e-4 * base_step)
+    with pytest.raises(ValueError, match="evenly spaced in ln k"):
+        prod_1l.prepare(
+            k_lin_h=np.exp(lnk_drift),
+            p_linear0=p_lin0,
+            z=z_grid,
+            growth=growth,
+            counterterms={"c_s1_sq": 0.03},
+            p_uv_zk=p_uv_zk,
+        )
+
+    # k_uv set without p_uv_zk must raise ValueError rather than silently skip.
+    with pytest.raises(ValueError, match="p_uv_zk"):
+        prod_1l.prepare(
+            k_lin_h=k_lin,
+            p_linear0=p_lin0,
+            z=z_grid,
+            growth=growth,
+            counterterms={"c_s1_sq": 0.03},
+            p_uv_zk=None,
+        )
 
     # c_s1_sq = 500: the counterterm -2 pi^2 c_s1_sq k^2 P_lin, k in h/Mpc,
     # is larger than P_lin above k = 0.01 h/Mpc. P_EFT turns negative, and
@@ -260,10 +386,12 @@ def test_eft_power_producer_2loop_spline_and_pca():
     p_lin_eval0 = np.exp(np.interp(np.log(k_eval), np.log(k_lin), np.log(p_lin0)))
     p_uv_zk = p_lin_eval0[None, :] * (growth[:, None] ** 2) * (1.0 + 0.4 * (k_eval[None, :] ** 2))
 
-    # U [45, 3]: one row for each pair of a counterterm and a B-spline, and
-    # 3 orthonormal columns. np.linalg.qr writes a matrix as Q R with
-    # orthonormal columns in Q; the test keeps Q of seeded normal numbers.
-    q_mat, _ = np.linalg.qr(np.random.default_rng(123).normal(size=(45, 3)))
+    # U [45, 3]: orthonormal columns with small weight on c_bar_stoch (rows 36..44)
+    # so non-zero PCA amplitudes move counterterms at O(1e-3) while keeping
+    # P_EFT positive at z = 3 on this toy spectrum.
+    raw_u = np.random.default_rng(123).normal(size=(45, 3))
+    raw_u[36:45, :] = 0.0
+    q_mat, _ = np.linalg.qr(raw_u)
     prod_pca = EFTPowerProducer(
         k_eval_h=k_eval,
         loop_order=2,
@@ -279,36 +407,174 @@ def test_eft_power_producer_2loop_spline_and_pca():
         n_calls=200_000,
         device="auto",
     )
-    # The 3 amplitudes are 0. cosmo_ir gives Omega_m, Omega_b, h and n_s to
-    # the smooth fit without BAO (eh_nowiggle) that the no-wiggle spectrum of
-    # the IR resummation starts from.
-    res0 = prod_pca.prepare(
+    # Non-zero PCA amplitudes must match counterterm_mode="spline" with
+    # c_spline = (U @ gamma).reshape(n_ct, n_spline), match bspline_basis
+    # directly, and differ from gamma = 0.
+    from cudeft.theory.ir_resummation import bspline_basis
+    gamma_nz = np.array([5.0e-3, -4.0e-3, 3.0e-3], dtype=np.float64)
+    cosmo_ir = {"omegam": 0.329, "omegab": 0.0504, "h": 0.662, "ns": 0.959}
+    res_zero = prod_pca.prepare(
         k_lin_h=k_lin,
         p_linear0=p_lin0,
         z=z_grid,
         growth=growth,
         counterterms=np.zeros(3, dtype=np.float64),
         p_uv_zk=p_uv_zk,
-        cosmo_ir={"omegam": 0.329, "omegab": 0.0504, "h": 0.662, "ns": 0.959},
+        cosmo_ir=cosmo_ir,
+    )
+    res0 = prod_pca.prepare(
+        k_lin_h=k_lin,
+        p_linear0=p_lin0,
+        z=z_grid,
+        growth=growth,
+        counterterms=gamma_nz,
+        p_uv_zk=p_uv_zk,
+        cosmo_ir=cosmo_ir,
     )
     assert res0["p_eft"].shape == (z_grid.size, k_eval.size)
     assert np.all(res0["p_eft"] > 0.0)
-
-    # The interpolator in the units of Cobaya: k [1/Mpc] = h k [h/Mpc] and
-    # P [Mpc^3] = P [(Mpc/h)^3]/h^3. Beyond the table it continues ln P as a
-    # straight line in ln k, down to extrap_kmin and up to extrap_kmax.
-    # interp.P(z, k) of two arrays returns the grid [len(z), len(k)].
-    h = 0.662
-    interp = PowerSpectrumInterpolator(
-        z=z_grid,
-        k=k_eval * h,
-        pk=res0["p_eft"] / (h ** 3),
-        extrap_kmin=1.0e-5,
-        extrap_kmax=50.0,
+    expected_delta_c = bspline_basis(z_grid, n_b=9, z_min=0.0, z_max=4.0) @ (
+        (q_mat @ gamma_nz).reshape(5, 9).T
     )
+    np.testing.assert_allclose(
+        res0["counterterms"] - res_zero["counterterms"],
+        expected_delta_c,
+        rtol=1.0e-12,
+        atol=1.0e-14,
+    )
+    assert not np.allclose(res0["counterterms"], res_zero["counterterms"])
+    assert not np.allclose(res0["p_eft"], res_zero["p_eft"])
+
+    prod_spline = EFTPowerProducer(
+        k_eval_h=k_eval,
+        loop_order=2,
+        lambda_cutoff=10.0,
+        use_ir_resummation=True,
+        counterterm_mode="spline",
+        n_spline=9,
+        calibrate_background=True,
+        k_uv=0.5,
+        epsrel=1.0e-2,
+        epsabs=5.0e-3,
+        n_calls=200_000,
+        device="cpu",
+    )
+    prod_pca_cpu = EFTPowerProducer(
+        k_eval_h=k_eval,
+        loop_order=2,
+        lambda_cutoff=10.0,
+        use_ir_resummation=True,
+        counterterm_mode="pca",
+        n_spline=9,
+        pca_basis=q_mat,
+        calibrate_background=True,
+        k_uv=0.5,
+        epsrel=1.0e-2,
+        epsabs=5.0e-3,
+        n_calls=200_000,
+        device="cpu",
+    )
+    spline_coeffs = (q_mat @ gamma_nz).reshape(5, 9)
+    res_spl = prod_spline.prepare(
+        k_lin_h=k_lin,
+        p_linear0=p_lin0,
+        z=z_grid,
+        growth=growth,
+        counterterms=spline_coeffs,
+        p_uv_zk=p_uv_zk,
+        cosmo_ir=cosmo_ir,
+    )
+    res_pca_cpu = prod_pca_cpu.prepare(
+        k_lin_h=k_lin,
+        p_linear0=p_lin0,
+        z=z_grid,
+        growth=growth,
+        counterterms={"gamma_1": gamma_nz[0], "gamma_2": gamma_nz[1], "gamma_3": gamma_nz[2]},
+        p_uv_zk=p_uv_zk,
+        cosmo_ir=cosmo_ir,
+    )
+    np.testing.assert_allclose(res_spl["counterterms"], res_pca_cpu["counterterms"], rtol=1.0e-12, atol=1.0e-14)
+    np.testing.assert_allclose(res_spl["p_eft"], res_pca_cpu["p_eft"], rtol=1.0e-12, atol=0.0)
+    # Also verify spline dict form produces identical output.
+    spline_dict = {
+        name: spline_coeffs[idx]
+        for idx, name in enumerate(prod_spline.counterterm_names)
+    }
+    res_spl_dict = prod_spline.prepare(
+        k_lin_h=k_lin,
+        p_linear0=p_lin0,
+        z=z_grid,
+        growth=growth,
+        counterterms=spline_dict,
+        p_uv_zk=p_uv_zk,
+        cosmo_ir=cosmo_ir,
+    )
+    assert res_spl_dict["metadata"]["output_cache_hit"] is True
+    np.testing.assert_array_equal(res_spl_dict["p_eft"], res_spl["p_eft"])
+
+    # Verify constant-value spline coefficients reproduce counterterm_mode="constant"
+    # (partition of unity: sum_j B_j(z) = 1 on [spline_zmin, spline_zmax]).
+    c_const_vec = np.array([-1.0e-4, 2.0e-4, 1.0e-4, -1.0e-4, 1.0e-9], dtype=np.float64)
+    prod_const_cpu = EFTPowerProducer(
+        k_eval_h=k_eval,
+        loop_order=2,
+        lambda_cutoff=10.0,
+        use_ir_resummation=True,
+        counterterm_mode="constant",
+        calibrate_background=True,
+        k_uv=0.5,
+        epsrel=1.0e-2,
+        epsabs=5.0e-3,
+        n_calls=200_000,
+        device="cpu",
+    )
+    res_spl_const = prod_spline.prepare(
+        k_lin_h=k_lin,
+        p_linear0=p_lin0,
+        z=z_grid,
+        growth=growth,
+        counterterms=np.broadcast_to(c_const_vec[:, None], (5, 9)),
+        p_uv_zk=p_uv_zk,
+        cosmo_ir=cosmo_ir,
+    )
+    res_const = prod_const_cpu.prepare(
+        k_lin_h=k_lin,
+        p_linear0=p_lin0,
+        z=z_grid,
+        growth=growth,
+        counterterms=c_const_vec,
+        p_uv_zk=p_uv_zk,
+        cosmo_ir=cosmo_ir,
+    )
+    np.testing.assert_allclose(res_spl_const["counterterms"], res_const["counterterms"], rtol=1.0e-12, atol=1.0e-14)
+    np.testing.assert_allclose(res_spl_const["p_eft"], res_const["p_eft"], rtol=1.0e-12, atol=0.0)
+
+    # build_interpolator unit conversion: h=None keeps h/Mpc & (Mpc/h)^3,
+    # h=0.662 converts to 1/Mpc & Mpc^3 with P_phys(h k_h) * h^3 == P_h(k_h).
+    h = 0.662
+    interp_h = prod_pca.build_interpolator(res0, h=None, extrap_kmin=1.0e-5, extrap_kmax=50.0)
+    interp = prod_pca.build_interpolator(res0, h=h, extrap_kmin=1.0e-5, extrap_kmax=50.0)
+    np.testing.assert_allclose(interp.P(z_grid, k_eval * h) * (h ** 3), interp_h.P(z_grid, k_eval), rtol=1.0e-10)
     np.testing.assert_allclose(interp.P(z_grid, k_eval * h), res0["p_eft"] / (h ** 3), rtol=1.0e-10)
     ext = interp.P(z_grid, np.array([1.0e-4, 20.0]))
     assert ext.shape == (z_grid.size, 2) and np.all(np.isfinite(ext)) and np.all(ext > 0.0)
+
+
+def test_cudeft_pk_get_cobaya_class_does_not_shadow_import():
+    """Calling get_cobaya_class() first must leave package attribute bound to the class."""
+    pytest.importorskip("cobaya")
+    import subprocess
+    import sys
+
+    code = (
+        "import cudeft.theory.cudeft_pk as pkg\n"
+        "cls = pkg.get_cobaya_class()\n"
+        "from cudeft.theory.cudeft_pk import cudeft_pk\n"
+        "assert isinstance(cudeft_pk, type), type(cudeft_pk)\n"
+        "assert cudeft_pk is cls\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert 0 == proc.returncode, proc.stderr
 
 
 def test_cobaya_cudeft_pk_eft_power_and_baryon_suppression():
@@ -354,8 +620,16 @@ def test_cobaya_cudeft_pk_eft_power_and_baryon_suppression():
     from cobaya.model import get_model
     from cudeft.theory.cudeft_pk import cudeft_pk
 
-    z_req = np.linspace(0.0, 2.0, 12)  # redshifts of the checks
-    k_req = np.geomspace(1.0e-4, 10.0, 48)  # wavenumbers of the checks [1/Mpc]
+    # Include exact nodes of the block's grid (z_grid = linspace(0, 2.5, 16)
+    # and k_eval_h = geomspace(1e-3, 5.0, 64) * h_fid) plus off-grid tails.
+    h_fid = 67.4 / 100.0
+    z_grid_block = np.linspace(0.0, 2.5, 16)
+    k_eval_block_h = np.geomspace(1.0e-3, 5.0, 64)
+    z_req = np.unique(np.concatenate([z_grid_block[:10], np.linspace(0.0, 2.0, 12)]))
+    k_req = np.unique(np.concatenate([
+        np.array([1.0e-4, 10.0]),
+        k_eval_block_h * h_fid,
+    ]))
 
     class _Consumer(Likelihood):
         """A likelihood that checks the products of cudeft_pk, with ln L = 0.
@@ -365,59 +639,68 @@ def test_cobaya_cudeft_pk_eft_power_and_baryon_suppression():
         """
 
         def get_requirements(self):
-            """Tell Cobaya the products that this likelihood needs.
-
-            Returns:
-              dictionary: eft_matter_power without options, and
-              baryon_suppression at z_req and k_req [1/Mpc].
-            """
+            """Tell Cobaya the products that this likelihood needs."""
             return {
                 "eft_matter_power": None,
+                "eft_Pk_interpolator": None,
                 "baryon_suppression": {"z": z_req, "k": k_req},
+                "Pk_interpolator": {
+                    "z": z_req.tolist(),
+                    "k_max": 10.0,
+                    "nonlinear": True,
+                    "vars_pairs": [["delta_tot", "delta_tot"]],
+                },
             }
 
         def logp(self, **params):
-            """Check the two products, and return the log-likelihood 0.
-
-            Arguments:
-              params = the input parameters of the likelihood, none here,
-                       and _derived, the dictionary of derived parameters
-                       that Cobaya passes; all unused.
-
-            Returns:
-              0.0.
-
-            Raises:
-              AssertionError if a product fails a check. Cobaya catches it
-              and gives the point zero likelihood (see the test).
-            """
+            """Check products directly against P_EFT / P_NL_base and return 0.0."""
             eft = self.provider.get_result("eft_matter_power")
             supp = self.provider.get_result("baryon_suppression")
             pk_interp = eft["Pk_interpolator"]
+            pk_interp_method = self.provider.get_eft_Pk_interpolator()
+            pk_interp_result = self.provider.get_result("eft_Pk_interpolator")
+            pk_interp_custom = self.provider.get_eft_Pk_interpolator(
+                extrap_kmin=1.0e-5, extrap_kmax=50.0,
+            )
+            assert pk_interp_method is pk_interp
+            assert pk_interp_result is pk_interp
+            assert np.all(np.isfinite(pk_interp_custom.P(z_req, np.array([2.0e-5, 25.0]))))
             vals = pk_interp.P(z_req, k_req)
             assert vals.shape == (z_req.size, k_req.size)
             assert np.all(np.isfinite(vals)) and np.all(vals > 0.0)
-            # supp has one entry for each requested redshift: S at k_req.
-            for z_val in z_req:
+            pknl = self.provider.get_Pk_interpolator(
+                ("delta_tot", "delta_tot"), nonlinear=True, extrap_kmax=15.0
+            )
+            little_h = float(eft["metadata"]["h"])
+            in_grid = (k_req >= 1.0e-3 * little_h) & (k_req <= 0.25 * little_h)
+            for iz, z_val in enumerate(z_req):
                 row = supp[float(z_val)]
                 assert row.shape == (k_req.size,)
                 assert np.all(np.isfinite(row)) and np.all(row > 0.0)
-            # S at z = 0 and k = 1e-4 1/Mpc, below eval_kmin, where the
-            # block sets S = 1.
+                p_nl_row = pknl.P(float(z_val), k_req)
+                expected_ratio = vals[iz, in_grid] / p_nl_row[in_grid]
+                np.testing.assert_allclose(row[in_grid], expected_ratio, rtol=5.0e-3, atol=0.0)
+            # At exact nodes of the block's grid (z = 0, k = eval_k_h * h) below
+            # k_UV, S must equal P_EFT / P_NL,base to spline node precision (< 1e-8).
+            k_node_mask = np.isin(k_req, k_eval_block_h * h_fid) & (k_req <= 0.25 * little_h)
+            p_nl_z0 = pknl.P(0.0, k_req[k_node_mask])
+            p_eft_z0 = pk_interp.P(0.0, k_req[k_node_mask])
+            np.testing.assert_allclose(
+                supp[0.0][k_node_mask],
+                p_eft_z0 / p_nl_z0,
+                rtol=1.0e-8,
+                atol=0.0,
+            )
+            # Below 0.1 * eval_kmin (here 1e-4 h/Mpc ~ 6.7e-5 1/Mpc), S tapers to 1.
             np.testing.assert_allclose(supp[float(z_req[0])][0], 1.0, atol=1.0e-3)
             return 0.0
 
-    # The settings of Cobaya. "external" takes the class of a block itself.
-    # cudeft_pk computes one loop on nz = 16 redshifts up to zmax = 2.5 and
-    # eval_nk = 24 wavenumbers, from a table of power_nk = 256 rows of
-    # P_lin(k, 0) (python/cudeft/theory/README.md, section Configuration
-    # options of The matter power spectrum block, cudeft_pk). The parameters
-    # are fixed values.
     info = {
         "theory": {
             "camb": {"extra_args": {"halofit_version": "mead2020", "num_massive_neutrinos": 1}},
             "cudeft_pk": {
                 "external": cudeft_pk,
+                "stop_at_error": True,
                 "loop_order": 1,
                 "counterterm_mode": "constant",
                 "use_ir_resummation": True,
@@ -426,13 +709,13 @@ def test_cobaya_cudeft_pk_eft_power_and_baryon_suppression():
                 "zmax": 2.5,
                 "nz": 16,
                 "power_nk": 256,
-                "eval_nk": 24,
+                "eval_nk": 64,
                 "epsrel": 1.0e-2,
                 "epsabs": 1.0e-3,
                 "device": "cpu",
             },
         },
-        "likelihood": {"check": {"external": _Consumer}},
+        "likelihood": {"check": {"external": _Consumer, "stop_at_error": True}},
         "params": {
             "H0": 67.4,
             "ombh2": 0.0224,
@@ -444,9 +727,131 @@ def test_cobaya_cudeft_pk_eft_power_and_baryon_suppression():
             "cudeft_c_s1_sq": 0.005,
         },
     }
-    # Every parameter is fixed, so the point is empty. model.loglike returns
-    # a tuple: the sum of the log-likelihoods, here that of the one
-    # likelihood, and the derived parameters. logp[0] is that sum.
     model = get_model(info)
     logp = model.loglike({})
     assert np.isfinite(logp[0])
+
+
+def test_cobaya_cudeft_pk_2loop_class_route_and_multi_likelihood():
+    """Cobaya loads two-loop cudeft_pk via class: and handles multi-likelihood grids."""
+    pytest.importorskip("cobaya")
+    pytest.importorskip("camb")
+    from cobaya.likelihood import Likelihood
+    from cobaya.log import LoggedError
+    from cobaya.model import get_model
+
+    k_shared = np.geomspace(1.0e-3, 1.0, 16)
+    z_a = np.array([0.0, 0.5])
+    z_b = np.array([0.5, 1.0])
+
+    class _LikeA(Likelihood):
+        def get_requirements(self):
+            return {"baryon_suppression": {"z": z_a, "k": k_shared}}
+
+        def logp(self, **params):
+            supp = self.provider.get_result("baryon_suppression")
+            for zv in z_a:
+                assert float(zv) in supp and np.all(supp[float(zv)] > 0.0)
+            return 0.0
+
+    class _LikeB(Likelihood):
+        def get_requirements(self):
+            return {"baryon_suppression": {"z": z_b, "k": k_shared}}
+
+        def logp(self, **params):
+            supp = self.provider.get_result("baryon_suppression")
+            for zv in z_b:
+                assert float(zv) in supp and np.all(supp[float(zv)] > 0.0)
+            return 0.0
+
+    info = {
+        "theory": {
+            "camb": {"extra_args": {"halofit_version": "mead2020", "num_massive_neutrinos": 1}},
+            "cudeft_pk": {
+                "class": "cudeft.theory.cudeft_pk.cudeft_pk",
+                "stop_at_error": True,
+                "loop_order": 2,
+                "counterterm_mode": "constant",
+                "use_ir_resummation": True,
+                "calibrate_background": True,
+                "k_uv": 0.4,
+                "zmax": 1.5,
+                "nz": 8,
+                "power_nk": 128,
+                "eval_nk": 12,
+                "epsrel": 2.0e-2,
+                "epsabs": 5.0e-3,
+                "n_calls": 100_000,
+                "device": "cpu",
+            },
+        },
+        "likelihood": {
+            "like_a": {"external": _LikeA, "stop_at_error": True},
+            "like_b": {"external": _LikeB, "stop_at_error": True},
+        },
+        "params": {
+            "H0": 67.4,
+            "ombh2": 0.0224,
+            "omch2": 0.120,
+            "As": 2.1e-9,
+            "ns": 0.965,
+            "mnu": 0.06,
+            "tau": 0.06,
+            "cudeft_c_bar_s_sq": 0.0,
+            "cudeft_c_s1_sq": 0.0,
+            "cudeft_c_quad": 0.0,
+            "cudeft_c_bar_4": 0.0,
+            "cudeft_c_bar_stoch": 0.0,
+        },
+    }
+    model = get_model(info)
+    logp = model.loglike({})
+    assert np.isfinite(logp[0])
+
+    # Conflicting k grids from two likelihoods must raise LoggedError.
+    class _LikeConflict(Likelihood):
+        def get_requirements(self):
+            return {"baryon_suppression": {"z": z_b, "k": np.geomspace(1.0e-3, 2.0, 10)}}
+
+        def logp(self, **params):
+            return 0.0
+
+    info_bad = dict(info)
+    info_bad["likelihood"] = {
+        "like_a": {"external": _LikeA, "stop_at_error": True},
+        "like_bad": {"external": _LikeConflict, "stop_at_error": True},
+    }
+    with pytest.raises(LoggedError, match="conflicting"):
+        get_model(info_bad)
+
+    # B1: zmax > spline_zmax in spline/pca mode must raise LoggedError.
+    info_zjump = {
+        "theory": {
+            "camb": {"extra_args": {"halofit_version": "mead2020", "num_massive_neutrinos": 1}},
+            "cudeft_pk": {
+                "class": "cudeft.theory.cudeft_pk.cudeft_pk",
+                "loop_order": 1,
+                "counterterm_mode": "spline",
+                "n_spline": 4,
+                "spline_zmin": 0.0,
+                "spline_zmax": 2.0,
+                "zmax": 3.0,
+            },
+        },
+        "likelihood": {"like_a": {"external": _LikeA, "stop_at_error": True}},
+        "params": {
+            "H0": 67.4,
+            "ombh2": 0.0224,
+            "omch2": 0.120,
+            "As": 2.1e-9,
+            "ns": 0.965,
+            "mnu": 0.06,
+            "tau": 0.06,
+            "cudeft_c_s1_sq_b1": 0.0,
+            "cudeft_c_s1_sq_b2": 0.0,
+            "cudeft_c_s1_sq_b3": 0.0,
+            "cudeft_c_s1_sq_b4": 0.0,
+        },
+    }
+    with pytest.raises(LoggedError, match="spline_zmax"):
+        get_model(info_zjump)

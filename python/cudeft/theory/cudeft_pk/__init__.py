@@ -46,13 +46,10 @@ def get_cobaya_class():
     get_cobaya_class of the package, if the package has one.
 
     The function imports the submodule cudeft_pk.py. On the first import
-    Python sets the attribute cudeft_pk of this package to the submodule,
-    and __getattr__ does not run for that name afterwards.
-
-    So if this function runs before __getattr__ in a process, the attribute
-    stays the submodule: "from cudeft.theory.cudeft_pk import cudeft_pk"
-    then gives the module, not the class. get_cobaya_class() still gives
-    the class.
+    Python binds the package attribute cudeft_pk to the submodule; this
+    function immediately replaces that binding in globals() with the class
+    itself, so subsequent ``from cudeft.theory.cudeft_pk import cudeft_pk``
+    imports always return the class rather than the submodule.
 
     Returns:
       the class cudeft_pk of cudeft_pk.py.
@@ -61,7 +58,9 @@ def get_cobaya_class():
       ModuleNotFoundError if Cobaya is not installed.
     """
     module = importlib.import_module(".cudeft_pk", __name__)
-    return module.cudeft_pk
+    theory_class = module.cudeft_pk
+    globals()["cudeft_pk"] = theory_class
+    return theory_class
 
 
 def __getattr__(
@@ -72,9 +71,9 @@ def __getattr__(
     Python calls the function __getattr__ of a module only for a name that
     the module does not have. So this runs on the first access of
     cudeft_pk, such as "from cudeft.theory.cudeft_pk import cudeft_pk". It
-    imports the submodule, which sets the attribute cudeft_pk to the
-    submodule, and then puts the class in its place in globals(), so a
-    later access finds the class without this function.
+    delegates to get_cobaya_class(), which imports the submodule and replaces
+    the package attribute with the class in globals(), so later lookups find
+    the class without calling __getattr__.
 
     Arguments:
       name = the name that was asked for.
@@ -87,7 +86,14 @@ def __getattr__(
       ModuleNotFoundError if Cobaya is not installed.
     """
     if "cudeft_pk" == name:
-        cls = get_cobaya_class()
-        globals()["cudeft_pk"] = cls
-        return cls
+        return get_cobaya_class()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    """List the names of the package for dir(), the Cobaya class included.
+
+    Returns:
+      the sorted list of the names.
+    """
+    return sorted(set(globals()) | set(__all__))

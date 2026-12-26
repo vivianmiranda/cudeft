@@ -145,6 +145,11 @@ endif()
 # its GPU code and its processor code, keeps the default arithmetic of nvcc
 # and of the host compiler (source/cuda/README.md).
 add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:${arithmetic}>")
+# Pass -fno-fast-math on the link line too so an inherited CXXFLAGS=-ffast-math
+# cannot link crtfastmath.o (which enables flush-to-zero process-wide on GCC).
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+  add_link_options(-fno-fast-math)
+endif()
 
 # --- 1. OPTIONAL CUDA GPU BACKEND ---
 # CheckLanguage tests whether a compiler of a language exists, without

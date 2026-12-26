@@ -36,25 +36,30 @@ __all__ = [
 ]
 
 
+def get_cobaya_class():
+    """Return the Cobaya class cudeft_bispectrum, and import Cobaya for it.
+
+    Cobaya calls this function when loading the package by bare name
+    (cudeft_bispectrum:) via a Cocoa symlink. After importing the submodule,
+    this function binds the package attribute cudeft_bispectrum to the class
+    in globals() so subsequent ``from cudeft.theory.cudeft_bispectrum import
+    cudeft_bispectrum`` imports always return the class rather than the
+    submodule.
+
+    Returns:
+      the class cudeft_bispectrum of cudeft_bispectrum.py.
+
+    Raises:
+      ModuleNotFoundError if Cobaya is not installed.
+    """
+    module = importlib.import_module(".cudeft_bispectrum", __name__)
+    theory_class = module.cudeft_bispectrum
+    globals()["cudeft_bispectrum"] = theory_class
+    return theory_class
+
+
 def __getattr__(name: str):
     """Import the Cobaya class cudeft_bispectrum when a program asks for it.
-
-    Python calls the function __getattr__ of a module only when the normal
-    lookup of an attribute fails. The first access to the name
-    cudeft_bispectrum of this package therefore lands here, also when
-    Cobaya looks up the class. The function imports the module
-    cudeft_bispectrum.py, and with it Cobaya.
-
-    The import binds the name cudeft_bispectrum of this package to the new
-    module, because Python binds every imported submodule in its parent.
-    The line with globals() puts the class in its place. Later lookups find
-    the class at once and do not call this function.
-
-    One exception. A program that first imports the submodule by its full
-    name, cudeft.theory.cudeft_bispectrum.cudeft_bispectrum, binds the name
-    to the module before any lookup. This function then never runs, and
-    the attribute stays the module. Cobaya still finds the class, because
-    get_component_class looks for the class inside a module it finds.
 
     Arguments:
       name = the name of the attribute.
@@ -69,10 +74,7 @@ def __getattr__(name: str):
       ModuleNotFoundError if Cobaya is not installed.
     """
     if "cudeft_bispectrum" == name:
-        module = importlib.import_module(".cudeft_bispectrum", __name__)
-        theory_class = module.cudeft_bispectrum
-        globals()["cudeft_bispectrum"] = theory_class
-        return theory_class
+        return get_cobaya_class()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

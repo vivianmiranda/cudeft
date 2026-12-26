@@ -180,28 +180,44 @@ def test_tree_bispectrum_matches_cudeft_and_caches():
             log_b_4d[iz] - log_b_4d[0], 4.0 * log_d_out[iz], rtol=0.0, atol=1.0e-12,
         )
 
-    # The cache keeps the last result only. A again is a hit: the same
-    # object, not a copy.
+    # Verify cache hit isolation: mutating res_a1 arrays and metadata must
+    # not alter the cached entry returned by res_a2.
+    log_b_orig = log_b.copy()
+    assert 1 == producer.cache_stats()["misses"]
+    assert 0 == producer.cache_stats()["hits"]
+    res_a1["native"]["log_bispectrum"][0] = -999.0
+    res_a1["metadata"]["model"] = "tampered"
     res_a2 = producer.prepare(tables=tables_a, native_input_hash=True)
-    assert res_a2 is res_a1
+    assert res_a2 is not res_a1
+    assert 1 == producer.cache_stats()["hits"]
+    assert "tampered" != res_a2["metadata"]["model"]
+    np.testing.assert_array_equal(res_a2["native"]["log_bispectrum"], log_b_orig)
+
+    # Also verify the log-space corner evaluator directly against cudeft.b_mmm
+    # on moderate triangles so the corner formula itself is independently checked.
+    from cudeft.theory.cudeft_bispectrum.model import _LogLinearSpectrum
+    geom = producer._triangle_geometry()
+    spec_chk = _LogLinearSpectrum(log_klin=log_klin, log_plin=log_plin)
+    cand_sample = geom["geom_physical_indices"][:24]
+    corner_logb = producer._eval_corner_chunk(spec=spec_chk, geometry=geom, flat_indices=cand_sample)
+    np.testing.assert_allclose(corner_logb, log_b_orig[cand_sample], rtol=0.0, atol=1.0e-11)
 
     # B, with 1.25 P_lin, is a miss and replaces A in the cache. B_tree is
     # quadratic in P_lin, so ln B grows by 2 ln 1.25 everywhere.
     tables_b = dict(tables_a, p_linear0=1.25 * p_lin0)
     res_b = producer.prepare(tables=tables_b, native_input_hash=True)
-    assert res_b is not res_a1
+    assert 2 == producer.cache_stats()["misses"]
     np.testing.assert_allclose(
-        res_b["native"]["log_bispectrum"] - log_b,
+        res_b["native"]["log_bispectrum"] - log_b_orig,
         2.0 * np.log(1.25),
         rtol=0.0,
         atol=1.0e-11,
     )
 
-    # A again must give the bits of the first A. The cache holds B only, so
-    # this A is computed anew; the test does not check that it is a new
-    # object.
+    # A again recomputes identically to the first A.
     res_a3 = producer.prepare(tables=tables_a, native_input_hash=True)
-    np.testing.assert_array_equal(res_a3["native"]["log_bispectrum"], log_b)
+    assert 3 == producer.cache_stats()["misses"]
+    np.testing.assert_array_equal(res_a3["native"]["log_bispectrum"], log_b_orig)
 
 
 def test_tree_bispectrum_evolving_matches_factorized():
@@ -256,81 +272,35 @@ def test_tree_bispectrum_evolving_matches_factorized():
     )
 
 
-def test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf():
-    """Cobaya runs cudeft_bispectrum with CAMB, and its products are finite.
+def test_cudeft_bispectrum_get_cobaya_class_does_not_shadow_import():
+    """Calling get_cobaya_class() first must leave package attribute bound to the class."""
+    pytest.importorskip("cobaya")
+    import subprocess
+    import sys
 
-    get_model builds CAMB, cudeft_bispectrum on a grid of 8 redshifts from 0
-    to 2, 24 values of ln r, 16 of ln u and 9 of v, and the likelihood
-    _Consumer, at one point of flat LambdaCDM with one massive neutrino of
-    0.06 eV.
+    code = (
+        "import cudeft.theory.cudeft_bispectrum as pkg\n"
+        "cls = pkg.get_cobaya_class()\n"
+        "from cudeft.theory.cudeft_bispectrum import cudeft_bispectrum\n"
+        "assert isinstance(cudeft_bispectrum, type), type(cudeft_bispectrum)\n"
+        "assert cudeft_bispectrum is cls\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert 0 == proc.returncode, proc.stderr
 
-    _Consumer checks that matter_bispectrum holds the table
-    native["log_bispectrum"] with finite values, and that
-    matter_bispectrum_background has finite values of Omega_m(z)
-    (omega_m_z).
 
-    Cobaya catches a failed assert inside logp and gives the point zero
-    likelihood, so the test asserts that the log-likelihood is finite (the
-    docstring of test_cobaya_cudeft_pk_eft_power_and_baryon_suppression
-    explains this).
-
-    The last part runs only if import cosmolike_core works. Without the
-    package the function returns early: the test passes without this part,
-    and pytest shows no skip. The part builds a model of the three-point
-    code of cosmolike-core with physics_model_notebook_with_bispectrum of
-    cosmolike_core.raw.threepcf. The model takes the table native as its
-    bispectrum (the argument baseline). The other inputs:
-      - P_lin of CAMB at 64 wavenumbers from 1e-4 to 5 h/Mpc, in
-        (Mpc/h)^3, at z = 0 and at every background redshift; the test
-        passes the linear spectrum also as p_nonlinear;
-      - D(z) = sqrt(P_lin(z, k)/P_lin(0, k)) at k = 0.05 h/Mpc;
-      - the distances of a flat universe with matter and a cosmological
-        constant, with Omega_m = omega_m_z at z = 0;
-      - one bin of sources with n(z) proportional to
-        z^2 exp(-(z - 0.8)^2/(2 x 0.25^2)), and sigma8 = 0.81, a fixed
-        number.
-    matter_notebook with component=0, the bispectrum supplied to the model,
-    then gives B of two triangles: sides (0.1, 0.1, 0.1) h/Mpc at z = 0,
-    and (0.05, 0.12, 0.15) h/Mpc at z = 0.5. They must be two finite
-    positive numbers.
-    """
-    cobaya = pytest.importorskip("cobaya")
+def test_cobaya_cudeft_bispectrum_class_route():
+    """Cobaya loads cudeft_bispectrum via class: with stop_at_error: True."""
+    pytest.importorskip("cobaya")
     pytest.importorskip("camb")
     from cobaya.likelihood import Likelihood
     from cobaya.model import get_model
-    from cudeft.theory.cudeft_bispectrum import cudeft_bispectrum
 
     class _Consumer(Likelihood):
-        """A likelihood that checks the products of cudeft_bispectrum.
-
-        self.provider is the object of Cobaya that hands the results of all
-        blocks to the others; get_result(name) returns one product.
-        """
-
         def get_requirements(self):
-            """Tell Cobaya the two products that this likelihood needs.
-
-            Returns:
-              dictionary: matter_bispectrum and matter_bispectrum_background,
-              both without options.
-            """
             return {"matter_bispectrum": None, "matter_bispectrum_background": None}
 
         def logp(self, **params):
-            """Check the two products, and return the log-likelihood 0.
-
-            Arguments:
-              params = the input parameters of the likelihood, none here,
-                       and _derived, the dictionary of derived parameters
-                       that Cobaya passes; all unused.
-
-            Returns:
-              0.0.
-
-            Raises:
-              AssertionError if a product fails a check. Cobaya catches it
-              and gives the point zero likelihood.
-            """
             mb = self.provider.get_result("matter_bispectrum")
             bg = self.provider.get_result("matter_bispectrum_background")
             assert "native" in mb and "log_bispectrum" in mb["native"]
@@ -338,19 +308,12 @@ def test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf():
             assert np.all(np.isfinite(bg["omega_m_z"]))
             return 0.0
 
-    # The settings of Cobaya. "external" takes the class of a block itself.
-    #
-    # The grid of the table has baseline_nz x baseline_nk x baseline_nu x
-    # baseline_nv = 8 x 24 x 16 x 9 points, up to baseline_zmax = 2; the
-    # background has 25 redshifts, and the table of P_lin(k, 0) 128 rows
-    # (python/cudeft/theory/README.md, section Configuration options of The
-    # tree-level bispectrum block, cudeft_bispectrum). The parameters are
-    # fixed values.
     info = {
         "theory": {
             "camb": {"extra_args": {"halofit_version": "mead2020", "num_massive_neutrinos": 1}},
             "cudeft_bispectrum": {
-                "external": cudeft_bispectrum,
+                "class": "cudeft.theory.cudeft_bispectrum.cudeft_bispectrum",
+                "stop_at_error": True,
                 "baseline_nz": 8,
                 "baseline_nk": 24,
                 "baseline_nu": 16,
@@ -360,7 +323,7 @@ def test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf():
                 "power_nk": 128,
             },
         },
-        "likelihood": {"check": {"external": _Consumer}},
+        "likelihood": {"check": {"external": _Consumer, "stop_at_error": True}},
         "params": {
             "H0": 67.4,
             "ombh2": 0.0224,
@@ -371,19 +334,67 @@ def test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf():
             "tau": 0.06,
         },
     }
-    # Every parameter is fixed, so the point is empty. model.loglike returns
-    # a tuple: the sum of the log-likelihoods, here that of the one
-    # likelihood, and the derived parameters. logp[0] is that sum.
     model = get_model(info)
     logp = model.loglike({})
     assert np.isfinite(logp[0])
 
-    # The part with cosmolike-core. Without the package the test returns
-    # here and passes; pytest shows no skip.
-    try:
-        import cosmolike_core as cl
-    except ImportError:
-        return
+
+def test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf():
+    """Cobaya runs cudeft_bispectrum and hands off native table to cosmolike-core 3PCF.
+
+    Skips cleanly via pytest.importorskip when cobaya, camb, or cosmolike_core
+    is not installed. Uses cosmolike_core.raw.threepcf.physics_model_notebook_with_bispectrum
+    to evaluate matter_notebook(component=0) from the produced table.
+    """
+    pytest.importorskip("cobaya")
+    pytest.importorskip("camb")
+    cl = pytest.importorskip("cosmolike_core")
+    from cobaya.likelihood import Likelihood
+    from cobaya.model import get_model
+    from cudeft.theory.cudeft_bispectrum import cudeft_bispectrum
+
+    class _Consumer(Likelihood):
+        def get_requirements(self):
+            return {"matter_bispectrum": None, "matter_bispectrum_background": None}
+
+        def logp(self, **params):
+            mb = self.provider.get_result("matter_bispectrum")
+            bg = self.provider.get_result("matter_bispectrum_background")
+            assert "native" in mb and "log_bispectrum" in mb["native"]
+            assert np.all(np.isfinite(mb["native"]["log_bispectrum"]))
+            assert np.all(np.isfinite(bg["omega_m_z"]))
+            return 0.0
+
+    info = {
+        "theory": {
+            "camb": {"extra_args": {"halofit_version": "mead2020", "num_massive_neutrinos": 1}},
+            "cudeft_bispectrum": {
+                "external": cudeft_bispectrum,
+                "stop_at_error": True,
+                "baseline_nz": 8,
+                "baseline_nk": 24,
+                "baseline_nu": 16,
+                "baseline_nv": 9,
+                "baseline_zmax": 2.0,
+                "background_nz": 25,
+                "power_nk": 128,
+            },
+        },
+        "likelihood": {"check": {"external": _Consumer, "stop_at_error": True}},
+        "params": {
+            "H0": 67.4,
+            "ombh2": 0.0224,
+            "omch2": 0.120,
+            "As": 2.1e-9,
+            "ns": 0.965,
+            "mnu": 0.06,
+            "tau": 0.06,
+        },
+    }
+    model = get_model(info)
+    logp = model.loglike({})
+    assert np.isfinite(logp[0])
+
     # native must hold the four axes, the table, and the integers boost and
     # clamp that the table reader of cosmolike-core reads.
     mb = model.provider.get_result("matter_bispectrum")

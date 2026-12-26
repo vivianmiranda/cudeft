@@ -302,32 +302,68 @@ def test_cutoff_against_the_textbook():
 
 
 def test_bispectrum_at_tree_level():
-    """The terms "0" and "soundspeed" of b_mmm agree with F_2.
+    """The terms "0", "soundspeed" and "quad1".."quad3" of b_mmm agree with closed forms.
 
     The triangle of k1 = 0.08 and k2 = 0.15 h/Mpc at the angle 1.8 rad has
     k3 = |k1 + k2| = 0.153 h/Mpc. pairs is F_2(k1, k2) P1 P2 + 2 perms, with
     the dot products k1.k3 = -k1^2 - k1.k2 and k2.k3 = -k2^2 - k1.k2. The
     tree level is 2 pairs, and soundspeed is (k1^2 + k2^2 + k3^2) pairs.
+    quad1, quad2 and quad3 are checked independently from the 3D triangle
+    vectors and unit-vector projections:
+      - quad1: |a + b|^2;
+      - quad2: [(a^.(a+b))^2 + (b^.(a+b))^2] / 2;
+      - quad3: (a^.(a+b)) (b^.(a+b)) (a^.b^).
 
-    Both sides use the same P(k), so only rounding differs. The relative
-    tolerance 1e-4 is far above the rounding: the check tests the formula,
-    the factor 2 and the triangle, not the last digits.
+    Both sides use the same P(k), so only rounding differs.
     """
     k1 = 0.08
     k2 = 0.15
     angle = 1.8
-    ab = k1*k2*np.cos(angle)
-    k3 = np.sqrt(k1**2 + k2**2 + 2.0*ab)
+    v1 = np.array([0.0, 0.0, k1])
+    v2 = np.array([k2*np.sin(angle), 0.0, k2*np.cos(angle)])
+    v3 = -(v1 + v2)
+    ab = float(np.dot(v1, v2))
+    k3 = float(np.linalg.norm(v3))
     P1, P2, P3 = linear(k1), linear(k2), linear(k3)
     F12 = F2(k1**2, k2**2, ab)
-    F13 = F2(k1**2, k3**2, -k1**2 - ab)
-    F23 = F2(k2**2, k3**2, -k2**2 - ab)
+    F13 = F2(k1**2, k3**2, float(np.dot(v1, v3)))
+    F23 = F2(k2**2, k3**2, float(np.dot(v2, v3)))
     pairs = F12*P1*P2 + F13*P1*P3 + F23*P2*P3
+
+    def _pair_sum(shape_fn):
+        return 2.0*(
+            shape_fn(v1, v2)*P1*P2
+            + shape_fn(v1, v3)*P1*P3
+            + shape_fn(v2, v3)*P2*P3
+        )
+
+    def _q1(a, b):
+        s = a + b
+        return float(np.dot(s, s))
+
+    def _q2(a, b):
+        s = a + b
+        ah = a / np.linalg.norm(a)
+        bh = b / np.linalg.norm(b)
+        return 0.5*(float(np.dot(ah, s))**2 + float(np.dot(bh, s))**2)
+
+    def _q3(a, b):
+        s = a + b
+        ah = a / np.linalg.norm(a)
+        bh = b / np.linalg.norm(b)
+        return float(np.dot(ah, s)*np.dot(bh, s)*np.dot(ah, bh))
+
     arguments = (np.log([k1]), np.log([k2]), [angle], LOG_P, LOG_K, CUTOFF)
     tree = cudeft.b_mmm(*arguments, "0")
     sound = cudeft.b_mmm(*arguments, "soundspeed")
+    q1 = cudeft.b_mmm(*arguments, "quad1")
+    q2 = cudeft.b_mmm(*arguments, "quad2")
+    q3 = cudeft.b_mmm(*arguments, "quad3")
     np.testing.assert_allclose(tree, 2.0*pairs, rtol=1.0e-4)
     np.testing.assert_allclose(sound, (k1**2 + k2**2 + k3**2)*pairs, rtol=1.0e-4)
+    np.testing.assert_allclose(q1, _pair_sum(_q1), rtol=1.0e-12)
+    np.testing.assert_allclose(q2, _pair_sum(_q2), rtol=1.0e-12)
+    np.testing.assert_allclose(q3, _pair_sum(_q3), rtol=1.0e-12)
 
 
 def reference_cases(path=REFERENCE):
@@ -347,13 +383,14 @@ def reference_cases(path=REFERENCE):
       text, "-" for an unused column; value and the last number are floats.
     """
     cases = {}
-    for line in open(path):
-        if line.startswith("#"):
-            continue
-        name, term, a, b, c, value, epsrel = line.split()
-        # setdefault returns the list of the case, after it stores an empty
-        # list for a new case; append adds the row to it.
-        cases.setdefault((name, term), []).append((a, b, c, float(value), float(epsrel)))
+    with open(path) as file:
+        for line in file:
+            if line.startswith("#"):
+                continue
+            name, term, a, b, c, value, epsrel = line.split()
+            # setdefault returns the list of the case, after it stores an empty
+            # list for a new case; append adds the row to it.
+            cases.setdefault((name, term), []).append((a, b, c, float(value), float(epsrel)))
     return cases
 
 
@@ -651,9 +688,11 @@ PLACES = """
 import ctypes, importlib, sys
 for name in sys.argv[1:]:
     importlib.import_module(name)
-files = set(line.split(maxsplit=5)[-1].strip() for line in open("/proc/self/maps"))
+pattern = sys.modules["cudeft"]._OPENMP_FILE
+with open("/proc/self/maps") as maps:
+    files = set(line.split(maxsplit=5)[-1].strip() for line in maps)
 for file in files:
-    if file.split("/")[-1].startswith("libgomp"):
+    if pattern.search(file):
         print(ctypes.CDLL(file).omp_get_num_places())
 """
 
@@ -703,7 +742,10 @@ def test_bound_threads_next_to_camb(order):
                                  capture_output=True, text=True, check=True)
         return set(process.stdout.split())
 
-    assert cores(order) == cores(["cudeft"])
+    alone = cores(["cudeft"])
+    if 0 == len(alone):
+        pytest.skip("libgomp is not loaded by cudeft on this platform")
+    assert cores(order) == alone
 
 
 # ---------------------------------------------------------------------------
@@ -854,6 +896,11 @@ def test_spectrum_that_climbs_beyond_its_rows(capfd):
     assert np.isfinite(cudeft.b_mmm(side, side, [2.0*np.pi/3.0], term="0", **falls)).all()
     with pytest.raises(ValueError):
         cudeft.b_mmm(side, side, [np.pi - 1.0e-5], term="0", **falls)
+    # Nearly closed triangle (angle = pi): true k3 ~ 1.2e-16 * 1.2 lies far
+    # below SPT_MIN_NORM2; check_continuation must test unfloored k3 too.
+    steep_near_closed = dict(log_klin=[-13.0, -12.0], log_plin=[10.0, -20.0])
+    with pytest.raises(ValueError):
+        cudeft.b_mmm(side, side, [np.pi], term="quad1", **steep_near_closed)
     assert 0 == cudeft.p_mm([], term="1", device="cpu", **falls).size
     assert 0 == cudeft.b_mmm([], [], [], term="1", device="cpu", **falls).size
     value = cudeft.p_mm(k, [38.0, -700.0], [-10.0, 30.0], CUTOFF, "2", epsrel=1.0e-2,
@@ -1028,6 +1075,7 @@ def test_defaults_are_the_chosen_settings():
 
     p_mm = inspect.signature(cudeft.p_mm).parameters
     assert None is p_mm["n_calls"].default
+    assert 100000 == cudeft._N_CALLS_1LOOP
     assert chosen["p_mm"] == (p_mm["epsrel"].default, p_mm["epsabs"].default,
                               cudeft._N_CALLS_2LOOP)
     b_mmm = inspect.signature(cudeft.b_mmm).parameters

@@ -488,30 +488,17 @@ int cudeft_check_pmm_request(
 // q, from q_min to lambda, and at the open momenta |k_i - q| and |k_i + q|
 // of every sample, up to k1 + k2 + lambda.
 //
-// The range that check_continuation tests. It starts at the shortest side
-// of all triangles, or at q_min for the one-loop term if q_min is shorter.
-// It ends at the largest k1 + k2, plus lambda for the one-loop term. The
-// kernels count a side k3 with k3^2 <= SPT_MIN_NORM2 as 0, so the test
-// takes SPT_MIN_NORM2 as the smallest square of a side.
-//
-// Reads that can fall outside that range, where the test does not look:
-//   - open momenta below q_min. Where q nearly meets a side, |k_i - q| or
-//     |k_i + q| can be much shorter than q_min. Image a of B222, with q the
-//     longest of its three momenta, uses such a spectrum with a kernel that
-//     is not 0, down to sqrt(SPT_MIN_NORM2) = 1e-6 h/Mpc (bispectrum_open in
-//     spt_kernels.h). Shorter ones have kernels 0, but the code still reads
-//     their spectrum (add_bispectrum of batch.c, bispectrum_value_double of
-//     cuda/cuda_batch.cu);
-//   - the true k3 of a nearly closed triangle. cudeft_make_triangle reads P3
-//     at k3 itself, and QUAD1, QUAD2 and QUAD3 multiply P1 P3 and P2 P3 by
-//     shapes that are in general not 0 there;
-//   - a read at 1 h/Mpc on the processor. add_bispectrum reads the spectrum
-//     at 1 h/Mpc in place of a squared length that rounds to 0 or below. If
-//     k1 + k2 + lambda < 1 h/Mpc, this lies above the range. The kernel
-//     there is 0, and such a sample is very rare.
-// There the first or the last straight line continues further than the
-// test looked. A line that rises steeply away from the table can then give
-// an infinite spectrum, and an infinite spectrum times a kernel 0 gives NaN.
+// The range that check_continuation tests covers every momentum that the
+// calculation can read:
+//   - all triangle sides, including the unfloored k3 of a nearly closed
+//     triangle (cudeft_make_triangle reads P3 at the true k3, and QUAD1..3
+//     multiply P1 P3 and P2 P3 by shapes that may be nonzero);
+//   - for the one-loop term: down to min(q_min, sqrt(SPT_MIN_NORM2)) so that
+//     open momenta |k_i +- q| in image a of B222 (nonzero kernel down to
+//     sqrt(SPT_MIN_NORM2) = 1e-6 h/Mpc) are checked, while shorter open
+//     momenta are clamped/skipped at SPT_MIN_NORM2 in batch.c and
+//     cuda_batch.cu;
+//   - for the one-loop term: up to k1 + k2 + lambda.
 //
 // Side effects: a message with log_error for a refused request.
 // Thread safety: any number of threads.
@@ -551,25 +538,29 @@ int cudeft_check_bispec_request(
     return CUDEFT_ERROR;
   }
   const int has_loop = (CUDEFT_BISPEC_1LOOP == request->term);
-  // INFINITY (math.h) for the terms without an integral: the first fmin
-  // then takes a side.
-  double logk_low = has_loop ? CUDEFT_LOG_QMIN : INFINITY;  // smallest ln k
+  // For the one-loop term, open momenta in image a of B222 can reach down to
+  // sqrt(SPT_MIN_NORM2) = 1e-6 h/Mpc. INFINITY (math.h) for the terms without
+  // an integral lets the first fmin take the shortest triangle side.
+  const double log_open_min = fmin(CUDEFT_LOG_QMIN, 0.5*log(SPT_MIN_NORM2));
+  double logk_low = has_loop ? log_open_min : INFINITY;  // smallest ln k
   double k_last   = 0.0;  // the largest k1 + k2 [h/Mpc]
-  // One iteration: triangle i. Its shortest side can lower logk_low, and
-  // k1 + k2, at least as long as each side, can raise k_last.
+  // One iteration: triangle i. Its shortest side (including unfloored k3) can
+  // lower logk_low, and k1 + k2, at least as long as each side, raises k_last.
   for (int i=0; i<request->ntri; i++) {
-    const double logk1 = request->logk1_eval[i];
-    const double logk2 = request->logk2_eval[i];
-    const double k1    = exp(logk1);
-    const double k2    = exp(logk2);
+    const double logk1  = request->logk1_eval[i];
+    const double logk2  = request->logk2_eval[i];
+    const double k1     = exp(logk1);
+    const double k2     = exp(logk2);
     // The components of k1 + k2 = -k3, with k1 along z
     // (cudeft_make_triangle). The test needs only the squared length k3^2,
     // which is the same for -k3 and k3.
-    const double k3x   = k2*sin(request->k2_theta_eval[i]);
-    const double k3z   = k1 + k2*cos(request->k2_theta_eval[i]);
-    const double k3_2  = fmax(k3x*k3x + k3z*k3z, SPT_MIN_NORM2);
+    const double k3x    = k2*sin(request->k2_theta_eval[i]);
+    const double k3z    = k1 + k2*cos(request->k2_theta_eval[i]);
+    const double k3_2   = k3x*k3x + k3z*k3z;
+    const double log_k3 = (k3_2 > 0.0) ? 0.5*log(k3_2)
+                                       : 0.5*log(SPT_MIN_NORM2);
     logk_low = fmin(logk_low, fmin(logk1, logk2));
-    logk_low = fmin(logk_low, 0.5*log(k3_2));
+    logk_low = fmin(logk_low, log_k3);
     k_last   = fmax(k_last, k1 + k2);
   }
   const double longest = k_last + (has_loop ? request->lambda : 0.0);

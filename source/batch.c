@@ -708,8 +708,17 @@ void cudeft_refine_axis(
     rest -= share;
     new_edge[i] = high - (high - low)*(rest/damped[k - 1]);
   }
+  // The guard. Accept the refined edges as a whole only when every interior
+  // edge is strictly increasing in (0, 1) (and finite); otherwise keep the
+  // existing edge array intact so rounding can never invert edge order.
+  int all_valid = 1;
   for (int i=1; i<n; i++) {
-    if (new_edge[i] > new_edge[i - 1] && new_edge[i] < 1.0) {
+    if (!(new_edge[i] > new_edge[i - 1] && new_edge[i] < 1.0)) {
+      all_valid = 0;
+    }
+  }
+  if (all_valid) {
+    for (int i=1; i<n; i++) {
       edge[i] = new_edge[i];
     }
   }
@@ -1930,8 +1939,9 @@ static void add_bispectrum(
   const cudeft_triangle* t = f->triangle;
   const double front = f->lnq_range/(4.0*CUDEFT_PI*CUDEFT_PI);
   const spectrum_table* table = f->table;
-  const v4d zero     = simde_mm256_setzero_pd();
-  const v4d one      = simde_mm256_set1_pd(1.0);
+  const v4d zero      = simde_mm256_setzero_pd();
+  const v4d one       = simde_mm256_set1_pd(1.0);
+  const v4d min_norm2 = simde_mm256_set1_pd(SPT_MIN_NORM2);
   const v4d k2[3]    = {             // the squared sides k_j^2
     simde_mm256_set1_pd(t->k1_2),
     simde_mm256_set1_pd(t->k2_2),
@@ -1995,14 +2005,13 @@ static void add_bispectrum(
     for (int j=0; j<3; j++) {
       const v4d minus2 = k2[j] + q2 - 2.0*plus.dot[j];
       const v4d plus2  = k2[j] + q2 + 2.0*plus.dot[j];
-      // A squared length can round to 0 or below where q nearly equals
-      // -k_j or k_j. log_v4d needs a positive number, so 1 takes its place
-      // for the read of the table. The kernels receive the length itself:
-      // SPT(length) of spt_kernels.h counts it as 0, so every F_2 with this
-      // leg is 0, and every open term that reads this spectrum adds 0 while
-      // the spectrum is finite (cudeft_check_bispec_request of structs.c).
-      const v4d a2 = if_larger_v4d(minus2, zero, minus2, one);
-      const v4d b2 = if_larger_v4d(plus2, zero, plus2, one);
+      // A squared length at or below SPT_MIN_NORM2 counts as 0 in the
+      // kernels (SPT(length) of spt_kernels.h sets every F_2 with this leg
+      // to 0). Clamping the read at SPT_MIN_NORM2 keeps every spectrum
+      // lookup inside the range verified by cudeft_check_bispec_request,
+      // avoiding both reads below sqrt(SPT_MIN_NORM2) and a 1 h/Mpc read.
+      const v4d a2 = if_larger_v4d(minus2, min_norm2, minus2, min_norm2);
+      const v4d b2 = if_larger_v4d(plus2, min_norm2, plus2, min_norm2);
       plus.minus2[j]  = minus2;
       plus.plus2[j]   = plus2;
       plus.P_minus[j] = linear_spectrum_v4d(table,
@@ -2668,9 +2677,11 @@ static int pmm_buckets(
     status = integrate(&f, &rounds, logk, P_k, log(request->lambda),
                        options->epsrel, epsabs, result, &nmissed);
     // Each result goes back to the position of its wavenumber in the
-    // request.
-    for (int j=0; j<f.n; j++) {
-      results[order[first[b] + j]] = result[j];
+    // request only when integrate succeeded.
+    if (CUDEFT_OK == status) {
+      for (int j=0; j<f.n; j++) {
+        results[order[first[b] + j]] = result[j];
+      }
     }
   }
   table_free(&table);

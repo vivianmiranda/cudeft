@@ -54,8 +54,8 @@ The terms
   - B-spline. A polynomial of z on each interval between two knots, nonzero
     on a few neighboring intervals only (bspline_basis).
 
-Units: k in h/Mpc, P in (Mpc/h)^3, distances in Mpc/h; only the sound
-horizon s inside eh_nowiggle is in Mpc. The coefficients of the
+Units: k in h/Mpc, P in (Mpc/h)^3, distances in Mpc/h (including the sound
+horizon sound_h in eh_nowiggle). The coefficients of the
 counterterms are pure numbers, with the pivot k_NL = 1 h/Mpc.
 """
 
@@ -96,9 +96,17 @@ COUNTERTERM_NAMES_2LOOP = (
 # numbers. It is not the scale where perturbation theory fails.
 DEFAULT_K_NL = 1.0
 
-# The defaults of the damping scale Sigma^2 (ir_damping_sigma2).
+# The defaults of the damping scale Sigma^2 (ir_damping_sigma2), the
+# no-wiggle smoothstep blend band (nowiggle_spectrum), and the small-x
+# spherical Bessel Taylor switches.
 DEFAULT_IR_KS = 0.20     # k_IR [h/Mpc]: Sigma^2 integrates q < k_IR
 DEFAULT_R_BAO_H = 105.0  # r_BAO [Mpc/h], the scale of the BAO peak
+NOWIGGLE_BAND_KMIN = 0.003   # lower edge of P_nw blend band [h/Mpc]
+NOWIGGLE_BAND_KMAX = 1.0     # upper edge of P_nw blend band [h/Mpc]
+NOWIGGLE_RISE_KMAX = 0.020   # upper end of lower smoothstep ramp [h/Mpc]
+NOWIGGLE_FALL_KMIN = 0.420   # lower end of upper smoothstep ramp [h/Mpc]
+J0_SERIES_SWITCH = 1.0e-2    # x <= switch uses Taylor series for j_0(x)
+J2_SERIES_SWITCH = 0.1       # x <= switch uses Taylor series for j_2(x)
 
 # The default B-splines in redshift (bspline_basis): nine on [0, 4], the
 # n_B = 9 of arXiv:2603.13031. The paper places nine spline points 0.5
@@ -163,17 +171,12 @@ def eh_nowiggle(
     ratio P_lin/P_EH.
 
     Units. q of the paper takes k in h/Mpc, as here. In Gamma_eff the paper
-    writes 0.43 k s with s in Mpc, so k there is in 1/Mpc. The code
-    multiplies s (sound_h, in Mpc despite its name) by k in h/Mpc, so its
-    k*sound_h is (k s)/h with k in 1/Mpc.
-
-    The effect. The bend of Gamma_eff, at 0.43 k s = 1, lies at
-    k = 1/(0.43 s) in h/Mpc in the code, which is h times the wavenumber of
-    the bend of the paper. With the defaults of nowiggle_spectrum,
-    s = 149.9 Mpc, and the bend is at 0.0155 h/Mpc in place of
-    0.0230 h/Mpc. test_nowiggle_and_ir_damping_behavior of
-    tests/test_roman_eft_helpers.py builds its smooth spectrum with
-    eh_nowiggle itself, so it does not see this factor.
+    writes 0.43 k_phys s_phys with k_phys in 1/Mpc and s_phys in Mpc. Here k
+    is in h/Mpc, so k_phys s_phys = k (h s_phys) = k sound_h, where sound_h
+    is the sound horizon in Mpc/h. With the defaults of nowiggle_spectrum
+    (Omega_m = 0.315, Omega_b = 0.049, h = 0.674), s_phys = 149.9 Mpc,
+    sound_h = 101.0 Mpc/h, and the bend 0.43 k sound_h = 1 sits at
+    k = 0.0230 h/Mpc.
 
     Arguments:
       k_h    = wavenumbers [h/Mpc], positive, any shape.
@@ -195,11 +198,13 @@ def eh_nowiggle(
         - 0.328 * np.log(431.0 * omh2) * fb
         + 0.38 * np.log(22.3 * omh2) * fb * fb
     )
-    # s, the fit of the sound horizon, in Mpc
+    # s_phys is the Eisenstein-Hu sound horizon fit in Mpc; multiplying by h
+    # converts it to Mpc/h so that k [h/Mpc] * sound_h [Mpc/h] is dimensionless.
     sound_h = (
         44.5
         * np.log(9.83 / omh2)
         / np.sqrt(1.0 + 10.0 * ((float(omegab) * float(h) * float(h)) ** 0.75))
+        * float(h)
     )
     # Gamma_eff(k), the shape parameter
     gamma_eff = float(omegam) * float(h) * (
@@ -247,13 +252,16 @@ def nowiggle_spectrum(
          separately for even and odd n.
       5. Back. The inverse DST-I, plus the line and ln P_EH, gives ln P_nw
          on the N points.
-      6. Join. On the rows from 0.003 to 1 h/Mpc,
+      6. Join. On the rows inside [k_band_lo, k_band_hi] =
+         [max(0.003, k_lo), min(1, k_hi)] h/Mpc,
          P_nw = w P_interp + (1 - w) P_lin, with P_interp the result of step
-         5 at the rows and the weight
-           w = (1/4) [1 + tanh(ln(k/0.008)/0.25)]
-                     [1 - tanh(ln(k/0.65)/0.2)].
-         w is near 1 where the wiggles are, and small at both ends. Outside
-         these rows P_nw = P_lin.
+         5 at the rows and a C^2 quintic smoothstep weight
+         w(k) = S_5(t_lo) S_5(t_hi), S_5(t) = t^3 (10 - 15 t + 6 t^2).
+         w rises smoothly from 0 at k_band_lo to 1 at 0.02 h/Mpc, stays 1
+         across the BAO band [0.02, 0.42] h/Mpc, and falls smoothly back to
+         0 at k_band_hi. Both w and its first two derivatives vanish at the
+         band edges, so P_nw joins P_lin without a step. Outside these rows
+         P_nw = P_lin.
 
     P_EH divides P_lin in step 1 and multiplies the result in step 5. P_EH
     therefore cancels, except in the band that step 4 changes, so its four
@@ -352,19 +360,38 @@ def nowiggle_spectrum(
     # and ln P_EH gives ln P_nw on k_lin.
     log_nw_lin = idst(y_nw, type=1) + chord + np.log(p_eh_lin)
 
-    # Step 6, join. On the rows from max(0.003, k_lo) to min(1, k_hi) h/Mpc,
-    # a cubic spline in k (not in ln k) of ln P_nw gives P_interp. The weight
-    # w = w_lo w_hi mixes it with P_lin:
-    #   - w_lo rises from 4e-4 at k = 0.003 h/Mpc, through 0.5 at 0.008, to 1;
-    #   - w_hi falls from 1, through 0.5 at 0.65 h/Mpc, to 0.013 at 1 h/Mpc.
-    # Outside these rows P_nw = P_lin.
+    # Step 6, join. On the rows from k_band_lo = max(0.003, k_lo) to
+    # k_band_hi = min(1, k_hi) h/Mpc, a cubic spline in k (not in ln k) of
+    # ln P_nw gives P_interp. A C^2 quintic smoothstep S_5(t) = t^3 (10 -
+    # 15 t + 6 t^2) in ln k rises from 0 at k_band_lo to 1 at 0.02 h/Mpc and
+    # falls from 1 at 0.42 h/Mpc to 0 at k_band_hi, so P_nw meets P_lin with
+    # zero step and continuous first and second derivatives at both edges.
     p_nw = p.copy()
-    in_band = (k >= max(0.003, k_lo)) & (k <= min(1.0, k_hi))
-    if np.any(in_band):
-        p_interp = np.exp(CubicSpline(k_lin, log_nw_lin)(k[in_band]))
-        w_lo = 0.5 * (1.0 + np.tanh(np.log(k[in_band] / 0.008) / 0.25))
-        w_hi = 0.5 * (1.0 - np.tanh(np.log(k[in_band] / 0.65) / 0.20))
+    k_band_lo = max(NOWIGGLE_BAND_KMIN, k_lo)
+    k_band_hi = min(NOWIGGLE_BAND_KMAX, k_hi)
+    in_band = (k >= k_band_lo) & (k <= k_band_hi)
+    if k_band_hi > k_band_lo and np.any(in_band):
+        k_sub = k[in_band]
+        lnk_sub = np.log(k_sub)
+        lnk_band_lo = np.log(k_band_lo)
+        lnk_band_hi = np.log(k_band_hi)
+        lnk_mid = 0.5 * (lnk_band_lo + lnk_band_hi)
+        lnk_rise_hi = min(np.log(NOWIGGLE_RISE_KMAX), lnk_mid)
+        lnk_fall_lo = max(np.log(NOWIGGLE_FALL_KMIN), lnk_mid)
+        t_lo = np.clip(
+            (lnk_sub - lnk_band_lo) / max(lnk_rise_hi - lnk_band_lo, 1.0e-12),
+            0.0,
+            1.0,
+        )
+        t_hi = np.clip(
+            (lnk_band_hi - lnk_sub) / max(lnk_band_hi - lnk_fall_lo, 1.0e-12),
+            0.0,
+            1.0,
+        )
+        w_lo = (t_lo ** 3) * (10.0 - 15.0 * t_lo + 6.0 * t_lo * t_lo)
+        w_hi = (t_hi ** 3) * (10.0 - 15.0 * t_hi + 6.0 * t_hi * t_hi)
         weight = w_lo * w_hi
+        p_interp = np.exp(CubicSpline(k_lin, log_nw_lin)(k_sub))
         p_nw[in_band] = weight * p_interp + (1.0 - weight) * p[in_band]
     return p_nw
 
@@ -401,26 +428,17 @@ def ir_damping_sigma2(
     dq = q d(ln q) gives the weights w_q [h/Mpc]. Between the rows, P_nw is
     a cubic spline of ln P in ln k.
 
-    Small arguments. At x = 0, sin(x)/x divides by zero. The code uses the
-    series j_0 = 1 - x^2/6 for x <= 1e-5, and j_2 = x^2/15 - x^4/210 for
-    x <= 1e-4. safe_x puts 1 in place of a small x, so that the branch that
-    np.where does not keep divides by no zero.
-
-    The accuracy of j_2. These switches avoid the division only. The closed
-    formula of j_2 subtracts terms of size 3/x^2 that cancel to about
-    x^2/15. Its rounding error relative to j_2 is therefore of order
-    45 eps/x^4, with eps = 2.2e-16, and scatters up to about three times
-    that: up to 3e-6 near x = 0.01 and 3e-10 near x = 0.1. At x = 1e-3 it
-    is 0.6 percent, and just above the switch, at x = 1.0001e-4, the
-    formula gives exactly 0.
-
-    The default grid keeps this error harmless. q >= 1e-4 h/Mpc and
-    r_BAO = 105 Mpc/h give x >= 0.0105. There 2 j_2 is 44 percent of the
-    bracket 0.3 x^2, so the bracket has a relative error of about 5e-7 at
-    the first node, and below 7e-7 for any x from 0.0105 to 0.02. These
-    nodes add little to the integral: for a P_nw of the shape of
-    eh_nowiggle, the rounding of j_2 changes Sigma^2 by about 1e-16 of its
-    value.
+    Small arguments. At x = 0, sin(x)/x divides by zero, and the closed
+    formula for j_2(x) subtracts terms of size 3/x^2 that cancel to x^2/15.
+    To avoid catastrophic cancellation for small x, the code uses Taylor
+    series where they reach machine precision:
+      - j_0(x) = 1 - x^2/6 + x^4/120 - x^6/5040 for x <= 1e-2;
+      - j_2(x) = x^2/15 - x^4/210 + x^6/7560 - x^8/498960 + x^10/51891840
+        for x <= 0.1.
+    At x = 0.1 the omitted x^12 term of j_2 is below 1e-18 relative, and
+    above x = 0.1 the closed formula keeps at least 10 significant digits.
+    safe_x puts 1 in place of a small x so that the discarded branch of
+    np.where never divides by zero.
 
     Edge cases: q_min = max(k_h[0], 1e-4) and q_max = min(k_s, k_h[-1]). If
     q_max <= q_min the result is 0. The result is never below 0.
@@ -457,16 +475,29 @@ def ir_damping_sigma2(
     w_q = 0.5 * ln_ratio * q * w
     pq = np.exp(CubicSpline(np.log(k), np.log(p))(lnq))
 
-    # j_0(x) and j_2(x) at x = q r_BAO, with the series for small x.
+    # j_0(x) and j_2(x) at x = q r_BAO, using Taylor series for small x to
+    # prevent catastrophic cancellation in j_2(x).
     x = q * float(r_bao_h)
-    safe_x = np.where(1.0e-5 < x, x, 1.0)
-    j0 = np.where(1.0e-5 < x, np.sin(safe_x) / safe_x, 1.0 - x * x / 6.0)
-    safe_x2 = np.where(1.0e-4 < x, x, 1.0)
+    x2 = x * x
+    safe_x = np.where(J0_SERIES_SWITCH < x, x, 1.0)
+    j0_series = 1.0 - x2 / 6.0 + (x2 * x2) / 120.0 - (x2 * x2 * x2) / 5040.0
+    j0 = np.where(J0_SERIES_SWITCH < x, np.sin(safe_x) / safe_x, j0_series)
+    safe_x2 = np.where(J2_SERIES_SWITCH < x, x, 1.0)
+    j2_series = x2 * (
+        1.0 / 15.0
+        + x2 * (
+            -1.0 / 210.0
+            + x2 * (
+                1.0 / 7560.0
+                + x2 * (-1.0 / 498960.0 + x2 / 51891840.0)
+            )
+        )
+    )
     j2 = np.where(
-        1.0e-4 < x,
+        J2_SERIES_SWITCH < x,
         (3.0 / (safe_x2 ** 3) - 1.0 / safe_x2) * np.sin(safe_x2)
         - (3.0 / (safe_x2 * safe_x2)) * np.cos(safe_x2),
-        (x * x) / 15.0 - (x ** 4) / 210.0,
+        j2_series,
     )
     sigma2 = float(np.sum(pq * w_q * (1.0 - j0 + 2.0 * j2)) / (6.0 * np.pi * np.pi))
     return max(0.0, sigma2)
@@ -588,9 +619,10 @@ def bspline_basis(
 
     Outside [z_min, z_max] the code sets every B_j to 0. The basis therefore
     jumps at z_max: B_{n_b} is 1 at z_max and 0 just above it, so a sum
-    sum_j c_j B_j(z) drops from c_{n_b} to 0 there. The redshift grid of
-    cudeft_pk reaches zmax = 4.5 by default, so this jump at z = 4 lies
-    inside it.
+    sum_j c_j B_j(z) drops from c_{n_b} to 0 there. cudeft_pk defaults to
+    zmax = spline_zmax = 4.0 so this boundary lies at the top of the default
+    redshift grid; if a user sets zmax > spline_zmax, the step at spline_zmax
+    enters the redshift grid.
 
     Arguments:
       z_eval = redshifts, in any order [nz].

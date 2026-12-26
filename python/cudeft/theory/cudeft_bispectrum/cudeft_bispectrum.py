@@ -610,13 +610,8 @@ class cudeft_bispectrum(Theory):
             native_input_hash=self.native_input_hash,
         )
 
-        # dict() copies the outer dictionary and the metadata, so the two
-        # entries added here stay out of the cache of the producer. The
-        # copies are shallow: the entry native, its arrays and the
-        # background arrays are those of the cache, and a consumer must not
-        # change them.
-        baseline = dict(baseline)
-        baseline["metadata"] = dict(baseline["metadata"])
+        # prepare() returns a fresh deep copy isolated from the producer cache;
+        # add the Cobaya block metadata fields before storing in state.
         baseline["metadata"]["use_emulator"] = int(self.use_emulator)
         baseline["metadata"]["growth_k"] = float(self.growth_k)
         state["matter_bispectrum"] = baseline
@@ -630,9 +625,8 @@ class cudeft_bispectrum(Theory):
         """Return the product matter_bispectrum of the current state.
 
         Cobaya calls this method for provider.get_matter_bispectrum() of a
-        likelihood. The result is the dictionary of the state itself, not a
-        copy. Its entry native and the arrays are shared with the cache of
-        the producer, so a caller must not change them.
+        likelihood. The dictionary is isolated from the producer cache, which
+        hands out a fresh deep copy on every prepare() call.
 
         Returns:
           the dictionary with the entries native, metadata, background_z
@@ -646,8 +640,8 @@ class cudeft_bispectrum(Theory):
 
         Cobaya calls this method for
         provider.get_matter_bispectrum_background() of a likelihood. The
-        result is a new dictionary, but its two arrays are those of the
-        state and of the cache of the producer, not copies.
+        arrays belong to the current Cobaya state and are isolated from the
+        producer cache.
 
         Returns:
           dictionary {"z": background redshifts [nz_bg], "omega_m_z":

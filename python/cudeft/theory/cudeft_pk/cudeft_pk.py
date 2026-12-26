@@ -177,9 +177,8 @@ class cudeft_pk(Theory):
 
     # The counterterms: the form of delta_c(z), the B-splines in z and the
     # matrix U of the mode "pca" (one of pca_basis_file and pca_basis).
-    # In the modes "spline" and "pca" with the defaults, delta_c is 0 above
-    # spline_zmax = 4, inside the grid that reaches zmax = 4.5, so it jumps
-    # there unless the coefficients of the last B-spline are 0.
+    # Default zmax equals DEFAULT_SPLINE_ZMAX = 4.0 so the spline boundary
+    # lies at the top of the redshift grid without a step inside it.
     counterterm_mode = "constant"          # "constant", "spline" or "pca"
     n_spline = DEFAULT_SPLINE_NB           # number n_B of B-splines
     spline_zmin = DEFAULT_SPLINE_ZMIN      # first z of the B-splines
@@ -200,7 +199,7 @@ class cudeft_pk(Theory):
     k_nl = DEFAULT_K_NL                    # pivot k_NL [h/Mpc]
 
     # The grids of the block, and what it reads from the provider.
-    zmax = 4.5                             # last redshift of the grid
+    zmax = DEFAULT_SPLINE_ZMAX             # last redshift of the grid
     nz = 64                                # number of redshifts, 0 to zmax
     power_nk = 512                         # rows of the table of P_lin(k, 0)
     eval_nk = DEFAULT_EVAL_NK              # number of k of the results
@@ -302,6 +301,16 @@ class cudeft_pk(Theory):
             "kmax_boltzmann",
         )
         self.growth_k = _require_positive_real(self.growth_k, "growth_k")
+
+        # Refuse zmax > spline_zmax in spline/pca modes so the clamped B-spline
+        # boundary (where B_{n_b}(z_max) = 1 drops to 0) never sits inside the
+        # block's redshift grid and rings the cubic spline interpolator.
+        if self.counterterm_mode in ("spline", "pca") and float(self.zmax) > float(self.spline_zmax):
+            raise LoggedError(
+                self.log,
+                f"cudeft_pk: zmax ({self.zmax}) must not exceed spline_zmax "
+                f"({self.spline_zmax}) in counterterm_mode={self.counterterm_mode!r}.",
+            )
 
         # The source of U in the mode "pca": exactly one of the matrix and
         # the file. load_pca_basis reads it in EFTPowerProducer.
@@ -408,11 +417,8 @@ class cudeft_pk(Theory):
             )
         self.params = {name: None for name in self._param_names}
 
-        # What the other blocks ask for, set by must_provide. calculate
-        # writes eft_matter_power at every point, so _provide_eft_power is
-        # recorded but not read. requested_z and requested_k are the grid of
-        # baryon_suppression: z, and k in 1/Mpc.
-        self._provide_eft_power = False
+        # What the other blocks ask for, set by must_provide. requested_z
+        # and requested_k hold the grid of baryon_suppression: z, and k [1/Mpc].
         self._provide_baryon_suppression = False
         self.requested_z = np.array([], dtype=np.float64)
         self.requested_k = np.array([], dtype=np.float64)
@@ -463,10 +469,10 @@ class cudeft_pk(Theory):
 
         A block reads such a product with provider.get_result(name). Cobaya
         also counts each method get_<name> of the class as a product, so
-        eft_Pk_interpolator (get_eft_Pk_interpolator) is one as well. A
-        block reads that one only as provider.get_eft_Pk_interpolator():
-        get_result("eft_Pk_interpolator") raises a KeyError, because the
-        state has no entry of that name.
+        eft_Pk_interpolator (get_eft_Pk_interpolator) is one as well;
+        calculate also writes state["eft_Pk_interpolator"] so both
+        provider.get_eft_Pk_interpolator() and
+        provider.get_result("eft_Pk_interpolator") return the interpolator.
 
         Returns:
           the list ["eft_matter_power", "baryon_suppression"].
@@ -485,10 +491,11 @@ class cudeft_pk(Theory):
             product.
 
         For baryon_suppression the block keeps copies of the two arrays and
-        asks for the nonlinear spectrum of the provider, which S needs. A
-        second request of baryon_suppression replaces the grid of the
-        first, so two likelihoods that ask for different grids both get the
-        grid of the last request.
+        asks for the nonlinear spectrum of the provider, which S needs. If
+        multiple likelihoods request baryon_suppression:
+          - identical k grids merge the union of their requested z values;
+          - conflicting k grids raise a LoggedError rather than silently
+            overwriting the first likelihood's grid.
 
         Cobaya calls get_requirements before must_provide, so the request
         of the nonlinear spectrum goes back to Cobaya here, as a
@@ -504,12 +511,11 @@ class cudeft_pk(Theory):
 
         Raises:
           LoggedError if the options of baryon_suppression are not a dict
-          with z and k, are not 1D, or break the rules above.
+          with z and k, are not 1D, break the rules above, or conflict with
+          an earlier baryon_suppression k grid.
           ValueError if z or k is a masked array.
         """
         super().must_provide(**requirements)
-        if "eft_matter_power" in requirements or "eft_Pk_interpolator" in requirements:
-            self._provide_eft_power = True
 
         if "baryon_suppression" in requirements:
             req = requirements["baryon_suppression"]
@@ -560,10 +566,20 @@ class cudeft_pk(Theory):
                     "positive [1/Mpc].",
                 )
 
-            # Keep the grid, and ask for the nonlinear spectrum that S needs.
-            self.requested_z = z_arr.copy()
-            self.requested_k = k_arr.copy()
-            self._provide_baryon_suppression = True
+            # Merge compatible grids across multiple likelihoods; refuse
+            # conflicting k grids rather than silently overwriting the first.
+            if self._provide_baryon_suppression:
+                if not np.array_equal(self.requested_k, k_arr):
+                    raise LoggedError(
+                        self.log,
+                        "cudeft_pk received conflicting baryon_suppression "
+                        "'k' grids from multiple likelihoods.",
+                    )
+                self.requested_z = np.union1d(self.requested_z, z_arr)
+            else:
+                self.requested_z = z_arr.copy()
+                self.requested_k = k_arr.copy()
+                self._provide_baryon_suppression = True
             return {
                 "Pk_interpolator": self._pk_interpolator_requirement(
                     need_nonlinear=True,
@@ -717,9 +733,10 @@ class cudeft_pk(Theory):
             linearly in z. At a z whose upper neighbor in the grid has
             k_UV/D at or above eval_kmax, this value mixes ln A with ln S
             at eval_kmax of that neighbor.
-          - k below eval_kmin: S = 1, applied last. The spline is not
-            forced to 1 at eval_kmin, so S jumps there, from its value at
-            eval_kmin to 1.
+          - k below eval_kmin: ln S tapers linearly in ln k from its value at
+            eval_kmin to 0 at 0.1 * eval_kmin, and stays S = 1 for
+            k <= 0.1 * eval_kmin, so S joins continuously at eval_kmin with
+            no step discontinuity.
 
         Arguments:
           result       = the result of EFTPowerProducer.prepare.
@@ -764,11 +781,20 @@ class cudeft_pk(Theory):
         )
 
         # The requested k in h/Mpc, once for all rows, and ln k clipped to
-        # the grid; below_kmin marks the k that get S = 1.
+        # the grid; below_kmin tapers ln S linearly in ln k from eval_kmin
+        # down to 0 at 0.1 * eval_kmin (S = 1 for k <= 0.1 * eval_kmin).
         k_req_h = k_out / little_h
         k_min_h = float(self._eval_k_h[0])
         k_max_h = float(self._eval_k_h[-1])
         below_kmin = k_req_h < k_min_h
+        ln_k_min = float(np.log(k_min_h))
+        ln_k_taper_lo = float(np.log(0.1 * k_min_h))
+        taper_frac = np.clip(
+            (np.log(k_req_h[below_kmin]) - ln_k_taper_lo)
+            / (ln_k_min - ln_k_taper_lo),
+            0.0,
+            1.0,
+        )
         ln_k_clamped = np.log(np.clip(k_req_h, k_min_h, k_max_h))
         z_top = float(self._z_grid[-1])
         k_uv = self._producer.k_uv
@@ -779,8 +805,8 @@ class cudeft_pk(Theory):
         ln_uv_amp_z = ln_ratio_zk[:, -1]
 
         # One iteration: one requested z, a row of S at every requested k.
-        # The row comes from the spline (ln k clipped), then gets A(z) from
-        # k_UV/D(z) on, then 1 below eval_kmin.
+        # The row comes from the spline (ln k clipped), then tapers ln S to 0
+        # below eval_kmin, then gets A(z) from k_UV/D(z) on.
         suppression: dict[float, np.ndarray] = {}
         for z_val in z_out:
             z_f = float(z_val)
@@ -792,6 +818,8 @@ class cudeft_pk(Theory):
                 spline.ev(z_vec, ln_k_clamped),
                 dtype=np.float64,
             )
+            if np.any(below_kmin):
+                ln_row[below_kmin] = ln_row[below_kmin] * taper_frac
             row = np.exp(ln_row)
             if k_uv is not None:
                 d_val = float(np.interp(z_f, self._z_grid, d_z))
@@ -801,8 +829,6 @@ class cudeft_pk(Theory):
                         np.exp(np.interp(z_f, self._z_grid, ln_uv_amp_z)),
                     )
                     row[k_req_h >= k_match] = amp
-            if np.any(below_kmin):
-                row[below_kmin] = 1.0
             suppression[z_val] = row
         return suppression
 
@@ -1058,6 +1084,7 @@ class cudeft_pk(Theory):
         metadata["array_k_units"] = "h/Mpc"
         metadata["array_p_units"] = "(Mpc/h)^3"
 
+        state["eft_Pk_interpolator"] = pk_interp
         state["eft_matter_power"] = {
             "Pk_interpolator": pk_interp,
             "z": result["z"],

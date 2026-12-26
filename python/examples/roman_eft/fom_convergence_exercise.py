@@ -99,6 +99,12 @@ FISHER_STEPS = {
     "dz": 0.002,  # each photo-z shift Delta z_i
 }
 
+# Gaussian prior widths on the three extra cosmological parameters varied in
+# the w0-wa FoM convergence check (shear alone weakly constrains them).
+PRIOR_SIGMA_NS = 0.04      # prior width on n_s
+PRIOR_SIGMA_H0 = 5.0       # prior width on H_0 [km/s/Mpc]
+PRIOR_SIGMA_OMEGAB = 0.005 # prior width on Omega_b
+
 
 def _build_camb_tables(cosmo, camb_settings_obj, use_ee2=False, ee2_emu=None):
     """Run CAMB through cosmolike-core, and optionally build ln P_EE2.
@@ -245,7 +251,7 @@ def run_setting_fisher(
     ee2_emu = None
     if use_ee2:
         import euclidemu2 as ee2
-        ee2_emu = ee2.PyEuclidEmulator()
+        ee2_emu = ee2.PyEuclidEmulator() if hasattr(ee2, "get_boost2") else None
 
     def _get_camb_cached(c_dict):
         """Return the CAMB tables of a cosmology, from camb_cache if there.
@@ -357,17 +363,17 @@ def run_setting_fisher(
     f_data = w_jac.T @ w_jac
 
     # The Gaussian priors, as precisions 1/sigma^2: sigma = 0.002 on each
-    # Delta z_i and 0.005 on each m_i; with include_w0wa also 0.04 on n_s,
-    # 5 km/s/Mpc on H_0 and 0.005 on Omega_b, three parameters that cosmic
-    # shear alone barely constrains. The other parameters have flat priors.
+    # Delta z_i and 0.005 on each m_i; with include_w0wa also PRIOR_SIGMA_NS
+    # on n_s, PRIOR_SIGMA_H0 on H_0 and PRIOR_SIGMA_OMEGAB on Omega_b, three
+    # parameters that cosmic shear alone barely constrains.
     prior_diag_full = np.zeros(npar, dtype=np.float64)
     for ib in range(ROMAN_NSOURCE):
         prior_diag_full[param_names.index(f"dz_{ib + 1}")] = 1.0 / (ROMAN_SIGMA_DZ ** 2)
         prior_diag_full[param_names.index(f"m_{ib + 1}")] = 1.0 / (ROMAN_SIGMA_M ** 2)
     if include_w0wa:
-        prior_diag_full[param_names.index("ns")] = 1.0 / (0.04 ** 2)
-        prior_diag_full[param_names.index("H0")] = 1.0 / (5.0 ** 2)
-        prior_diag_full[param_names.index("omegab")] = 1.0 / (0.005 ** 2)
+        prior_diag_full[param_names.index("ns")] = 1.0 / (PRIOR_SIGMA_NS ** 2)
+        prior_diag_full[param_names.index("H0")] = 1.0 / (PRIOR_SIGMA_H0 ** 2)
+        prior_diag_full[param_names.index("omegab")] = 1.0 / (PRIOR_SIGMA_OMEGAB ** 2)
 
     # 5. The FoM of (Omega_m, A_s) uses the LCDM block of F: A_s, Omega_m and
     # the nuisance parameters, the free parameters of the paper. Taking the
@@ -429,7 +435,7 @@ def main():
       None.
     """
     parser = argparse.ArgumentParser(
-        description="Verify Eq. (86) / Table 16 FoM convergence for Roman cosmic shear."
+        description="Verify Fisher FoM derivative-noise convergence for Roman cosmic shear."
     )
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--cov-cache", default="roman_shear_cov.npz")
@@ -439,7 +445,7 @@ def main():
         type=int,
         default=0,
         choices=(0, 1),
-        help="0 = FKEM non-Limber below lmax_nonlimber (roman_real default), 1 = Limber.",
+        help="0 = FKEM non-Limber below lmax_nonlimber (default), 1 = Limber.",
     )
     parser.add_argument(
         "--use-ee2",
@@ -447,6 +453,15 @@ def main():
         help="Use EuclidEmulator2 instead of HMCode2020 (LambdaCDM Om, As only).",
     )
     args = parser.parse_args()
+
+    # Refuse silent fallback if --use-ee2 was requested without euclidemu2.
+    if args.use_ee2 and not has_euclidemu2():
+        raise RuntimeError(
+            "euclidemu2 is required when --use-ee2 is specified "
+            "(no silent fallback to HMCode2020)."
+        )
+    use_ee2 = bool(args.use_ee2)
+    include_w0wa = not use_ee2
 
     # The sources, the covariance (the cache path as given, relative to the
     # working folder) and its lower Cholesky factor L.
@@ -458,12 +473,6 @@ def main():
     )
     cov = cov_data["covariance"]
     chol_l = np.linalg.cholesky(cov)
-
-    # --use-ee2 acts only if euclidemu2 is installed; else the script uses
-    # HMCode2020 without a message, and the JSON records use_ee2 = false.
-    # With EE2 only the FoM of (Omega_m, A_s) is computed.
-    use_ee2 = bool(args.use_ee2 and has_euclidemu2())
-    include_w0wa = not use_ee2
 
     # The configurations: (label, named setting, CAMB overrides, CosmoLike
     # overrides, step scale). refined_boost3, the reference, is fisher with
@@ -497,7 +506,7 @@ def main():
     # eq86_fom_diagnostic (its docstring explains the labels).
     results = []
     camb_cache = {}
-    print("=== Roman Cosmic Shear FoM Convergence Exercise (Eq. 86 & Table 16) ===", flush=True)
+    print("=== Roman Cosmic Shear FoM Derivative-Noise Convergence Exercise ===", flush=True)
     for label, preset, camb_ov, cl_ov, sscale in configs:
         res = run_setting_fisher(
             label=label,

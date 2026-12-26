@@ -70,6 +70,16 @@
 #define WARPS_PER_BLOCK (THREADS_PER_BLOCK/WARP)  // 4
 #define WHOLE_WARP 0xffffffffu         // mask of all threads of a warp
 
+// Bucket kernels load one wavenumber per thread of the first CUDEFT_MAX_BATCH_K
+// threads of a block, so CUDEFT_MAX_BATCH_K must not exceed THREADS_PER_BLOCK.
+#ifdef __cplusplus
+static_assert(CUDEFT_MAX_BATCH_K <= THREADS_PER_BLOCK,
+              "CUDEFT_MAX_BATCH_K must not exceed THREADS_PER_BLOCK");
+#else
+_Static_assert(CUDEFT_MAX_BATCH_K <= THREADS_PER_BLOCK,
+               "CUDEFT_MAX_BATCH_K must not exceed THREADS_PER_BLOCK");
+#endif
+
 // Triangles of one launch. A launch of the bispectrum has one row of blocks
 // for each slot: an active triangle and one of its CUDEFT_NREP = 16
 // replicates. CUDA allows at most 65535 blocks on this axis (blockIdx.y),

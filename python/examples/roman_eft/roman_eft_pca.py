@@ -276,11 +276,12 @@ def compute_cosmo_eft_bundle(
 
     The points of the A_s stencil. At fixed other parameters, P_L is
     proportional to A_s. With precomputed_base, the bundle of the fiducial
-    model, the function therefore scales the fiducial results instead of
+    model, the function checks that every cosmology parameter other than
+    As_1e9, as well as lambda_cutoff and use_ir_resummation, matches
+    precomputed_base, and then scales the fiducial results instead of
     calling cudeft: P_nw and Sigma^2 by r = A_s/A_s,fid, the one loop and
-    quad by r^2, and the two loops by r^3. It does not check that only A_s
-    differs from precomputed_base["cosmo"]. CAMB, EE2 and the background fit
-    still run at the new A_s.
+    quad by r^2, and the two loops by r^3. CAMB, EE2 and the background
+    fit still run at the new A_s.
 
     Arguments:
       cosmo              = cosmology dictionary, as ROMAN_FIDUCIAL_COSMO.
@@ -368,7 +369,8 @@ def compute_cosmo_eft_bundle(
     # 2. The DMO reference [nz, nk]: EuclidEmulator2, or HMCode2020 if
     # ee2_emu is None.
     if ee2_emu is not None:
-        boost_ee2 = compute_ee2_boost(cosmo, k_2d, z_2d, emulator=ee2_emu)
+        emu_obj = None if isinstance(ee2_emu, bool) else ee2_emu
+        boost_ee2 = compute_ee2_boost(cosmo, k_2d, z_2d, emulator=emu_obj)
         p_ee2_zk = p_lin_zk * boost_ee2
     else:
         p_ee2_zk = np.ascontiguousarray(
@@ -393,10 +395,35 @@ def compute_cosmo_eft_bundle(
     lnk_2d = np.log(k_2d)
 
     # A point of the A_s stencil scales the fiducial results by powers of
-    # r = as_ratio (docstring); every other cosmology computes P_nw,
-    # Sigma^2(0) and the loops.
+    # r = as_ratio (docstring); verify that only As_1e9 changed and that
+    # lambda_cutoff and use_ir_resummation match before reusing the base.
     if precomputed_base is not None:
-        as_ratio = float(cosmo["As_1e9"]) / float(precomputed_base["cosmo"]["As_1e9"])
+        base_cosmo = precomputed_base["cosmo"]
+        all_keys = set(cosmo.keys()) | set(base_cosmo.keys())
+        for key in sorted(all_keys):
+            if "As_1e9" == key:
+                continue
+            val_new = float(cosmo.get(key, 0.0 if key in ("mnu", "wa") else -1.0 if "w" == key else np.nan))
+            val_base = float(base_cosmo.get(key, 0.0 if key in ("mnu", "wa") else -1.0 if "w" == key else np.nan))
+            if not np.isclose(val_new, val_base, rtol=0.0, atol=1.0e-12):
+                raise ValueError(
+                    f"precomputed_base requires identical cosmology except As_1e9 "
+                    f"(mismatch in {key!r}: {val_new} vs {val_base})."
+                )
+        if bool(use_ir_resummation) != bool(precomputed_base.get("use_ir_resummation", use_ir_resummation)):
+            raise ValueError(
+                "precomputed_base use_ir_resummation does not match the requested value."
+            )
+        if not np.isclose(
+            float(lambda_cutoff),
+            float(precomputed_base.get("lambda_cutoff", lambda_cutoff)),
+            rtol=0.0,
+            atol=1.0e-12,
+        ):
+            raise ValueError(
+                "precomputed_base lambda_cutoff does not match the requested value."
+            )
+        as_ratio = float(cosmo["As_1e9"]) / float(base_cosmo["As_1e9"])
         p_nw0 = precomputed_base["p_nw0"] * as_ratio
         sigma2_0 = precomputed_base["sigma2_0"] * as_ratio
         loop_full = {
@@ -466,20 +493,21 @@ def compute_cosmo_eft_bundle(
                 loop_nw[term] = loop_full[term].copy()
 
     # Carry each loop term onto k_2d as a ratio to P_L (_interp_loop).
-    def _interp_loop(arr_loop):
+    def _interp_loop(arr_loop, low_k_power: int = 2):
         """Carry one loop term from k_loop onto k_2d, as a ratio to P_L.
 
         P_L at k_loop comes from P_L(k, 0) of the tables, interpolated
         linearly in ln P against ln k. A cubic spline in ln k interpolates
         the ratio X/P_L, which is then multiplied by P_L of the tables.
         Outside k_loop:
-          - below 1e-3 h/Mpc, the code continues the ratio as
-            ratio(k_loop[0]) (k/k_loop[0])^2, the same power for every
-            term, so the loops vanish smoothly as k -> 0;
+          - below 1e-3 h/Mpc, the ratio continues as
+            ratio(k_loop[0]) (k/k_loop[0])^low_k_power, with power 2 for
+            one-loop and quad terms and power 4 for the two-loop term;
           - above 6 h/Mpc, the ratio keeps its last value.
 
         Arguments:
-          arr_loop = one loop term at k_loop, z = 0 [96] [(Mpc/h)^3].
+          arr_loop    = one loop term at k_loop, z = 0 [96] [(Mpc/h)^3].
+          low_k_power = asymptotic power of X/P_L as k -> 0 (2 or 4).
 
         Returns:
           float64 array [nk]: the term on k_2d at z = 0 [(Mpc/h)^3].
@@ -489,22 +517,20 @@ def compute_cosmo_eft_bundle(
         ratio_loop = arr_loop / p_lin_on_loop
         in_rng = (k_2d >= k_loop[0]) & (k_2d <= k_loop[-1])
         out[in_rng] = CubicSpline(lnk_loop, ratio_loop)(lnk_2d[in_rng]) * p_lin0[in_rng]
-        # Low-k tail: below k_loop[0] the code continues the ratio X/P_L as
-        # k^2, the same power for every term. High-k tail: the last ratio.
         low = k_2d < k_loop[0]
         if np.any(low):
-            out[low] = ratio_loop[0] * ((k_2d[low] / k_loop[0]) ** 2) * p_lin0[low]
+            out[low] = ratio_loop[0] * ((k_2d[low] / k_loop[0]) ** low_k_power) * p_lin0[low]
         high = k_2d > k_loop[-1]
         if np.any(high):
             out[high] = ratio_loop[-1] * p_lin0[high]
         return out
 
-    p1_f0 = _interp_loop(loop_full["1"])
-    p1_n0 = _interp_loop(loop_nw["1"])
-    pq_f0 = _interp_loop(loop_full["quad"])
-    pq_n0 = _interp_loop(loop_nw["quad"])
-    p2_f0 = _interp_loop(loop_full["2"])
-    p2_n0 = _interp_loop(loop_nw["2"])
+    p1_f0 = _interp_loop(loop_full["1"], low_k_power=2)
+    p1_n0 = _interp_loop(loop_nw["1"], low_k_power=2)
+    pq_f0 = _interp_loop(loop_full["quad"], low_k_power=2)
+    pq_n0 = _interp_loop(loop_nw["quad"], low_k_power=2)
+    p2_f0 = _interp_loop(loop_full["2"], low_k_power=4)
+    p2_n0 = _interp_loop(loop_nw["2"], low_k_power=4)
 
     # 5. The redshift-evolved IR-resummed pieces [nz, nk]. Each loop term
     # scales as D(z)^4 (one loop, quad) or D(z)^6 (two loops), the
@@ -585,6 +611,8 @@ def compute_cosmo_eft_bundle(
 
     return {
         "cosmo": dict(cosmo),
+        "lambda_cutoff": float(lambda_cutoff),
+        "use_ir_resummation": bool(use_ir_resummation),
         "tables": tables,
         "k_2d": k_2d,
         "z_2d": z_2d,
@@ -628,8 +656,8 @@ def build_eft_lnp_kz(
     python/cudeft/theory/README.md, sections The EFT matter power spectrum
     and counterterms and The UV completion, gives the formulas.
 
-    A value of P at or below zero has no logarithm. The function then
-    floors every such value at 1e-30 (Mpc/h)^3, without a message.
+    A non-positive or non-finite P_EFT value has no real logarithm and
+    raises ValueError immediately rather than being floored silently.
 
     Arguments:
       bundle     = dictionary of compute_cosmo_eft_bundle.
@@ -643,9 +671,11 @@ def build_eft_lnp_kz(
       grid of bundle["tables"].
 
     Raises:
-      ValueError for a loop_order other than 1 or 2.
+      ValueError for a loop_order other than 1 or 2, or if P_EFT becomes
+      non-finite or non-positive at any (z, k).
     """
     k_2d = bundle["k_2d"]
+    z_2d = bundle["z_2d"]
     d_z = bundle["d_z"]
     p_ee2 = bundle["p_ee2_zk"]
 
@@ -670,10 +700,13 @@ def build_eft_lnp_kz(
         raise ValueError(f"loop_order must be 1 or 2, got {loop_order!r}")
 
     p_uv_done = apply_uv_completion(k_2d, p_eft, p_ee2, float(k_uv) / d_z)
-    # A value at or below zero has no logarithm: np.maximum floors it at
-    # 1e-30 (Mpc/h)^3. No message reports that the floor acted.
-    if np.any(0.0 >= p_uv_done):
-        p_uv_done = np.maximum(p_uv_done, 1.0e-30)
+    if not np.all(np.isfinite(p_uv_done)) or np.any(0.0 >= p_uv_done):
+        min_idx = np.unravel_index(int(np.argmin(p_uv_done)), p_uv_done.shape)
+        raise ValueError(
+            f"build_eft_lnp_kz: non-positive or non-finite P_EFT "
+            f"(min = {float(p_uv_done[min_idx]):.4e} (Mpc/h)^3 at "
+            f"z = {float(z_2d[min_idx[0]]):.3f}, k = {float(k_2d[min_idx[1]]):.4f} h/Mpc)."
+        )
     return np.ascontiguousarray(np.log(p_uv_done).T, dtype=np.float64)
 
 
@@ -917,10 +950,10 @@ def plot_chi2_fig7(chi2_table: dict, k_uv_grid: np.ndarray, out_path: Path):
             ax.tick_params(labelsize=11)
 
     model_handles = [
-        Line2D([0], [0], color=col_ee2, lw=2.2, label="EE2"),
-        Line2D([0], [0], color=col_lin, lw=1.5, label="Linear"),
-        Line2D([0], [0], color=col_1l, lw=1.8, label="One-Loop"),
-        Line2D([0], [0], color=col_2l, lw=2.8, label="Two-Loop"),
+        Line2D([0], [0], color=col_ee2, lw=2.0, label="EE2"),
+        Line2D([0], [0], color=col_lin, lw=1.3, label="Linear"),
+        Line2D([0], [0], color=col_1l, lw=1.5, label="One-Loop"),
+        Line2D([0], [0], color=col_2l, lw=2.4, label="Two-Loop"),
     ]
     pc_handles = [
         Line2D([0], [0], color="black", lw=1.6, ls="--", label="0 PCs"),
@@ -1017,16 +1050,13 @@ def main():
     #                         then calls it three times instead of six;
     #   --allsims-hdf5      = an HDF5 file with the tables of S, read in
     #                         place of the tables of cosmolike-core;
-    #   --cov-cache         = the covariance cache. A relative path is read
-    #                         and written inside --out-dir (main joins it to
-    #                         out_dir); an absolute path is used as given.
-    #                         fom_convergence_exercise.py reads a relative
-    #                         path from the working folder, so an absolute
-    #                         path lets both scripts share one file;
+    #   --cov-cache         = the covariance cache, read and written at the
+    #                         path as given (matching fom_convergence_exercise.py
+    #                         so both scripts can share the same cache path);
     #   --out-dir           = folder of the results and figures;
     #   --no-plot           = no figures.
     parser = argparse.ArgumentParser(
-        description="Reproduce Roman 2-loop EFT PCA, Fig. 5, and Fig. 7 via pip cosmolike-core."
+        description="Run Roman 2-loop EFT PCA forecast, scale cuts, and chi^2 scan via pip cosmolike-core."
     )
     parser.add_argument("--device", default="auto", choices=("auto", "cpu", "gpu"))
     parser.add_argument("--threads", type=int, default=8)
@@ -1034,8 +1064,13 @@ def main():
     parser.add_argument("--adopt-limber-ss", type=int, default=1, choices=(0, 1))
     parser.add_argument("--lambda-cutoff", type=float, default=50.0)
     parser.add_argument("--no-ir-resummation", action="store_true")
+    parser.add_argument(
+        "--reference",
+        default="ee2",
+        choices=("ee2", "hmcode"),
+        help="Dark-matter-only reference spectrum: 'ee2' (EuclidEmulator2, default) or 'hmcode' (HMCode2020).",
+    )
     parser.add_argument("--allsims-hdf5", default=None)
-    # A relative --cov-cache lies inside --out-dir (see the list above).
     parser.add_argument("--cov-cache", default="roman_shear_cov.npz")
     parser.add_argument("--out-dir", default="roman_eft_output")
     parser.add_argument("--no-plot", action="store_true")
@@ -1046,31 +1081,32 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     use_ir = not args.no_ir_resummation
 
+    # Validate dark-matter-only reference upfront (refuse silent fallback).
+    ee2_emu = None
+    if "ee2" == args.reference:
+        if not has_euclidemu2():
+            raise RuntimeError(
+                "euclidemu2 is required for --reference ee2; install euclidemu2 "
+                "or pass --reference hmcode explicitly."
+            )
+        import euclidemu2 as ee2
+        ee2_emu = ee2.PyEuclidEmulator() if hasattr(ee2, "get_boost2") else True
+        print("Using EuclidEmulator2 (EE2) as dark-matter-only reference.", flush=True)
+    else:
+        print("Using HMCode2020 as dark-matter-only reference (--reference hmcode).", flush=True)
+
     import cosmolike_core as cl
 
     # --- STAGE 1. THE SOURCES AND THE COVARIANCE ---
-    # The covariance cache: a relative --cov-cache is joined to out_dir.
+    # The covariance cache is used directly at the path given by --cov-cache.
     nz = build_roman_source_nz()
     cov_cache = Path(args.cov_cache)
-    if not cov_cache.is_absolute():
-        cov_cache = out_dir / cov_cache
     cov_data = compute_roman_shear_covariance(
         threads=args.threads, nz_centers=nz, cache_path=cov_cache,
     )
     cov_full = cov_data["covariance"]
 
     # --- STAGE 2. THE SPECTRA OF THE FIDUCIAL MODEL AND OF THE STENCILS ---
-    # The DMO reference: EE2 if euclidemu2 is installed, else the HMCode2020
-    # spectrum of CAMB (ee2_emu = None). A euclidemu2 without get_boost2
-    # passes the test and then stops the script with AttributeError
-    # (has_euclidemu2). camb_cfg is the CAMB part of the named setting.
-    ee2_emu = None
-    if has_euclidemu2():
-        import euclidemu2 as ee2
-        ee2_emu = ee2.PyEuclidEmulator()
-        print("Using EuclidEmulator2 (EE2) as dark-matter-only reference.", flush=True)
-    else:
-        print("WARNING: euclidemu2 not installed; falling back to HMCode2020 reference.", flush=True)
 
     camb_cfg = cl.camb_settings(args.settings)
     print(
@@ -1145,7 +1181,7 @@ def main():
     # without euclidemu2), in the layout [nk, nz] of CosmoLike. The loop
     # prints the number of kept entries at each k_UV (the lines "Unmasked
     # entries alpha=...").
-    print("Computing UV-IR scale cuts (Fig. 5)...", flush=True)
+    print("Computing UV-IR scale cuts...", flush=True)
     ln_p_ee2_fid_kz = np.ascontiguousarray(np.log(fid_bundle["p_ee2_zk"]).T, dtype=np.float64)
     sc_res = compute_uv_ir_scalecuts(
         cosmo=ROMAN_FIDUCIAL_COSMO,
@@ -1395,7 +1431,7 @@ def main():
     # where both alphas keep fewer than 12 entries. "Eq. (86)" in the
     # printed line names the noise test of eq86_fom_diagnostic (its
     # docstring explains the label).
-    print("Scanning k_UV for 1-loop and 2-loop EFT PCA, Eq. (86) check, and Fig. 7 chi^2...", flush=True)
+    print("Scanning k_UV for 1-loop and 2-loop EFT PCA, FoM noise check, and chi^2...", flush=True)
     for ik, k_uv in enumerate(DEFAULT_K_UV_GRID):
         if float(k_uv) < 0.149:
             continue
@@ -1538,13 +1574,16 @@ def main():
                 # variance. Row s of gamma_sims is gamma_s = U^T dc^B_s of
                 # simulation s, and the prior variance of amplitude i is 5
                 # times the mean of gamma_{s,i}^2 over the 11 simulations.
-                #
-                # The floor 1e-12 keeps the precision 1/var finite if every
-                # simulation gives 0. The Jacobian column of amplitude
-                # gamma_i is J_ct u_i.
+                # Every retained PC must have positive empirical variance.
                 gamma_sims = h_shifts @ u_pca  # (n_sims, n_spl)
                 var_gamma = np.mean(gamma_sims ** 2, axis=0)
-                prior_var_gamma = np.maximum(5.0 * var_gamma, 1.0e-12)
+                prior_var_gamma = 5.0 * var_gamma
+                max_npc = max(NPC_LIST)
+                if 0 < max_npc and np.any(0.0 >= prior_var_gamma[:max_npc]):
+                    raise ValueError(
+                        f"Non-positive empirical PC prior variance for loop_order={loop_order}, "
+                        f"alpha={alpha}, k_uv={k_uv}."
+                    )
                 jac_pc_all = jac_ct @ u_pca  # (1080, n_spl)
 
                 # One iteration: one N_PC. With N_PC = 0 the model has the 20
@@ -1602,10 +1641,8 @@ def main():
         )
 
     # --- STAGE 7. THE RESULTS ---
-    # The noise tests of the figure of merit at k_UV = 0.50 h/Mpc. "Eq. (86)"
-    # and "Table 16" in the printed title name the noise test of
-    # eq86_fom_diagnostic (its docstring explains the labels).
-    print("\n=== Eq. (86) / Table 16 FoM Convergence at k_UV = 0.50 h/Mpc ===", flush=True)
+    # The FoM derivative-noise convergence checks at k_UV = 0.50 h/Mpc.
+    print("\n=== FoM Derivative-Noise Convergence at k_UV = 0.50 h/Mpc ===", flush=True)
     for tag, diag in eq86_out.items():
         print(
             f"  {tag:24s} | FoM(Om,As)={diag['fom']:8.2f} | "

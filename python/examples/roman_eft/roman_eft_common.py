@@ -95,6 +95,8 @@ arcminutes, survey area in deg^2, densities in arcmin^-2.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from pathlib import Path
 
@@ -273,21 +275,23 @@ def nz_left_edges(nz_centers: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 def has_euclidemu2() -> bool:
-    """Tell whether the package euclidemu2 (EuclidEmulator2) is installed.
+    """Tell whether EuclidEmulator2 is installed with a usable boost API.
 
-    The test is the import only. A euclidemu2 without get_boost2 imports,
-    and compute_ee2_boost then raises AttributeError. The README section
-    Prerequisites and standalone pip setup says that the package of PyPI is
-    such a version.
+    Supports both Cocoa's euclidemu2 fork (get_boost2) and the upstream
+    PyPI package (get_boost).
 
     Returns:
-      True if "import euclidemu2" succeeds, else False.
+      True if euclidemu2 imports and exposes get_boost2 or get_boost,
+      else False.
     """
     try:
-        import euclidemu2  # noqa: F401
+        import euclidemu2 as ee2
     except ImportError:
         return False
-    return True
+    return bool(
+        callable(getattr(ee2, "get_boost2", None))
+        or callable(getattr(ee2, "get_boost", None))
+    )
 
 
 def compute_ee2_boost(
@@ -310,28 +314,38 @@ def compute_ee2_boost(
         samples in log10 k;
       - at z >= 10, B = 1.
 
+    Both Cocoa's euclidemu2 fork (get_boost2 with a reusable PyEuclidEmulator)
+    and the upstream PyPI euclidemu2 package (get_boost returning a dict or
+    2D array) are supported.
+
     Arguments:
       cosmo    = cosmology dictionary with As_1e9 (10^9 A_s), omegam, omegab,
                  H0 [km/s/Mpc] and ns, and optionally mnu [eV], w and wa
                  (defaults 0, -1 and 0).
       k_h      = wavenumbers [h/Mpc] [nk], positive.
       z_grid   = redshifts [nz], 0 or larger.
-      emulator = a euclidemu2.PyEuclidEmulator to reuse, or None to build
-                 one.
+      emulator = a euclidemu2.PyEuclidEmulator to reuse (used when get_boost2
+                 is available), or None.
 
     Returns:
       float64 array [nz, nk] of the boost B, positive.
 
     Raises:
       ModuleNotFoundError without euclidemu2; AttributeError if the
-      installed euclidemu2 lacks get_boost2 (has_euclidemu2); and ValueError
-      from euclidemu2 for a cosmology outside its range (for example
-      Omega_m outside [0.24, 0.40] or 10^9 A_s outside [1.7, 2.5]).
+      installed euclidemu2 provides neither get_boost2 nor get_boost; and
+      ValueError from euclidemu2 for a cosmology outside its range (for
+      example Omega_m outside [0.24, 0.40] or 10^9 A_s outside [1.7, 2.5]).
     """
     import euclidemu2 as ee2
     from scipy.interpolate import interp1d
 
-    if emulator is None:
+    use_boost2 = callable(getattr(ee2, "get_boost2", None))
+    use_boost1 = callable(getattr(ee2, "get_boost", None))
+    if not use_boost2 and not use_boost1:
+        raise AttributeError(
+            "Installed euclidemu2 exposes neither get_boost2 nor get_boost."
+        )
+    if use_boost2 and emulator is None:
         emulator = ee2.PyEuclidEmulator()
 
     k = np.asarray(k_h, dtype=np.float64)
@@ -351,20 +365,32 @@ def compute_ee2_boost(
     ln_boost = np.zeros((z.size, k.size), dtype=np.float64)
     below_10 = z < 10.0
     if np.any(below_10):
-        # get_boost2 returns the wavenumbers k_bt and B, one row per
-        # redshift and k along axis 1. interp1d along axis 1, with
-        # fill_value="extrapolate", continues the two end segments; the
-        # columns below 8.73e-3 h/Mpc are then set to ln B = 0.
+        z_sub = z[below_10]
         k_ee2_req = 10.0 ** np.linspace(-2.0589, 0.973, 512)
-        k_bt, bt_raw = ee2.get_boost2(
-            params,
-            z[below_10],
-            emulator,
-            k_ee2_req,
-        )
-        bt = np.asarray(bt_raw, dtype=np.float64)
+        if use_boost2:
+            k_bt, bt_raw = ee2.get_boost2(
+                params,
+                z_sub,
+                emulator,
+                k_ee2_req,
+            )
+        else:
+            k_bt, bt_raw = ee2.get_boost(
+                params,
+                z_sub,
+                k_ee2_req,
+            )
+        k_bt_arr = np.asarray(k_bt, dtype=np.float64)
+        if isinstance(bt_raw, dict):
+            bt = np.vstack(
+                [np.asarray(bt_raw[i], dtype=np.float64) for i in range(z_sub.size)]
+            )
+        else:
+            bt = np.asarray(bt_raw, dtype=np.float64)
+            if 1 == bt.ndim:
+                bt = bt[None, :]
         interp_ln = interp1d(
-            np.log10(k_bt),
+            np.log10(k_bt_arr),
             np.log(bt),
             axis=1,
             kind="linear",
@@ -461,10 +487,13 @@ def compute_roman_shear_covariance(
     in ln theta on [2.5, 250] arcmin. The covariance has no intrinsic
     alignments (a_1 = 0), unlike the model vectors of the fits.
 
-    The cache. If cache_path names a file, the function returns its arrays
-    and computes nothing. It does not check how the file was made: delete
-    the file after a change of the survey or of the fiducial model.
-    Otherwise it computes the covariance and, with cache_path, writes it.
+    The cache. A SHA-256 fingerprint of the survey constants, cosmology and
+    source n(z) is saved inside cache_path under key "cache_meta_sha256". If
+    cache_path already exists, the function verifies that its fingerprint
+    matches the requested configuration before loading; a missing or
+    mismatched fingerprint raises ValueError rather than silently returning
+    a stale covariance. Otherwise it computes the covariance and, with
+    cache_path, writes it.
 
     Side effects: when it computes, it starts a new native model
     (cl.initialize) and leaves its own 3x2pt survey there (see Terms), with
@@ -486,27 +515,57 @@ def compute_roman_shear_covariance(
         gaussian, ssc, cng [1080, 1080] = the three terms;
         theta_edges_arcmin [16]         = angular bin edges [arcmin];
         theta_arcmin       [15]         = area-weighted bin centers [arcmin];
-        source_nz          [400, 9]     = the n(z) table.
+        source_nz          [400, 9]     = the n(z) table;
+        cache_meta_sha256  [scalar str] = configuration SHA-256 digest.
       Rows and columns follow the order of the shear vector
       (RomanShearEngine).
 
     Raises:
+      ValueError if an existing cache file lacks a matching metadata digest.
       RuntimeError if the forecast does not give 1080 shear entries.
     """
-    # The cache: np.load of a .npz file gives one array per key.
+    cdict = dict(ROMAN_FIDUCIAL_COSMO if cosmo is None else cosmo)
+    cdict["mnu"] = 0.0
+    nz = build_roman_source_nz() if nz_centers is None else np.ascontiguousarray(nz_centers, dtype=np.float64)
+
+    meta_payload = {
+        "cosmo": {k: float(v) for k, v in sorted(cdict.items())},
+        "area_deg2": float(ROMAN_AREA_DEG2),
+        "sigma_e": float(ROMAN_SIGMA_E),
+        "source_density_arcmin2": float(ROMAN_SOURCE_DENSITY_ARCMIN2),
+        "nsource": int(ROMAN_NSOURCE),
+        "ntheta": int(ROMAN_NTHETA),
+        "theta_min_arcmin": float(ROMAN_THETA_MIN_ARCMIN),
+        "theta_max_arcmin": float(ROMAN_THETA_MAX_ARCMIN),
+        "nz_shape": list(nz.shape),
+        "nz_sha256": hashlib.sha256(nz.tobytes(order="C")).hexdigest(),
+    }
+    expected_sha = hashlib.sha256(
+        json.dumps(meta_payload, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+    # The cache: verify metadata digest before accepting cached arrays.
     if cache_path is not None and Path(cache_path).is_file():
-        loaded = np.load(cache_path)
-        return {k: loaded[k] for k in loaded.files}
+        with np.load(cache_path) as loaded:
+            if "cache_meta_sha256" not in loaded.files:
+                raise ValueError(
+                    f"Covariance cache {cache_path} lacks configuration metadata "
+                    "(cache_meta_sha256); remove it or choose a new --cov-cache path."
+                )
+            cached_sha = str(loaded["cache_meta_sha256"].item())
+            if expected_sha != cached_sha:
+                raise ValueError(
+                    f"Covariance cache {cache_path} does not match the current "
+                    f"cosmology/survey settings (cached {cached_sha[:12]} vs "
+                    f"expected {expected_sha[:12]}); remove it or pass a new "
+                    "--cov-cache path."
+                )
+            return {k: loaded[k] for k in loaded.files}
 
     import cosmolike_core as cl
     from cosmolike_notebook_utils.covariance.forecast import compute_forecast
 
-    # The inputs. compute_forecast refuses a nonzero mnu: its halo model
-    # assumes massless neutrinos. np.geomspace gives the 16 edges of the
-    # angular bins, evenly spaced in ln theta.
-    cdict = dict(ROMAN_FIDUCIAL_COSMO if cosmo is None else cosmo)
-    cdict["mnu"] = 0.0
-    nz = build_roman_source_nz() if nz_centers is None else np.asarray(nz_centers, dtype=np.float64)
+    # np.geomspace gives the 16 edges of the angular bins, evenly spaced in ln theta.
     theta_edges = np.geomspace(
         ROMAN_THETA_MIN_ARCMIN,
         ROMAN_THETA_MAX_ARCMIN,
@@ -647,9 +706,12 @@ def compute_roman_shear_covariance(
         "theta_edges_arcmin": theta_edges,
         "theta_arcmin": theta_arcmin,
         "source_nz": nz,
+        "cache_meta_sha256": np.array(expected_sha),
     }
     if cache_path is not None:
-        os.makedirs(Path(cache_path).parent, exist_ok=True)
+        parent_dir = Path(cache_path).parent
+        if str(parent_dir) not in ("", "."):
+            os.makedirs(parent_dir, exist_ok=True)
         np.savez_compressed(cache_path, **out)
     return out
 

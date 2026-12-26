@@ -2067,14 +2067,21 @@ static __device__ __forceinline__ double bispectrum_value_double(
   loop_point_double point  = place_loop_point_double(triangle, sides, q2,
                                                      q*s*cphi, q*mu);
   // One iteration: side i, the spectra at |k_i - q| and |k_i + q|.
+  // Squared lengths <= SPT_MIN_NORM2 have zero kernels (SPT(length)), so
+  // skipping reads below SPT_MIN_NORM2 keeps every lookup inside the range
+  // checked by cudeft_check_bispec_request.
   #pragma unroll
   for (int i=0; i<3; i++) {
-    if (point.minus2[i] > 0.0) {
+    if (point.minus2[i] > SPT_MIN_NORM2) {
       point.P_minus[i] = linear_spectrum_double(spec,
                                                 0.5*log(point.minus2[i]));
+    } else {
+      point.P_minus[i] = 0.0;
     }
-    if (point.plus2[i] > 0.0) {
+    if (point.plus2[i] > SPT_MIN_NORM2) {
       point.P_plus[i] = linear_spectrum_double(spec, 0.5*log(point.plus2[i]));
+    } else {
+      point.P_plus[i] = 0.0;
     }
   }
   const double P_q = linear_spectrum_double(spec, lnq);

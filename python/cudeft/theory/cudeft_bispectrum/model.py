@@ -761,6 +761,44 @@ class TreeBispectrumProducer:
         self._checked_axes = self._axis_key()
         self._latest_cache = None
         self._geometry = None
+        self._cache_hits = 0
+        self._cache_misses = 0
+
+    def cache_stats(self) -> dict[str, int]:
+        """Return cache occupancy and hit/miss counters."""
+        return {
+            "entries": 0 if self._latest_cache is None else 1,
+            "hits": self._cache_hits,
+            "misses": self._cache_misses,
+        }
+
+    @staticmethod
+    def _freeze_payload(record: dict) -> dict:
+        """Copy a result dict with read-only array copies for cache storage."""
+        frozen = {}
+        for key, value in record.items():
+            if isinstance(value, np.ndarray):
+                arr = np.array(value, dtype=value.dtype, order="C", copy=True)
+                arr.setflags(write=False)
+                frozen[key] = arr
+            elif isinstance(value, dict):
+                frozen[key] = TreeBispectrumProducer._freeze_payload(value)
+            else:
+                frozen[key] = value
+        return frozen
+
+    @staticmethod
+    def _copy_payload(record: dict) -> dict:
+        """Deep-copy a cached result dict into fresh writable arrays and dicts."""
+        out = {}
+        for key, value in record.items():
+            if isinstance(value, np.ndarray):
+                out[key] = np.array(value, dtype=value.dtype, order="C", copy=True)
+            elif isinstance(value, dict):
+                out[key] = TreeBispectrumProducer._copy_payload(value)
+            else:
+                out[key] = value
+        return out
 
     def _axis_key(self) -> tuple:
         """Return a fingerprint of boost and of the four axes.
@@ -1060,18 +1098,9 @@ class TreeBispectrumProducer:
         log_pl = log_pm + dln_p
         log_ps = spec.eval_logp(logk=logk_m + logu_c)
 
-        # expm1_over_u = (e^Delta - 1)/u. Its limit at u = 0 is v times the
-        # slope at k_m, because Delta = slope ln(1 + u v), about slope u v.
-        # The check of the axes (_validated_axes) keeps u > 0, so this
-        # branch is a guard. safe_u keeps the branch that np.where does not
-        # keep from dividing by zero.
-        zero_u = 0.0 == u_c
-        safe_u = np.where(zero_u, 1.0, u_c)
-        expm1_over_u = np.where(
-            zero_u,
-            slope_m * v_c,
-            np.expm1(dln_p) / safe_u,
-        )
+        # expm1_over_u = (e^Delta - 1)/u. _validated_axes guarantees exp(logu) > 0,
+        # so u_c is strictly positive on the entire table.
+        expm1_over_u = np.expm1(dln_p) / u_c
         ml_term = f2_ml_over_u2_c * np.exp(2.0 * logu_c + log_pl - log_ps)
         bracket = (
             reg_sm_c
@@ -1254,11 +1283,9 @@ class TreeBispectrumProducer:
              slice per redshift, each from its own P_lin(k, z).
           5. The products and the metadata, which also go into the cache.
 
-        The cache. A hit returns the cached dictionary itself, not a copy.
-        A caller that writes into it, into its dictionaries or into its
-        arrays changes the result of the next hit as well. The Cobaya class
-        copies the outer dictionary and the metadata before it adds its two
-        entries.
+        The cache. Both cache hits and cache misses return fresh deep copies
+        with writable arrays, so a caller that mutates the returned dictionary
+        or its arrays never alters the cached entry.
 
         The inputs in tables, in h-units:
           k                [nk_pow] the rows of P_lin [h/Mpc];
@@ -1417,8 +1444,8 @@ class TreeBispectrumProducer:
 
         # The key: the digests of the inputs, of the four axes and of the
         # settings, as one JSON text, and native_input_hash, which changes
-        # the metadata of the result. A hit returns the cached dictionary
-        # itself, not a copy (the docstring above).
+        # the metadata of the result. A hit returns a fresh deep copy so
+        # caller mutations never alter the cached arrays or dictionaries.
         controls = {
             "growth_mode": self.growth_mode,
             "lambda_cutoff": float(self.lambda_cutoff),
@@ -1442,7 +1469,9 @@ class TreeBispectrumProducer:
         )
         latest = self._latest_cache
         if latest is not None and key == latest[0]:
-            return latest[1]
+            self._cache_hits += 1
+            return self._copy_payload(latest[1])
+        self._cache_misses += 1
 
         # --- 3. THE CHECKS OF THE INPUTS ---
         # They run after a miss only: the inputs of a hit are those of the
@@ -1574,24 +1603,36 @@ class TreeBispectrumProducer:
             )
             # The mode "evolving". One iteration: one redshift z of the
             # table. Its ln P_lin(k, z) is row row of log_p_zk if the two
-            # sets of redshifts are equal. Otherwise ln P is linear in z
-            # between the two background redshifts around z:
-            #   - np.searchsorted(bg_z, z, side="right") - 1 is the index of
-            #     the last background redshift at or below z. NumPy finds it
-            #     by a binary search, because the background redshifts need
-            #     not be evenly spaced (step 3).
-            #   - The clamp to 0 ... nz_bg - 2 keeps a pair of rows, so z at
-            #     the last background redshift takes the last interval with
-            #     weight 1.
-            # The slice then goes into its part of the flat table.
+            # sets of redshifts are equal. Otherwise ln P is interpolated
+            # linearly in z between the two bracketing background redshifts:
+            #   - when bg_z is evenly spaced (the standard Cobaya and table
+            #     case), the interval index follows by O(1) arithmetic;
+            #   - for a general strictly increasing bg_z, a single monotonic
+            #     cursor advances in O(nz_bg + nz_out) total without search.
             exact_z_match = np.array_equal(self.z, bg_z)
+            bg_dz = float(bg_z[-1] - bg_z[0]) / float(bg_z.size - 1)
+            bg_uniform = (
+                2 >= bg_z.size
+                or np.allclose(
+                    bg_z,
+                    bg_z[0] + np.arange(bg_z.size, dtype=np.float64) * bg_dz,
+                    rtol=0.0,
+                    atol=1.0e-9 * max(1.0, bg_dz),
+                )
+            )
+            cursor = 0
             for row in range(nz_out):
                 if exact_z_match:
                     log_p_slice = log_p_zk[row]
                 else:
                     z_val = float(self.z[row])
-                    idx = int(np.searchsorted(bg_z, z_val, side="right")) - 1
-                    idx = max(0, min(idx, bg_z.size - 2))
+                    if bg_uniform:
+                        idx = int(np.floor((z_val - float(bg_z[0])) / bg_dz))
+                        idx = max(0, min(idx, bg_z.size - 2))
+                    else:
+                        while cursor < bg_z.size - 2 and bg_z[cursor + 1] <= z_val:
+                            cursor += 1
+                        idx = cursor
                     weight = (z_val - bg_z[idx]) / (bg_z[idx + 1] - bg_z[idx])
                     log_p_slice = log_p_zk[idx] + weight * (
                         log_p_zk[idx + 1] - log_p_zk[idx]
@@ -1680,8 +1721,8 @@ class TreeBispectrumProducer:
             "background_z": background_z,
             "background_omega_m_z": background_omega_m_z,
         }
-        # One assignment stores the key and the result together, so the
-        # cache never pairs a key with the result of another call. The
-        # caller receives the cached dictionary itself.
-        self._latest_cache = (key, result)
-        return result
+        # Store a frozen read-only copy in the cache and return a fresh
+        # writable deep copy to the caller.
+        frozen = self._freeze_payload(result)
+        self._latest_cache = (key, frozen)
+        return self._copy_payload(frozen)

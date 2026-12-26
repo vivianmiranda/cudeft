@@ -498,13 +498,12 @@ def _check_uniform_logk(
     steps of s (1 + 9e-4) and 255 of s (1 - 9e-4), pass here; the middle
     row lies 0.23 steps from its place, so p_mm refuses the table.
 
-    __init__ applies the same rules to the wavenumbers of the results,
-    k_eval_h. The bound on |ln k| holds there too, because the engine
-    refuses such a ln k of a result as well (check_numbers of
-    source/structs.c). The even spacing is a rule of this module only:
-    p_mm takes the ln k of the results in any order and spacing, and no
-    later step that reads k_eval_h (np.interp, the splines,
-    apply_uv_completion) needs even steps.
+    p_mm requires the rows of the linear spectrum table to be evenly spaced
+    in ln k and checks each row's position against the mean step
+    (check_spectrum of source/structs.c, ROW_TOLERANCE = 1e-3):
+      |ln k_i - (ln k_0 + i * mean_step)| <= 1e-3 * mean_step,
+    with mean_step = (ln k_{n-1} - ln k_0) / (n - 1). Every |ln k_i| must
+    also stay within MAX_ABS_LOGK = 50 (check_numbers of source/structs.c).
 
     Arguments:
       k_h  = the wavenumbers [h/Mpc] [n], already checked by _axis:
@@ -515,8 +514,39 @@ def _check_uniform_logk(
       the new float64 array ln(k_h) [n].
 
     Raises:
-      ValueError if a |ln k| exceeds 50, or if a step of ln k differs from
-      the first step by more than 1e-3 times the first step.
+      ValueError if a |ln k| exceeds 50, or if any row deviates from its
+      mean-step position by more than 1e-3 times the mean step.
+    """
+    lnk = _check_logk_bounds(k_h, name)
+    if 2 < lnk.size:
+        mean_step = float(lnk[-1] - lnk[0]) / float(lnk.size - 1)
+        expected = lnk[0] + np.arange(lnk.size, dtype=np.float64) * mean_step
+        max_dev = float(np.max(np.abs(lnk - expected)))
+        if UNIFORM_LOGK_RTOL * mean_step < max_dev:
+            raise ValueError(
+                f"cudeft_pk: {name} must be evenly spaced in ln k within "
+                f"relative tolerance {UNIFORM_LOGK_RTOL} "
+                f"(max relative deviation {max_dev / mean_step:.3e})."
+            )
+    return lnk
+
+
+def _check_logk_bounds(
+    k_h: np.ndarray,  # strictly increasing positive wavenumbers [h/Mpc]
+    name: str,        # axis name for error messages
+) -> np.ndarray:
+    """Compute ln(k_h) and check |ln k| <= MAX_ABS_LOGK without requiring even steps.
+
+    Arguments:
+      k_h  = the wavenumbers [h/Mpc] [n], already checked by _axis:
+             increasing and above 0.
+      name = the name of the axis, for the message of an error.
+
+    Returns:
+      the new float64 array ln(k_h) [n].
+
+    Raises:
+      ValueError if any |ln k| exceeds MAX_ABS_LOGK.
     """
     lnk = np.log(k_h)
     if np.any(MAX_ABS_LOGK < np.abs(lnk)):
@@ -524,16 +554,6 @@ def _check_uniform_logk(
             f"cudeft_pk: ln({name}) must lie within "
             f"[-{MAX_ABS_LOGK}, {MAX_ABS_LOGK}]."
         )
-    if 2 < lnk.size:
-        steps = np.diff(lnk)
-        step0 = float(steps[0])
-        max_dev = float(np.max(np.abs(steps - step0)))
-        if UNIFORM_LOGK_RTOL * step0 < max_dev:
-            raise ValueError(
-                f"cudeft_pk: {name} must be evenly spaced in ln k within "
-                f"relative tolerance {UNIFORM_LOGK_RTOL} "
-                f"(max relative deviation {max_dev / step0:.3e})."
-            )
     return lnk
 
 
@@ -680,9 +700,10 @@ def _freeze_dict_arrays(
     """Copy a dictionary for a cache, with read-only copies of its arrays.
 
     Each NumPy array becomes a new copy whose flag "writeable" is off, so a
-    later write into it raises a ValueError. A dictionary inside, such as
-    the metadata, is copied one level deep: the dictionaries inside it stay
-    shared with the record. Other values are kept as they are.
+    later write into it raises a ValueError. Nested dictionaries (such as
+    metadata and its per-input hash dicts) are copied recursively so callers
+    and cached records never share mutable mappings. Other values are kept
+    as they are.
 
     Arguments:
       record = the dictionary of arrays, dictionaries and scalars.
@@ -697,10 +718,25 @@ def _freeze_dict_arrays(
             copy.setflags(write=False)
             frozen[key] = copy
         elif isinstance(value, dict):
-            frozen[key] = dict(value)
+            frozen[key] = _freeze_dict_arrays(value)
         else:
             frozen[key] = value
     return frozen
+
+
+def _thaw_dict_arrays(
+    record: Mapping[str, object],  # frozen dictionary from a cache
+) -> dict[str, object]:
+    """Deep-copy a frozen dictionary into fresh writable arrays and dicts."""
+    out: dict[str, object] = {}
+    for key, value in record.items():
+        if isinstance(value, np.ndarray):
+            out[key] = np.array(value, dtype=value.dtype, order="C", copy=True)
+        elif isinstance(value, dict):
+            out[key] = _thaw_dict_arrays(value)
+        else:
+            out[key] = value
+    return out
 
 
 def _lru_get(
@@ -1517,8 +1553,9 @@ class EFTPowerProducer:
             )
 
         # The wavenumbers of the results, given or evenly spaced in ln k,
-        # pass _check_uniform_logk. The even steps are a rule of this
-        # module; p_mm does not need them for the wavenumbers of results.
+        # Wavenumbers of the results, in h/Mpc. Only |ln k| <= 50 is required
+        # here because p_mm accepts logk_eval in any spacing and downstream
+        # steps (np.interp, splines, apply_uv_completion) handle general grids.
         if k_eval_h is None:
             kmin_e = _require_positive_real(eval_kmin, "eval_kmin")
             kmax_e = _require_positive_real(eval_kmax, "eval_kmax")
@@ -1535,7 +1572,7 @@ class EFTPowerProducer:
                 minimum=MIN_AXIS_NODES,
                 positive=True,
             )
-        eval_logk = _check_uniform_logk(eval_grid, "k_eval_h")
+        eval_logk = _check_logk_bounds(eval_grid, "k_eval_h")
 
         # The loops and the counterterms. counterterm_names are the names
         # of the coefficients in the order of the vector c: ("c_s1_sq",) at
@@ -2118,11 +2155,9 @@ class EFTPowerProducer:
     ) -> dict[str, object]:
         """Return an entry of the output cache as new arrays of the caller.
 
-        Each array is copied, and the copy may be written, so the caller can
-        change it without changing the cache. The metadata is copied one
-        level deep and gets the two flags of this call: whether the loops
-        and the output came from the caches. The dictionaries inside the
-        metadata, the digests of the inputs, stay shared with the cache.
+        Each array and nested dictionary (including metadata and its per-input
+        hash dicts) is deep-copied, so the caller can mutate any part of the
+        returned dict without changing the cache.
 
         Arguments:
           cached           = the entry, from _freeze_dict_arrays.
@@ -2132,17 +2167,11 @@ class EFTPowerProducer:
         Returns:
           the new dict, with the keys of the entry.
         """
-        out: dict[str, object] = {}
-        for key, value in cached.items():
-            if isinstance(value, np.ndarray):
-                out[key] = np.array(value, dtype=value.dtype, order="C", copy=True)
-            elif "metadata" == key and isinstance(value, dict):
-                meta = dict(value)
-                meta["loop_cache_hit"] = bool(loop_cache_hit)
-                meta["output_cache_hit"] = bool(output_cache_hit)
-                out[key] = meta
-            else:
-                out[key] = value
+        out = _thaw_dict_arrays(cached)
+        meta = out.get("metadata")
+        if isinstance(meta, dict):
+            meta["loop_cache_hit"] = bool(loop_cache_hit)
+            meta["output_cache_hit"] = bool(output_cache_hit)
         return out
 
     def prepare(
@@ -2206,9 +2235,8 @@ class EFTPowerProducer:
           p_uv_zk            = a nonlinear spectrum on (z, k_eval_h)
                                [(Mpc/h)^3] [nz, nk_eval], above 0: the
                                target of the background fit and P_UV of the
-                               UV completion. Needed with
-                               calibrate_background. Without it there is no
-                               UV completion, also with k_uv set.
+                               UV completion. Required whenever
+                               calibrate_background is True or k_uv is set.
           cosmo_ir           = Omega_m, Omega_b, h and n_s of the
                                Eisenstein-Hu fit (_normalize_cosmo_ir), or
                                None for the DEFAULT_EH_* values.
@@ -2326,6 +2354,10 @@ class EFTPowerProducer:
         p_uv_arr = None
         if p_uv_zk is not None:
             p_uv_arr = _values(p_uv_zk, (nz, nk_eval), "p_uv_zk", positive=True)
+        if effective_k_uv is not None and p_uv_arr is None:
+            raise ValueError(
+                "cudeft_pk: k_uv requires p_uv_zk for UV completion."
+            )
 
         # The background: fitted at stage 5 (needs p_uv_zk, refuses c_bg),
         # given as c_bg, or absent. A row c_bg [n_ct] is repeated at every z:
@@ -2362,13 +2394,11 @@ class EFTPowerProducer:
         else:
             c_bg_input = None
 
-        # --- 2. THE LOOP CACHE (SHA-256 KEY) ---
-        # The key of the loops: the table, the wavenumbers of the results,
-        # and every setting that changes p_mm or the no-wiggle split. The
-        # settings of IR resummation and cosmo_ir enter only with IR
-        # resummation, because the loops do not depend on them without it.
-        # On a miss, _compute_z0_loops runs and its result enters the cache.
-        # The stage hands loop_bundle and the key loop_sha to the next ones.
+        # --- 2. CACHE KEYS AND OUTPUT CACHE LOOKUP ---
+        # Compute both SHA-256 keys up front and consult the output cache
+        # before the loop cache, so an output hit never triggers a needless
+        # cudeft.p_mm recomputation even when output_cache_size >
+        # loop_cache_size or after earlier stage-7 rejections.
         loop_settings = {
             "loop_order": self.loop_order,
             "lambda_cutoff": self.lambda_cutoff,
@@ -2389,32 +2419,7 @@ class EFTPowerProducer:
             },
             settings=loop_settings,
         )
-        loop_bundle = _lru_get(self._loop_cache, loop_sha)
-        loop_cache_hit = loop_bundle is not None
-        if loop_cache_hit:
-            self._loop_hits += 1
-        else:
-            self._loop_misses += 1
-            loop_bundle = self._compute_z0_loops(
-                k_lin_h=k_lin,
-                log_k_lin_h=log_k_lin,
-                p_linear0=p_lin0,
-                cosmo_ir=cosmo_ir_norm,
-            )
-            _lru_put(
-                self._loop_cache,
-                loop_sha,
-                loop_bundle,
-                self._loop_cache_size,
-            )
 
-        # --- 3. THE OUTPUT CACHE (SHA-256 KEY) ---
-        # The key of the output: the loop key loop_sha, the arrays of the
-        # call that enter after the loops (z, D(z), the counterterms, and
-        # p_linear_zk, c_bg, p_uv_zk and U where present), and the settings
-        # of the counterterms, of the fit and of the UV completion. The
-        # flags has_* record which optional arrays the call has. On a hit
-        # the call returns copies of the stored arrays here.
         output_arrays: dict[str, np.ndarray] = {
             "z": z_arr,
             "growth": d_z,
@@ -2453,13 +2458,37 @@ class EFTPowerProducer:
         )
         cached_output = _lru_get(self._output_cache, output_sha)
         if cached_output is not None:
+            loop_hit_on_output = _lru_get(self._loop_cache, loop_sha) is not None
+            if loop_hit_on_output:
+                self._loop_hits += 1
             self._output_hits += 1
             return self._copy_result(
                 cached_output,
-                loop_cache_hit=loop_cache_hit,
+                loop_cache_hit=loop_hit_on_output,
                 output_cache_hit=True,
             )
         self._output_misses += 1
+
+        # --- 3. THE LOOP CACHE (SHA-256 KEY) ---
+        # On an output miss, consult the loop cache before running cudeft.p_mm.
+        loop_bundle = _lru_get(self._loop_cache, loop_sha)
+        loop_cache_hit = loop_bundle is not None
+        if loop_cache_hit:
+            self._loop_hits += 1
+        else:
+            self._loop_misses += 1
+            loop_bundle = self._compute_z0_loops(
+                k_lin_h=k_lin,
+                log_k_lin_h=log_k_lin,
+                p_linear0=p_lin0,
+                cosmo_ir=cosmo_ir_norm,
+            )
+            _lru_put(
+                self._loop_cache,
+                loop_sha,
+                loop_bundle,
+                self._loop_cache_size,
+            )
 
         # --- 4. RESCALE LOOPS BY D(z)^4, D(z)^6 AND APPLY IR RESUMMATION ---
         # The loops of z = 0 become loops at every z: D(z)^4 times the one
