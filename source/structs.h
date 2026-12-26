@@ -29,6 +29,11 @@
 // tables and the settings of log.c. Two calculations can therefore run in
 // one process, and a result never depends on the calls before it.
 //
+// Threads. Several threads of the caller may call the public functions at
+// the same time. The functions that start OpenMP threads (add_round of
+// batch.c and the functions above it) must not be called from inside an
+// OpenMP parallel region, where they would run on one thread (batch.h).
+//
 // Symbols.
 //   k          a wavenumber of a result: the argument of a loop term P(k),
 //              or one side k1, k2, k3 of a triangle of the bispectrum
@@ -36,15 +41,24 @@
 //   r, r1, r2  the loop momenta in units of k: r = q/k. At two loops r1 is
 //              the shorter one and r2 the longer one.
 //   mu         the cosine of the angle between a loop momentum and k (for
-//              the bispectrum, between q and k1)
+//              the bispectrum, between q and k1). At one loop, mu in [0, 1]
+//              is the variable that the two branches map to the cosine.
 //   phi        at two loops, the angle between the planes (k, q1) and
 //              (k, q2); for the bispectrum, the angle of q around k1,
 //              measured from the plane of the triangle
-//   s, u       open momenta (see the words below), such as s = k - q
+//   s          an open momentum (see the words below), such as s = k - q
+//   u          the coordinate of a lattice point on one axis, in (0, 1)
+//   x          the variable of a sample: u after the importance grid
+//              (source/README.md, section The variables of the samples)
 //   P(q)       the linear power spectrum of the request at q
 //   lambda     the cutoff: every loop momentum is shorter
 //   F_n, G_n   the kernels of order n of perturbation theory, for the
 //              density and for the divergence of the velocity
+//
+// Two kinds of local variables have the name u but are not the lattice
+// coordinate: the exponent of exp_small, where the code reads the spectrum
+// (kernel_types.h, batch_samples.h, cuda/cuda_batch.cu), and the open
+// momentum of P33b in entry_P33 (spt_kernels.h). Their comments say so.
 //
 // Words. All C files use these words with one meaning each.
 //
@@ -73,14 +87,21 @@
 //   open         an open momentum is the argument of a linear spectrum that
 //                is not a loop momentum, such as s = k - q of P22. The code
 //                computes each open term only in a region: where the open
-//                momentum is the longer one (P22, P42, B321a) or the longest
-//                of three (P33b). It multiplies the term by the number of
-//                regions that the symmetry of the integrand maps onto it.
-//                B222 uses three images instead (source/README.md, sections
-//                Open momenta and their regions and The images of B222).
+//                momentum is the longer one (P22 and quad, P42, B321a) or the
+//                longest of three (P33b). It multiplies the term by the
+//                number of regions that the symmetry of the integrand maps
+//                onto it. B222 uses three images instead (source/README.md,
+//                sections Open momenta and their regions and The images of
+//                B222).
+//   branch       at one loop, one of the two maps "plus" and "minus" of the
+//                cosine that together cover the region of an open term
+//                (kernels_one_loop in spt_kernels.h)
+//   mirror point at one loop, the point 1 - u of the lattice coordinate u
+//                on the axis of the cosine (fill_one_loop in batch.c)
 //   entry        one open momentum s_e of a sample, with the factor of its
-//                spectrum P(s_e). A sample has 4 entries at one loop and 8
-//                at two loops (batch_samples.h).
+//                spectrum P(s_e). A sample has 4 entries at one loop (the
+//                two branches of the point and of its mirror point) and 8 at
+//                two loops (batch_samples.h).
 //   group        a sum of momenta, with its squared length and its kernels F
 //                and G (spt_kernels.h)
 //   split        a way to divide a group into two smaller groups. The
@@ -91,13 +112,17 @@
 //                together (batch.c, batch_samples.h)
 //   hard sample  a two-loop sample whose kernels lose too many digits in 32
 //                bits, so that it needs 64 bits (needs_64_bits in batch.c)
-//   active       an integral whose error is still above its allowed error
+//   active       an integral whose error is still above its allowed error,
+//                or, on the processor, whose value and error are both 0 so
+//                far (integrate in batch.c)
 //
-// The GPU files (cuda/) use three of these words in their GPU sense: a lane
-// is a thread of a warp, numbered 0 ... 31; a block is a group of 128
-// threads; and grid also names all blocks of one launch, besides the
-// importance grid (cuda/cuda_batch.cu, section CUDA FOR A READER WHO HAS
-// NEVER USED IT).
+// The GPU files (cuda/) use three of these words in their GPU sense. A GPU
+// thread is one of the many copies of a GPU function that run at the same
+// time, and a warp is a group of 32 GPU threads that run each instruction
+// together. Then a lane is one thread of a warp, numbered 0 ... 31; a block
+// is a group of 128 threads; and grid also names all blocks of one launch,
+// besides the importance grid (cuda/cuda_batch.cu, section CUDA FOR A
+// READER WHO HAS NEVER USED IT).
 //
 // Units.
 //   - wavenumbers, loop momenta and the cutoff: h/Mpc. A logarithm such as
@@ -229,7 +254,8 @@ extern "C" {
 // Python.
 //
 // Checks. cudeft_check_pmm_request refuses an unknown term, nk < 0, a NULL
-// array, nrows < 2 and lambda <= 1e-4 h/Mpc.
+// logk_eval for a list that is not empty (nk > 0), a NULL table (log_klin
+// or log_plin), nrows < 2 and lambda <= 1e-4 h/Mpc.
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -256,7 +282,8 @@ typedef struct
 // triangle i.
 //
 // Checks. cudeft_check_bispec_request refuses an unknown term, ntri < 0, a
-// NULL array, nrows < 2 and lambda <= 1e-4 h/Mpc.
+// NULL array of the triangles for a list that is not empty (ntri > 0), a
+// NULL table (log_klin or log_plin), nrows < 2 and lambda <= 1e-4 h/Mpc.
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -332,7 +359,8 @@ typedef struct
 //
 // Owns logp, p_val and slope: cudeft_spectrum_init allocates them, and
 // cudeft_spectrum_free releases them. The GPU code copies p_val and slope
-// into its own rows.
+// into its 64-bit rows, and logp and slope into its 32-bit rows
+// (make_spectrum_rows in cuda/cuda_batch.cu).
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -367,9 +395,10 @@ typedef struct
 //
 //   B321_c1 = 12 P1 [F_2(k1, k2) P2 + F_2(k1, k3) P3],
 //
-// and B321_c2, B321_c3 follow by exchanging the sides. 12 is twice the
-// textbook 6, because the integral evaluates the closed terms at q only and
-// not at -q (add_bispectrum in batch.c).
+// and B321_c2, B321_c3 follow by exchanging the sides. 12 is twice the 6
+// of B321b in source/README.md, section The bispectrum, because the
+// integral evaluates the closed terms at q only and not at -q
+// (add_bispectrum in batch.c).
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -436,8 +465,10 @@ typedef struct
 //
 // A coordinate u of the lattice falls in the cell c = floor(64 u), and maps
 // linearly into [edge[d][c], edge[d][c+1]]. A narrow cell therefore gets
-// many samples per unit length. Each sample carries the volume of its cell,
-// 64 (edge[d][c+1] - edge[d][c]), as a factor (map_axis in batch.c).
+// many samples per unit length. Each sample carries the Jacobian of this
+// map, dx/du = 64 (edge[d][c+1] - edge[d][c]), as a factor: the width of
+// its cell divided by 1/64, the width of a cell of the uniform grid
+// (map_axis in batch.c). On the uniform grid the factor is 1.
 //
 // Edges. edge[d][0] = 0 and edge[d][64] = 1 on every axis.
 // cudeft_make_uniform_grid starts with equal cells, and cudeft_refine_axis

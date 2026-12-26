@@ -74,7 +74,8 @@ typedef double pair_of_floats __attribute__((may_alias, aligned(4)));
 #define LN2 0.693147180559945309417
 #define SQRT2 1.41421356237309504880
 
-// The largest |u| for which exp_small is accurate. table_init of batch.c
+// The largest exponent |u| for which exp_small (e^u) is accurate; this u is
+// not the lattice coordinate. table_init of batch.c
 // spaces the rows of the linear spectrum so that ln P changes by less than
 // this from one row to the next. A lookup inside the table then needs only
 // exp_small (source/README.md, section The linear spectrum as a table).
@@ -112,10 +113,10 @@ typedef double pair_of_floats __attribute__((may_alias, aligned(4)));
 //   x where a > b, y elsewhere (also where a or b is NaN)
 // ---------------------------------------------------------------------------
 static inline v4d if_larger_v4d(
-    const v4d a,
-    const v4d b,
-    const v4d x,
-    const v4d y
+    const v4d a,  // compared
+    const v4d b,  // compared with
+    const v4d x,  // where a > b
+    const v4d y   // elsewhere
   )
 {
   return simde_mm256_blendv_pd(y, x, simde_mm256_cmp_pd(a, b, SIMDE_CMP_GT_OQ));
@@ -123,10 +124,10 @@ static inline v4d if_larger_v4d(
 
 // The v8f version: see the block of if_larger_v4d and if_larger_v8f above.
 static inline v8f if_larger_v8f(
-    const v8f a,
-    const v8f b,
-    const v8f x,
-    const v8f y
+    const v8f a,  // compared
+    const v8f b,  // compared with
+    const v8f x,  // where a > b
+    const v8f y   // elsewhere
   )
 {
   return simde_mm256_blendv_ps(y, x, simde_mm256_cmp_ps(a, b, SIMDE_CMP_GT_OQ));
@@ -273,6 +274,8 @@ static inline v8f log_v8f(const v8f x)
 //
 // Why. linear_spectrum of batch_samples.h computes P between two rows of the
 // table as P_row e^u, where |u| < MAX_SMALL_EXPONENT = 0.1 inside the table.
+// Here u is a local name of this exponent, the change of ln P from the row,
+// not the lattice coordinate.
 // A short series is then accurate enough. It is much cheaper than exp of
 // math.h, which also takes one number at a time.
 //
@@ -378,9 +381,9 @@ static inline v8f exp_small_v8f(const v8f u)
 // ---------------------------------------------------------------------------
 static inline void read_pairs_v4d(
     const double* table,   // [2*number of pairs]
-    const int i[NLANES],
-    v4d* first,
-    v4d* second
+    const int i[NLANES],   // row of each lane
+    v4d* first,            // output
+    v4d* second            // output
   )
 {
   // ab holds the pairs of the lanes 0 and 2, cd those of the lanes 1 and 3.
@@ -395,9 +398,9 @@ static inline void read_pairs_v4d(
 // The v8f version: see the block of read_pairs_v4d and read_pairs_v8f above.
 static inline void read_pairs_v8f(
     const float* table,    // [2*number of pairs]
-    const int i[NLANES_F32],
-    v8f* first,
-    v8f* second
+    const int i[NLANES_F32],  // row of each lane
+    v8f* first,            // output
+    v8f* second            // output
   )
 {
   // A pair of floats is read as one double: ab gets the pairs of the lanes

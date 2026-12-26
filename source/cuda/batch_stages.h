@@ -92,8 +92,9 @@ typedef struct
 // and make_sample_float counts the half r1 <= r2 once. In return, every
 // kernel carries twice the factor that it has on all momenta, so the
 // product is the integral over all momenta (source/README.md, section The
-// two-loop samples, Table 2). The cosines do not move with the sort: mu1 is
-// always the cosine of the shorter momentum.
+// two-loop samples, Table 2). The sort exchanges only the lengths: x[2]
+// always gives the cosine mu1 of the shorter momentum r1, whichever of r_a
+// and r_b it is.
 //
 // Half ranges. The integrand does not change if both cosines change their
 // sign, or if phi changes its sign. mu1 in [0, 1] and phi in [0, pi]
@@ -239,7 +240,8 @@ static __device__ __forceinline__ STAGE(loop_point) STAGE(place_loop_point)(
 // Open and closed. A closed term has the pair q, -q inside one kernel:
 // B321b with F_3(k_i, q, -q) and B411 with F_4(k_i, k_j, q, -q). An open
 // term has the momentum k_i - q as the argument of a spectrum: B222 and
-// B321a (source/README.md, section The bispectrum).
+// B321a (source/README.md, sections Open momenta and their regions, which
+// defines the words, and The bispectrum, which gives the terms).
 //
 // Why q and -q. The variables cover mu in [0, 1] and the angle phi of q
 // around k1 in [0, pi]: a quarter of the sphere. The reflection through
@@ -248,8 +250,9 @@ static __device__ __forceinline__ STAGE(loop_point) STAGE(place_loop_point)(
 // together cover mu in [-1, 1].
 //
 // The closed terms are the same at q and at -q, so bispectrum_closed
-// evaluates them once, with factors twice those of the textbook (12 for
-// B321b, 24 for B411). front = (ln lambda - ln q_min)/(4 pi^2) of the
+// evaluates them once, with factors twice those of source/README.md,
+// section The bispectrum (12 for the 6 of B321b, 24 for the 12 of B411).
+// front = (ln lambda - ln q_min)/(4 pi^2) of the
 // callers then gives the integral over all directions (source/README.md,
 // section The bispectrum samples).
 //

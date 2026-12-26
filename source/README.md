@@ -936,9 +936,10 @@ sample and wavenumber: equation (35) costs an exponential each time. So
   most 0.1 from one row to the next (`MAX_SMALL_EXPONENT`). The rows lie on the
   same straight lines as equation (35), so the interpolation does not change.
 - Each row stores $`P`$ and the change $`\delta`$ of $`\ln P`$ to the next row. Between
-  rows, $`P = P_j\, e^{u}`$ with $`|u| \le 0.1`$, and `exp_small` evaluates $`e^u`$ with
-  a short Taylor series: terms up to $`u^8`$ in 64 bits (relative error below
-  $`3.1\times10^{-15}`$), up to $`u^4`$ in 32 bits (below $`10^{-7}`$).
+  rows, $`P = P_j\, e^{t}`$ with $`|t| \le 0.1`$, and `exp_small` evaluates $`e^t`$ with
+  a short Taylor series: terms up to $`t^8`$ in 64 bits (relative error below
+  $`3.1\times10^{-15}`$), up to $`t^4`$ in 32 bits (below $`10^{-7}`$). The code
+  calls this exponent `u`, a local name: it is not the lattice coordinate.
 - The table reaches from $`q_{\min}/4`$ (power spectrum) or $`q_{\min}`$
   (bispectrum) to past the largest momentum of the
   request: $`4(k_{\max} + 2\Lambda)`$ for the power spectrum, and $`k_1 + k_2 + \Lambda`$
@@ -1053,8 +1054,9 @@ the order they finish, the last digits would change from run to run.
 of each replicate into 16 parts (`NPARTS`), fixed by the sample numbers alone.
 Threads are paths through the program that run at the same time on different
 cores; OpenMP, a standard of compiler directives (`#pragma omp`) and a run-time
-library, divides a loop among them. The threads share the 16 x 16 parts of all replicates, the next part to the
-first free thread (`schedule(dynamic,1)`), and each part has its own sums.
+library, divides a loop among them. The threads share the 16 x 16 parts of all
+replicates, the next part to the first free thread (`schedule(dynamic,1)`), and
+each part has its own sums.
 Afterwards one thread adds the parts in a fixed order: replicate by replicate,
 part by part. So the same request gives the same bits on any number of threads
 and in any call. The tests check this with 1, 3 and 8 threads

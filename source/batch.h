@@ -22,6 +22,13 @@
 // Return values. Every function that can fail returns CUDEFT_OK, or
 // CUDEFT_ERROR after log_error wrote the reason. cudeft_make_buckets returns
 // a count, or -1 after an error, and cudeft_has_batch_gpu returns 1 or 0.
+//
+// Threads. The library keeps no global state, and each call has its own
+// memory (on the GPU also its own streams). So several threads of the caller
+// may call the functions of this header at the same time, each with its own
+// outputs. cudeft_pmm_batch and cudeft_bispec_batch start their own OpenMP
+// threads (add_round in batch.c): do not call them from inside an OpenMP
+// parallel region, where they would run on one thread.
 // ---------------------------------------------------------------------------
 #ifndef CUDEFT_BATCH_H
 #define CUDEFT_BATCH_H
@@ -69,8 +76,10 @@ int cudeft_has_batch_gpu(void);  // 1 if a GPU can be used, else 0
 // without a look at device, and results is not touched.
 //
 // Side effects: writes results. Nothing is remembered between calls.
-// Thread safety: the function starts the OpenMP threads itself. Several
-// threads may call it at the same time, because the calls share no memory.
+// Thread safety: several threads of the caller may call it at the same
+// time, because the calls share no memory. It starts its own OpenMP threads
+// (add_round in batch.c, or the workers of the GPU): do not call it from
+// inside an OpenMP parallel region, where it would run on one thread.
 //
 // Parameters:
 //   request - what to compute (cudeft_pmm_request); only read
@@ -104,7 +113,8 @@ int cudeft_pmm_batch(
 // terms without an integral do not read the device.
 //
 // Side effects: writes results. Nothing is remembered between calls.
-// Thread safety: as cudeft_pmm_batch.
+// Thread safety: as cudeft_pmm_batch. On the GPU the one-loop term runs on
+// the calling thread and starts no OpenMP threads.
 //
 // Parameters:
 //   request - what to compute (cudeft_bispec_request); only read
@@ -369,8 +379,10 @@ double cudeft_allowed_error(
 
 // ---------------------------------------------------------------------------
 // The weight of an integral in the adaptation of the grid: 1/allowed^2,
-// so that each integral counts with (value/allowed error)^2. A floor of
-// 1e-60 on allowed^2 keeps the weight finite when no error is allowed.
+// so that each sample adds (J f/allowed error)^2 to its cells, with J f
+// the contribution of the sample to the integral. Every integral then has
+// the same importance, whatever its size. A floor of 1e-60 on allowed^2
+// keeps the weight finite when no error is allowed.
 //
 // Side effects: none. Thread safety: any number of threads.
 //

@@ -54,7 +54,7 @@ namespace py = pybind11;
 
 // ---------------------------------------------------------------------------
 // The function that Python runs when it imports the module. It registers the
-// four Python functions of the module, one m.def each, and returns:
+// four Python functions of the module, one m.def each:
 //
 //   p_mm_batch, b_mmm_batch   the calculations, through loops_wrapper.cpp;
 //   has_batch_gpu             the C function cudeft_has_batch_gpu of batch.h;

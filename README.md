@@ -721,6 +721,10 @@ number of threads. Set the variable before Python starts, as in Section
 [Accuracy, threads and the GPU](#accuracy). The results have the same digits for any
 number of threads.
 
+Several threads of a program may call `p_mm` and `b_mmm` at the same time: the
+package keeps no state between calls. A call from inside an OpenMP parallel
+region of the caller runs on one thread.
+
 Several programs on the same computer share its cores. Give each one a part of the
 cores with `OMP_NUM_THREADS`, so that their threads do not compete for the same
 cores. In a container or a job with a limit on its cores, set `OMP_NUM_THREADS` to

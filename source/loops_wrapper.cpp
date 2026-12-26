@@ -83,7 +83,8 @@ static cudeft_options make_options(
 // where the error occurred (structs.c, batch.c, batch_gpu.h or
 // cuda/cuda_batch.cu), and the reason, such as
 // "cudeft: n_calls = 0 must be 1 or larger". The text of the exception
-// calls this line "ERROR".
+// calls this line "ERROR" in upper case, although the line has the word
+// "error" in lower case.
 //
 // Side effects: none if status is CUDEFT_OK.
 // Thread safety: any number of threads may call it.

@@ -350,8 +350,8 @@ int cudeft_check_bispec_request(
 //   1. The sides as vectors: k1 along z, k2 in the x-z plane at the angle
 //      k2_theta, and k3 = -k1 - k2.
 //   2. The squared sides and the dot products, from the components.
-//   3. The spectra. P1 P2 is exp(ln P1 + ln P2): one exp and one rounding
-//      for the product.
+//   3. The spectra. P1 P2 is exp(ln P1 + ln P2): one call of exp, and no
+//      rounding of a product of two rounded spectra.
 //   4. F_2 of each pair of sides. pair_double(sum, a, b, a.b) of
 //      spt_kernels.h needs the length of a + b, which is the third side:
 //      |k1 + k2| = k3, |k1 + k3| = k2 and |k2 + k3| = k1.

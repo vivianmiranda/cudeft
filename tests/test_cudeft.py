@@ -14,7 +14,8 @@ How to read this file
 ---------------------
 The checks are grouped by the property that they protect:
 
-  Known values     one loop against the formulas of a textbook, the tree-level
+  Known values     one loop against a quadrature of the formulas of the
+                   review arXiv:astro-ph/0112551 (one_loop), the tree-level
                    bispectrum against F_2, and every term against the values
                    of tests/data/reference.txt.
   Digit by digit   results that must agree in every bit: different numbers of
@@ -120,7 +121,8 @@ def F2(a2, b2, ab):
 def one_loop(k, power_of_F2):
     """The one-loop integrals at one k, by Gauss-Legendre quadrature.
 
-    The formulas of a textbook, independent of the method of the package:
+    The formulas of the review arXiv:astro-ph/0112551, independent of the
+    method of the package:
       - power_of_F2 = 2: P22 + P13, the term "1" of p_mm;
       - power_of_F2 = 1: the term "quad", 2 int_q F_2(q, k - q) P P.
 
@@ -436,11 +438,11 @@ def test_order_and_types_of_the_inputs():
 def test_wrong_arguments(changes, message, capfd):
     """A wrong argument gives a ValueError, and its text names the argument.
 
-    Each case changes one or two arguments of a valid call. pytest.raises fails if no
-    ValueError comes. The text must be in the message of the error (Python)
-    or on stderr (C). capfd is an argument that pytest fills in: it collects
-    what the process writes to stdout and stderr, also from C code, which
-    writes there directly and not through Python.
+    Each case changes one or two arguments of a valid call. pytest.raises
+    fails if no ValueError comes. The text must be in the message of the
+    error (Python) or on stderr (C). capfd is an argument that pytest fills
+    in: it collects what the process writes to stdout and stderr, also from
+    C code, which writes there directly and not through Python.
     """
     arguments = dict(logk_eval=[-2.0], log_plin=LOG_P, log_klin=LOG_K, lambda_=CUTOFF,
                      term="1", device="cpu")

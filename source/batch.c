@@ -36,9 +36,12 @@
 // and B411. An open momentum, such as s = k - q of P22, is the argument of a
 // linear spectrum. The code computes each open term only in a region where
 // the open momentum is the longer one, and multiplies it by the number of
-// regions that the symmetry of the integrand maps onto this one: 2 for P22
-// and P42 (q <-> k - q), 3 for P33b (the longest of three momenta). In this
-// form the infrared parts of the terms cancel sample by sample: the
+// regions that the symmetry of the integrand maps onto this one:
+//   - 2 for P22 and quad, P42 (q <-> k - q) and B321a (q <-> k_i - q);
+//   - 3 for P33b (the open momentum is the longest of three momenta);
+//   - B222 uses three images instead (source/README.md, section The images
+//     of B222).
+// In this form the infrared parts of the terms cancel sample by sample: the
 // infrared-safe integrand of arXiv:1310.0464 (source/README.md, section
 // Open momenta and their regions).
 //
@@ -136,10 +139,11 @@
 // which, and shows the calculation for a single number.
 //
 // The precision. The one-loop terms and the bispectrum use v4d only. At two
-// loops most samples use v8f, and the hard samples v4d. Every 64th sample is
-// computed in both, and the difference corrects the 32-bit sum
-// (place_two_loops; source/README.md, section The mixed 32-bit and 64-bit
-// calculation).
+// loops most samples use v8f, and the hard samples v4d. Every 64th point
+// that is not hard is computed in both, and the difference corrects the
+// 32-bit sum (place_two_loops; source/README.md, section The mixed 32-bit
+// and 64-bit calculation). A bucket with lambda/k_max > 250 computes every
+// sample in v4d.
 //
 // REPRODUCIBLE SUMS
 // The sum of floating-point numbers depends on their order, because every
@@ -160,9 +164,12 @@
 // SIDE EFFECTS, THREADS AND ERRORS
 // Every function writes only to its outputs and to the workspace that it
 // receives. There is no static or global data, apart from constant tables
-// (ALPHA_* and the tables of cudeft_make_rounds). Threads can therefore call
-// any function at the same time, if their outputs differ. add_round starts
-// the OpenMP threads itself: call it from one thread.
+// (ALPHA_* and the tables of cudeft_make_rounds). So several threads of the
+// caller may call any function at the same time, each with its own outputs.
+// add_round and the functions above it (integrate, pmm_buckets,
+// bispectrum_one_loop, cudeft_pmm_batch, cudeft_bispec_batch) start their
+// own OpenMP threads: do not call them from inside an OpenMP parallel
+// region, where they would run on one thread.
 //
 // A function that returns a status gives CUDEFT_OK, or CUDEFT_ERROR after a
 // message on stderr (log_error of log.c). batch.h documents the public
@@ -204,8 +211,9 @@
                                           // of NLANES_F32
 
 // The entries of a sample, the open momenta s_e of batch_samples.h. One
-// loop has 4: the branches k - r and k + r, at the point and at its mirror.
-// Two loops have 8: 4 of P42 and 4 of P33b.
+// loop has 4: the branches minus (open momentum k - r) and plus (k + r), at
+// the point and at its mirror point. Two loops have 8: 4 of P42 and 4 of
+// P33b.
 #define MAX_ENTRIES 8                     // most open momenta of a sample
 
 // Points of a replicate in one adaptation round: 16 x 2048 = 32,768 samples
@@ -240,8 +248,14 @@
 
 // The two-loop kernels in 32 bits. A sample needs 64 bits if a momentum is
 // very small or large in units of k, or if a sum of momenta nearly cancels.
-// Every CORRECTION_STEP-th sample is computed in both precisions, and the
-// average difference corrects the rest.
+// Every CORRECTION_STEP-th point that is not hard is computed in both
+// precisions, and the average difference corrects the rest.
+//
+// Why a correction. The rounding error of a 32-bit value is a fixed
+// function of the sample: the same sample always gives the same error. Its
+// average over the samples is in general not 0, so the 32-bit sum tends to a
+// slightly wrong value, a bias, that more samples do not remove. The points
+// in both precisions measure this bias.
 //
 // Why. A float holds about 7 significant digits. The kernels subtract terms
 // that grow with the ratios of the momenta, and the squared length of a sum
@@ -301,7 +315,9 @@ static const uint64_t ALPHA_5D[5] = {
 // changes by less than MAX_SMALL_EXPONENT = 0.1 from one row to the next.
 // Between two rows, P = P_row exp(u) with u the change of ln P from the
 // row, and exp_small, a short Taylor series of exp (kernel_types.h), gives
-// exp(u). The values are those of the straight lines of cudeft_spectrum.
+// exp(u). Here and in exp_small, u is a local name of this exponent, not
+// the lattice coordinate. The values are those of the straight lines of
+// cudeft_spectrum.
 //
 // The range. The rows start below the smallest loop momentum and end past
 // the largest momentum that a lane reads. A position outside them is
@@ -315,8 +331,9 @@ static const uint64_t ALPHA_5D[5] = {
 //
 // Example. Input rows at ln k = -3, -2, -1, 0 with ln P = 1, 1.25, 1.1, 0.9
 // change ln P by at most 0.25 in an interval, so parts = 3 and density = 3
-// rows for one unit of ln k. A smallest momentum at ln k = -10.6 needs 8
-// intervals before the input, or 24 rows, so logk0 = -11. Row 24 is then
+// rows for one unit of ln k. The power spectrum reads down to q_min/4 =
+// 2.5e-5 h/Mpc (pmm_buckets), at ln k = -10.6. This needs 8 intervals
+// before the input, or 24 rows, so logk0 = -11. Row 24 is then
 // the first input row, row 25 has ln P = 1 + 0.25/3, and row 33 is the last
 // input row.
 //
@@ -519,7 +536,8 @@ void cudeft_make_uniform_grid(cudeft_grid* grid)
 //
 // Three stages:
 //   1. Smooth: each weight becomes the mean of itself and its neighbors.
-//   2. Damp: the share f of a cell becomes ((1 - f)/(-ln f))^1.5.
+//   2. Damp: the share eta of a cell (fraction in the code) becomes
+//      ((1 - eta)/(-ln eta))^1.5.
 //   3. Move the edges, so that every cell gets the same damped weight.
 //
 // Nothing changes if the weights are all 0 or not finite.
@@ -559,13 +577,14 @@ void cudeft_refine_axis(
   }
 
   // --- 2. DAMP THEM ---
-  // The share f of a cell becomes ((1 - f)/(-ln f))^1.5. The damping
-  // compresses the range of the weights, so the grid moves only part of the
-  // way, and the noise of one round cannot squeeze it into a few cells.
+  // The share eta = fraction of a cell becomes ((1 - eta)/(-ln eta))^1.5.
+  // The damping compresses the range of the weights, so the grid moves only
+  // part of the way, and the noise of one round cannot squeeze it into a few
+  // cells.
   //
-  // Example. f = 0.5 gives 0.61, f = 0.01 gives 0.10, and f = 1e-10 gives
-  // 0.009: two cells with the ratio 5e9 end up with the ratio 68. f = 1 (all
-  // the weight in one cell) gives 1, and f = 0 gives 0.
+  // Example. eta = 0.5 gives 0.61, eta = 0.01 gives 0.10, and eta = 1e-10
+  // gives 0.009: two cells with the ratio 5e9 end up with the ratio 68.
+  // eta = 1 (all the weight in one cell) gives 1, and eta = 0 gives 0.
   double damped[CUDEFT_GRID_NCELLS];
   double damped_total = 0.0;
   const double inverse = 1.0/total;
@@ -598,7 +617,8 @@ void cudeft_refine_axis(
   // 1 to 3.
   //
   // The guard. An edge moves only to a place above the new place of the
-  // edge before it and below 1, so that rounding cannot fold the grid.
+  // edge before it and below 1; otherwise it keeps its old place. So the
+  // guard refuses a new place that is out of order, at or above 1, or NaN.
   const double share = damped_total/(double) n;
   double new_edge[CUDEFT_GRID_NCELLS + 1];
   new_edge[0] = 0.0;
@@ -1196,7 +1216,7 @@ static inline double map_point(
 // each with its own out.
 //
 // Parameters:
-//   f      - the integrand, for ndim
+//   f      - the struct integrand, for ndim (not the value f in J f)
 //   cell   - the cell of the sample on each axis [ndim]
 //   weight - the weight of the sample: the sum over the wavenumbers of
 //            (J f/allowed error)^2, or (J f)^2 for the bispectrum
@@ -1215,7 +1235,7 @@ static inline void add_cells(
 }
 
 // ---------------------------------------------------------------------------
-// P22, P13 and quad: variables ln r and mu, each point with its mirror 1 - mu
+// P22, P13 and quad: variables ln r and mu, each point with its mirror point
 //
 // The block of the samples begin ... begin + n - 1 of replicate r: their
 // volumes, their kernels and the logarithms of their open momenta, for
@@ -1230,19 +1250,23 @@ static inline void add_cells(
 // of a single one.
 //
 // The two branches. kernels_one_loop_v4d (spt_kernels.h) returns, for each
-// cosine:
-//   - the branch k + r: the loop momentum at the cosine -mu. Its open
-//     momentum is |k + r|, with r at the cosine mu, and it is longer than
-//     r for every mu in [0, 1];
-//   - the branch k - r: the cosines from 0 to min(1, 1/(2 r)), where
-//     |k - q| > q, mapped onto mu in [0, 1];
-//   - the closed term 6 F_3(k, r, -r) of P13, which is even in mu.
+// variable mu:
+//   - the branch minus (a.minus): the cosines c from 0 to min(1, 1/(2 r)),
+//     where |k - q| > q, mapped onto mu in [0, 1]. Its open momentum is
+//     |k - q|;
+//   - the branch plus (a.plus): the loop momentum at the cosine c = -mu.
+//     Its open momentum is |k + r|, with r at the cosine mu, and it is
+//     longer than r for every mu in [0, 1];
+//   - the closed term 6 F_3(k, r, -r) of P13, which is even in c.
 // The four entries of a sample are therefore the two branches at the point
-// (entries 0, 1) and at its mirror (2, 3).
+// (entries 0, 1) and at its mirror point (2, 3).
 //
-// The measure. With q = k r and the angle around k integrated (2 pi),
+// The measure. With q = k r, the cosine c of q with k, and the angle around
+// k integrated (2 pi),
 //
-//   int_q = k^3/(4 pi^2) int r^3 d(ln r) int_{-1}^{1} d mu.
+//   int_q = k^3/(4 pi^2) int r^3 d(ln r) int_{-1}^{1} dc.
+//
+// The variable mu in [0, 1] is not c itself: the branches map it to c.
 //
 // The factors of front. front = 0.5/(2 pi^2) = 1/(4 pi^2), read as three
 // factors (source/README.md, section The variables of the samples):
@@ -1443,8 +1467,9 @@ static inline int needs_64_bits(
 // kernel factors, next to the factors of the regions (spt_kernels.h;
 // source/README.md, section The two-loop samples, Table 2):
 //   - 60 = 2 x 30 for P51, and 18 = 2 x 9 for P33a;
-//   - P42: 24 for each of the 4 entries, 96 in all, which is twice the
-//     2 x 24 = 48 of the textbook factor on the region |k - q1| > q1;
+//   - P42: 24 for each of the 4 entries, 96 in all, which is twice
+//     2 x 24 = 48: the 24 of P42 (P24 in source/README.md, section The
+//     power spectrum at two loops) times the 2 of the region |k - q1| > q1;
 //   - P33b: 9 for each of the 4 entries, 36 in all, which is twice the
 //     3 x 6 = 18 on the region where the open momentum is the longest.
 //
@@ -1457,7 +1482,8 @@ static inline int needs_64_bits(
 //     are not hard: N J in m and (1 - N) J in m_f32.
 // A correction sample therefore adds J f32 + N J (f64 - f32). Over the
 // round, the correction samples are 1 in N, so the sum of N (f64 - f32)
-// estimates the difference of all samples, and corrects the 32-bit sum.
+// estimates the difference of all samples, and corrects the bias of the
+// 32-bit sum (CORRECTION_STEP explains the bias).
 //
 // Samples out of range. A sample whose q1 is below q_min at the largest k
 // of the bucket, or whose q2 is above lambda at the smallest k, counts 0 at
@@ -1543,7 +1569,8 @@ static void place_two_loops(
 // angle of q around k1. Four samples at a time, each with q and -q.
 //
 // The samples begin ... begin + n - 1 of replicate r of one triangle, added
-// to out->sum[0] (source/README.md, section The bispectrum).
+// to out->sum[0] (source/README.md, sections The bispectrum and The
+// bispectrum samples).
 //
 // The variables. x0 maps to ln q = lnq_lo + lnq_range x0, between ln q_min
 // and ln lambda: the bispectrum uses q itself, not q/k. x1 is the cosine mu
@@ -1558,7 +1585,8 @@ static void place_two_loops(
 //
 // The closed terms, B321b and B411, are even in q -> -q and are evaluated
 // at q only, on half of the cosines. Their factors 12 and 24 are therefore
-// twice the textbook 6 and 12 (cudeft_make_triangle, spt_kernels.h).
+// twice the 6 of B321b and the 12 of B411 (source/README.md, section The
+// bispectrum; cudeft_make_triangle, spt_kernels.h).
 //
 // The contribution of a sample (the local value) is J front q^3 P(q)
 // inner, with inner the sum of the closed terms at q and the open terms at
@@ -1666,7 +1694,11 @@ static void add_bispectrum(
     for (int j=0; j<3; j++) {
       const v4d minus2 = k2[j] + q2 - 2.0*plus.dot[j];
       const v4d plus2  = k2[j] + q2 + 2.0*plus.dot[j];
-      // A squared length can round to 0. Its kernels are 0, and so is its term.
+      // A squared length can round to 0 or below where q nearly equals
+      // -k_j or k_j. log_v4d needs a positive number, so 1 takes its place
+      // for the read of the table. The kernels receive the length itself:
+      // SPT(length) of spt_kernels.h counts it as 0, so every kernel with
+      // this leg is 0, and the spectrum read there does not count.
       const v4d a2 = if_larger_v4d(minus2, zero, minus2, one);
       const v4d b2 = if_larger_v4d(plus2, zero, plus2, one);
       plus.minus2[j]  = minus2;
@@ -1804,8 +1836,8 @@ static void add_samples(
 // which thread took which part (source/README.md, section How the bits stay
 // reproducible).
 //
-// Example. A round from first = 4096 to last = 12288 has 8192 points per
-// replicate: parts of 512 samples, two blocks each. On 8 threads, each
+// Example. A round from first = 4096 to last = 16384 has 12288 points per
+// replicate: parts of 768 samples, three blocks each. On 8 threads, each
 // thread takes a part, and the first one that finishes takes the next. On
 // 1 thread the 256 parts run one after the other. Both add the same parts
 // in the same order, so they give the same bits. A round of 100 points
@@ -1813,8 +1845,9 @@ static void add_samples(
 // empty parts, which add nothing.
 //
 // Side effects: writes parts, sums and all.
-// Thread safety: call it from one thread. It starts the OpenMP threads
-// itself.
+// Thread safety: several threads may call it at the same time, each with
+// its own arguments. It starts its own OpenMP threads: do not call it from
+// inside an OpenMP parallel region, where it would run on one thread.
 //
 // Parameters:
 //   f        - the integrand: n integrals of the current round
@@ -1899,9 +1932,12 @@ static void add_round(
 //
 // Side effects: writes result. The members grid, lattice and bucket of f
 // point to locals of this function after it returns, so f must not be used
-// again without new pointers.
-// Thread safety: call it from one thread; add_round starts the OpenMP
-// threads.
+// again without new pointers. It sets f->use_32_bits for the main rounds,
+// and f->n changes during the rounds and is n again on return.
+// Thread safety: several threads may call it at the same time, each with
+// its own arguments. It starts its own OpenMP threads (add_round): do not
+// call it from inside an OpenMP parallel region, where it would run on one
+// thread.
 //
 // Parameters:
 //   f          - the integrand, with term, ndim, n and table set
@@ -2142,7 +2178,11 @@ static int choose_device(const char* device, int* use_gpu)
 // integrate computes them, and the results go back to their places in the
 // request.
 //
-// Side effects: writes results. Thread safety: call it from one thread.
+// Side effects: writes results.
+// Thread safety: several threads may call it at the same time, each with
+// its own arguments. It starts its own OpenMP threads (add_round): do not
+// call it from inside an OpenMP parallel region, where it would run on one
+// thread.
 //
 // Parameters:
 //   request  - the request
@@ -2223,8 +2263,10 @@ static int pmm_buckets(
 // free(NULL) makes the release safe after a failed allocation.
 //
 // Side effects: writes results. Nothing is remembered between calls.
-// Thread safety: starts the OpenMP threads itself (add_round). Several
-// threads may call it at the same time.
+// Thread safety: several threads of the caller may call it at the same
+// time, because the calls share no memory. It starts its own OpenMP threads
+// (add_round, or the workers of the GPU): do not call it from inside an
+// OpenMP parallel region, where it would run on one thread.
 //
 // Parameters:
 //   request - what to compute
@@ -2292,7 +2334,11 @@ int cudeft_pmm_batch(
 // integrate computes the integral of 3 variables, ln q from ln q_min to
 // ln lambda.
 //
-// Side effects: writes results. Thread safety: call it from one thread.
+// Side effects: writes results.
+// Thread safety: several threads may call it at the same time, each with
+// its own arguments. It starts its own OpenMP threads (add_round): do not
+// call it from inside an OpenMP parallel region, where it would run on one
+// thread.
 //
 // Parameters:
 //   request - the request, with the one-loop term
@@ -2362,8 +2408,10 @@ static int bispectrum_one_loop(
 //   4. Release the spectrum.
 //
 // Side effects: writes results. Nothing is remembered between calls.
-// Thread safety: starts the OpenMP threads itself for the one-loop term.
-// Several threads may call it at the same time.
+// Thread safety: several threads of the caller may call it at the same
+// time, because the calls share no memory. On the processor the one-loop
+// term starts its own OpenMP threads (add_round): do not call it from
+// inside an OpenMP parallel region, where it would run on one thread.
 //
 // Parameters:
 //   request - what to compute

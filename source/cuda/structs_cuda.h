@@ -129,7 +129,8 @@
 // The correction. Every CORRECTION_STEP-th point, in both precisions, gives
 // CORRECTION_STEP times its 64-bit minus its 32-bit value. This removes the
 // bias of the 32-bit sum (correct_two_loops in cuda_batch.cu; source/README.md,
-// section The mixed 32-bit and 64-bit calculation).
+// section The mixed 32-bit and 64-bit calculation). The header of
+// cuda_batch.cu (PRECISION) says why the 32-bit sum has a bias.
 //
 // When the mixed sum does not pay. A bucket of two loops uses it only if
 // ln(lambda/k_max) <= MAX_LN_CUTOFF_MIXED = ln 250, with lambda the cutoff
@@ -201,9 +202,10 @@
 
 // --- NUMBERS ---
 // The polynomial of exp. linear_spectrum_double of cuda_batch.cu computes
-// exp(u) as a polynomial of order 8 for |u| <= MAX_HORNER = 0.1, and calls
-// exp beyond. The first term left out is u^9/9!, at most 0.1^9/362880 =
-// 2.8e-15.
+// exp(u), with u the change of ln P from a row (not the lattice
+// coordinate), as a polynomial of order 8 for |u| <= MAX_HORNER = 0.1, and
+// calls exp beyond. The first term left out is u^9/9!, at most
+// 0.1^9/362880 = 2.8e-15.
 //
 // MAX_HORNER and MAX_SMALL_EXPONENT. The processor uses the same bound 0.1
 // under the name MAX_SMALL_EXPONENT (kernel_types.h). There it also sets the
@@ -286,8 +288,8 @@ typedef struct
 // b is the bucket of ../structs.h, filled by cudeft_fill_bucket.
 // complete_bucket of cuda_batch.cu fills the 32-bit fields from it.
 //
-// The arrays have one entry for each active wavenumber: entry a is the a-th
-// integral that still needs samples, in the order of the bucket.
+// The arrays have one element for each active wavenumber: element a is the
+// a-th integral that still needs samples, in the order of the bucket.
 // ---------------------------------------------------------------------------
 typedef struct
 {

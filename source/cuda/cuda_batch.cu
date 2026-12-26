@@ -82,6 +82,9 @@
 //   - the main rounds of two loops and of the bispectrum use the mixed
 //     calculation: every sample in 32 bits, the hard samples again in 64
 //     bits, and a correction from every CORRECTION_STEP-th point in both.
+//     Two loops use it only in a bucket with ln(lambda/k_max) <= ln 250
+//     (MAX_LN_CUTOFF_MIXED), and not in the rounds after a first main round
+//     with more than 55 percent hard samples (integrate_bucket).
 // A GPU with a smaller ratio uses 64 bits everywhere. The sums are always
 // 64-bit numbers.
 //
@@ -97,6 +100,12 @@
 // calculation). The correction adds noise, which enters the scatter of the
 // replicates, and with it the error.
 //
+// Why a correction. The rounding error of a 32-bit value is a fixed
+// function of the sample: the same sample always gives the same error. Its
+// average over the samples is in general not 0, so the 32-bit sum tends to a
+// slightly wrong value, a bias, that more samples do not remove. The last
+// sum of S measures this bias.
+//
 // REPRODUCIBLE BITS
 // The samples follow from the seed, as on the processor. The sums of a
 // round, however, use atomicAdd: the blocks add their totals in the order in
@@ -111,6 +120,13 @@
 // Each thread is a worker: it drives one stream of one GPU and computes
 // whole buckets. No worker writes the memory of another, and each bucket
 // writes its own results.
+//
+// The file keeps no global state, and each call has its own memory and its
+// own streams. So several threads of the caller may call the two public
+// functions at the same time; calls on one GPU share its time and memory.
+// cudeft_gpu_pmm_batch starts its own OpenMP threads (integrate_buckets):
+// do not call it from inside an OpenMP parallel region, where it would run
+// on one thread.
 // ---------------------------------------------------------------------------
 
 // ============================================================================
@@ -267,7 +283,8 @@ extern "C" {
 // outside the table.
 //
 // The step. u = (ln k - ln k_i) d ln P/d ln k is the change of ln P from
-// row i, and P(k) = P_i exp(u). For |u| <= MAX_HORNER = 0.1, exp(u) is its
+// row i, and P(k) = P_i exp(u). This u is a local name of the exponent, not
+// the lattice coordinate. For |u| <= MAX_HORNER = 0.1, exp(u) is its
 // Taylor series up to u^8, in the Horner form. fma(a, b, c) computes a b + c
 // with one rounding, so each fma multiplies by u and adds the next
 // coefficient:
@@ -659,7 +676,8 @@ static __device__ __forceinline__ double warp_sum(double value)
 // order of the additions does not change it.
 //
 // finish_round reads the counts: an integral with zero error is converged
-// only if some sample reached it (structs_cuda.h, bucket_arrays).
+// only if some sample reached it (the rule is in finish_round; bucket_arrays
+// of structs_cuda.h holds the counts).
 //
 // Side effects: adds to *hits. Thread safety: all 32 lanes of a warp call it
 // together.
@@ -885,29 +903,38 @@ static __device__ __forceinline__ void add_listed(
 // ============================================================================
 
 // ---------------------------------------------------------------------------
-// P22, P13 and quad: variables ln r and mu, each point with its mirror 1 - mu
+// P22, P13 and quad: variables ln r and mu, each point with its mirror point
 //
 // The variables (source/README.md, sections The power spectrum at one loop
 // and Open momenta and their regions):
 //   - x on axis 0 gives ln r = lnr_lo + L x, with r = q/k on the range of
 //     the bucket;
-//   - u on axis 1 gives mu, the cosine of r with k, in [0, 1]. The angle
-//     around k needs no variable: the integrand does not depend on it.
+//   - the lattice coordinate u on axis 1 gives mu in [0, 1], the variable
+//     of the cosine: the branches minus and plus of kernels_one_loop map it
+//     to the cosine c of q with k. The angle around k needs no variable:
+//     the integrand does not depend on it.
 // kernels_one_loop of ../spt_kernels.h returns the factors of P(k) (closed,
 // P13) and of P(|k - r|) and P(|k + r|) (minus and plus, P22 or quad), with
 // the logarithms of the open momenta.
 //
-// The mirror point. Each point is evaluated at mu_a = map(u) and at mu_b =
-// map(1 - u), each with the Jacobian of its own cell. The two values are
-// two estimates of the same integral, and their errors partly cancel. The
-// factor 0.5 of front makes the pair count as one sample. The weight for the
-// grid goes to the cell of u only, as in batch.c.
+// The mirror point, the map of 1 - u. Each point is evaluated at mu_a =
+// map(u) and at mu_b = map(1 - u), each with the Jacobian of its own cell.
+// The two values are two estimates of the same integral, and their errors
+// partly cancel. The factor 0.5 of front makes the pair count as one
+// sample. The weight for the grid goes to the cell of u only, as in batch.c.
 //
-// front = 0.5/(2 pi^2): the 0.5 of the pair, times 1/(2 pi^2), the measure
-// of the loop integral in ln r and mu that the kernels of kernels_one_loop
-// expect. J = front L J_r r^3 is the volume of the sample on the axis of
-// ln r. The Jacobians of mu, J_a and J_b, multiply the kernels of their
-// point, and k^3 of each wavenumber turns the volume into (h/Mpc)^3.
+// The factors of front. front = 0.5/(2 pi^2) = 1/(4 pi^2), read as three
+// factors, as in fill_one_loop of batch.c (source/README.md, section The
+// variables of the samples):
+//   - 1/(4 pi^2), the measure int_q = k^3/(4 pi^2) int r^3 d(ln r)
+//     int_{-1}^{1} dc, with c the cosine of q with k;
+//   - 2, because mu in [0, 1] stands for all cosines: the closed term is
+//     even in the cosine, and the two branches of the open terms cover the
+//     region |k - q| > q, which counts twice;
+//   - 1/2 for the mirror pair, whose sum counts twice.
+// J = front L J_r r^3 is the volume of the sample on the axis of ln r. The
+// Jacobians of mu, J_a and J_b, multiply the kernels of their point, and
+// k^3 of each wavenumber turns the volume into (h/Mpc)^3.
 //
 // The value at wavenumber j, with q = k r inside [q_min, lambda]:
 //
@@ -1088,8 +1115,8 @@ typedef struct
 // in units of k^6. cospi(x) computes cos(pi x) without the rounding of the
 // product pi x.
 //
-// Side effects: writes cell and, for a sample in range, *sample. Thread
-// safety: any thread may call it.
+// Side effects: writes cell and, for a sample in range, *sample.
+// Thread safety: any thread may call it.
 //
 // Parameters:
 //   bucket  - the active wavenumbers
@@ -1402,10 +1429,13 @@ static __device__ __forceinline__ double sample_value_float(
 // the loop over the wavenumbers. The answer is the same in all lanes, so
 // warp_sum and count_hits in the loop still have all 32 lanes.
 //
-// The stage runs on every GPU in the rounds that adapt the grid, and in the
-// main rounds on a GPU that is fast in 64 bits, with a large cutoff, or in
-// the later rounds of a bucket where more than 55 percent of the samples of
-// the first main round were hard (integrate_bucket).
+// When the stage runs (integrate_bucket):
+//   - on every GPU, in the rounds that adapt the grid;
+//   - in the main rounds on a GPU that is fast in 64 bits;
+//   - in the main rounds on any GPU, if ln(lambda/k_max) > ln 250 for the
+//     bucket (MAX_LN_CUTOFF_MIXED);
+//   - in the later main rounds of a bucket where more than 55 percent of
+//     the samples of the first main round were hard.
 //
 // Side effects: adds to g->sums, and to g->cells (do_adapt = 1) or g->hits
 // (do_adapt = 0, replicate 0). Thread safety: a stage; its blocks add with
@@ -1501,7 +1531,9 @@ static __global__ void sum_two_loops(
 // The first stage of the mixed calculation (add_two_loops_mixed). Each point
 // is sorted by make_sample_float:
 //   - an easy sample adds its 32-bit value at every k to the sums, with
-//     weight 1;
+//     the factor 1. The processor gives a correction point the factor
+//     1 - 64 in 32 bits; here correct_two_loops adds 64 (f - g) for it
+//     instead, which gives the same total;
 //   - a hard sample adds nothing here. append_hard lists its item, (r << 56)
 //     | idx, and sum_two_loops_hard adds its 64-bit value later;
 //   - a sample outside adds nothing.
@@ -1590,8 +1622,8 @@ static __global__ void sum_two_loops_32bit(
 //
 // The third stage of the mixed calculation. Each item of the list names a
 // replicate and a point (HARD_R_SHIFT). The thread places the point again in
-// 64 bits and adds its value at every k, with weight 1, to the sum of its
-// replicate.
+// 64 bits and adds its value at every k, with the factor 1, to the sum of
+// its replicate.
 //
 // Which items a thread takes. In iteration i, the 128 threads of block b
 // take the 128 items (b*samples + i)*128 + t. Example: with samples = 4,
@@ -1719,7 +1751,7 @@ static __global__ void correct_two_loops(
     bucket_arrays* g,          // reads bucket and both grids, adds to sums
     const cudeft_lattice lattice,  // the lattice of this round
     const uint64_t first,      // first point of the chunk
-    const uint64_t ncorrect,   // corrected samples of each replicate
+    const uint64_t ncorrect,   // correction points of each replicate
     const int samples          // correction points of each thread
   )
 {
@@ -1802,7 +1834,7 @@ static __global__ void correct_two_loops(
 
 // ---------------------------------------------------------------------------
 // The value of one sample of the one-loop bispectrum in 64 bits
-// (source/README.md, section The bispectrum)
+// (source/README.md, sections The bispectrum and The bispectrum samples)
 //
 // The variables of the point:
 //   - x[0] gives ln q = ln q_min + lnq_range x[0], with q in h/Mpc;
@@ -2031,8 +2063,8 @@ static __device__ __forceinline__ void add_threads(
 // A thread stops at the first point beyond npoints: the loop has no
 // function of the warp, so the lanes may leave it at different times.
 //
-// Side effects: adds to g->sums and, with do_adapt = 1, to g->cells. Thread
-// safety: a stage; its blocks add with atomicAdd.
+// Side effects: adds to g->sums and, with do_adapt = 1, to g->cells.
+// Thread safety: a stage; its blocks add with atomicAdd.
 //
 // Parameters:
 //   spec      - the spectrum in 64 bits
@@ -2102,9 +2134,10 @@ static __global__ void sum_bispectrum(
 //
 // The first stage of the mixed calculation of the bispectrum
 // (add_bispectrum_mixed). An easy sample adds its 32-bit value to the total
-// of the thread, with weight 1. A hard sample adds 0 and is listed with the
-// item (slot << 40) | idx, for sum_bispectrum_hard. Every lane runs all
-// iterations, also beyond npoints, because append_hard needs all 32 lanes.
+// of the thread, with the factor 1 (correct_bispectrum adds the correction).
+// A hard sample adds 0 and is listed with the item (slot << 40) | idx, for
+// sum_bispectrum_hard. Every lane runs all iterations, also beyond npoints,
+// because append_hard needs all 32 lanes.
 //
 // __launch_bounds__(THREADS_PER_BLOCK, 3) tells the compiler that a block has
 // at most 128 threads and that 3 blocks should fit on one core of the GPU at
@@ -2252,7 +2285,7 @@ static __global__ void correct_bispectrum(
     const double lnq_range,    // ln lambda - ln q_min
     const cudeft_lattice lattice,  // the lattice of this round
     const uint64_t first,      // first point of the chunk
-    const uint64_t ncorrect,   // corrected samples of each replicate
+    const uint64_t ncorrect,   // correction points of each slot
     const int samples          // correction points of each thread
   )
 {
@@ -2324,8 +2357,8 @@ static __global__ void correct_bispectrum(
 // Python raises as ValueError (source/cuda/README.md, FAQ: What does a CUDA
 // error message mean?).
 //
-// Side effects: writes the message with log_error for an error. Thread
-// safety: any processor thread may call it.
+// Side effects: writes the message with log_error for an error.
+// Thread safety: any processor thread may call it.
 //
 // Parameters:
 //   error  - return value of a CUDA call
@@ -2662,7 +2695,10 @@ static void adapt_grid(
 // allowed and it counts as sampled. With hits, an integral with zero error
 // counts as sampled only if some sample of replicate 0 had a nonzero value:
 // a region that no sample has reached yet stays active. Without hits (the
-// bispectrum), every integral counts as sampled.
+// bispectrum), every integral counts as sampled: a triangle whose
+// replicates all give 0 leaves after its first main round. This differs
+// from the processor, which keeps such an integral active
+// (source/cuda/README.md, section Limits).
 //
 // The size of the next round. The excess of an integral that stays is its
 // error over its allowed error, or CUDEFT_NO_ERROR_EXCESS if it allows no
@@ -2670,8 +2706,8 @@ static void adapt_grid(
 // cudeft_next_goal multiplies done by 2, 4 or 8, at most up to max_points
 // (source/README.md, section Rounds).
 //
-// Side effects: changes x: totals, results and the active list. Thread
-// safety: any processor thread may call it for its own set.
+// Side effects: changes x: totals, results and the active list.
+// Thread safety: any processor thread may call it for its own set.
 //
 // Parameters:
 //   x              - input and output: the integrals
@@ -2954,8 +2990,8 @@ static int start_sum(
 // The list of one chunk is used before the next chunk clears it: the stream
 // runs step 5 of one chunk before step 1 of the next.
 //
-// Side effects: queues the stages and adds to g->sums and g->hits. Thread
-// safety: one worker calls it for its own state.
+// Side effects: queues the stages and adds to g->sums and g->hits.
+// Thread safety: one worker calls it for its own state.
 //
 // Parameters:
 //   s       - the worker
@@ -3253,8 +3289,12 @@ static int integrate_bucket(
 // whose open_state failed still takes buckets, and skips them.
 //
 // Side effects: writes results; allocates and releases the GPU memory of
-// every worker. Thread safety: call it from one thread; it starts the
-// workers itself.
+// every worker. GPU 0 is the current GPU of the calling thread afterwards,
+// because the calling thread is worker 0.
+// Thread safety: several threads of the caller may call it at the same
+// time, each with its own arguments. It starts its own OpenMP threads (the
+// workers): do not call it from inside an OpenMP parallel region, where it
+// would run on one thread.
 //
 // Parameters:
 //   request  - the request of p_mm
@@ -3627,8 +3667,12 @@ extern "C" int cudeft_gpu_available(void)
 // results[i], whatever the order of the request.
 //
 // Side effects: writes results; allocates and frees processor and GPU
-// memory. Thread safety: call it from one thread; it starts the workers
-// itself.
+// memory. GPU 0 is the current GPU of the calling thread afterwards
+// (integrate_buckets).
+// Thread safety: several threads of the caller may call it at the same
+// time, because the calls share no memory. It starts its own OpenMP threads
+// (integrate_buckets): do not call it from inside an OpenMP parallel
+// region, where it would run on one thread.
 //
 // Parameters:
 //   request - the request: term, cutoff, linear spectrum and wavenumbers
@@ -3686,7 +3730,11 @@ extern "C" int cudeft_gpu_pmm_batch(
 // 1024 ... 1199.
 //
 // Side effects: writes results; allocates and frees processor and GPU
-// memory. Thread safety: call it from one thread.
+// memory. GPU 0 is the current GPU of the calling thread afterwards
+// (cudaSetDevice of open_state).
+// Thread safety: several threads of the caller may call it at the same
+// time, because the calls share no memory. It runs on the calling thread
+// and starts no OpenMP threads.
 //
 // Parameters:
 //   request - the request: cutoff, linear spectrum and triangles

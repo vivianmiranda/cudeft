@@ -56,15 +56,16 @@ need not agree with HMCode2020, and their difference can grow with k.
 
 How to read this example
 ------------------------
-The steps are marked in the code:
+The steps are marked in the code, with these banners:
   1. SETTINGS. The redshifts, the wavenumbers, the cutoff and the accuracy.
-  2. WAVENUMBERS. 31 wavenumbers evenly spaced in ln k.
-  3. LINEAR SPECTRUM AND GROWTH FACTOR. One run of CAMB.
-  4. LOOP TERMS AT z = 0. A short warm-up call, then one call of p_mm for
-     each of the terms "1", "quad" and "2". The program prints the time of
-     each call.
-  5. RESCALING AND TABLES. D(z)^4 and D(z)^6, the boosts, one table for each
-     redshift.
+  2. WAVENUMBERS (15 POINTS PER DECADE, 0.005 TO 0.5 h/Mpc). 31 wavenumbers
+     evenly spaced in ln k.
+  3. LINEAR SPECTRUM AND GROWTH FACTOR D(z) FROM CAMB. One run of CAMB.
+  4. EFT LOOP TERMS AT z = 0 (EVALUATED ONCE). A short warm-up call, then
+     one call of p_mm for each of the terms "1", "quad" and "2". The
+     program prints the time of each call.
+  5. RESCALE BY D(z)^4, D(z)^6 AND SAVE BOOST TABLES. The boosts, one table
+     for each redshift.
   6. FIGURE.
 
 Output

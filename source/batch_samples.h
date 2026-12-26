@@ -70,7 +70,7 @@ typedef struct
 // N J for v4d and (1 - N) J for v8f, N = CORRECTION_STEP (place_two_loops of
 // batch.c).
 //
-// Side effects: writes the entry m->n of every array of m, and adds 1 to
+// Side effects: writes the element m->n of every array of m, and adds 1 to
 // m->n. There is no check of the length: the caller appends at most
 // LOOP_BLOCK samples. Thread safety: one thread for each m.
 //
@@ -117,7 +117,8 @@ static inline void SPT(append)(
 // open momentum of the entry e. An entry is one open momentum of a sample,
 // with its kernel:
 //   - one loop (fill_one_loop of batch.c), 4 entries: the branches minus and
-//     plus of the point and of its mirror, the map of 1 - u, in the order
+//     plus of the point and of its mirror point (u the lattice coordinate
+//     of the cosine, and the mirror point the map of 1 - u), in the order
 //     minus, plus, mirror minus, mirror plus. The kernels and closed
 //     contain the Jacobians of the two cosines; J holds the rest of the
 //     volume;
@@ -147,7 +148,8 @@ typedef struct
 //   2. P_row, and slope = the change of ln P from this row to the next, from
 //      the pairs of the table (read_pairs);
 //   3. u = (position - row) slope, and P = P_row e^u.
-// Step 3 is the straight line in ln P against ln k between two rows. Outside
+// Step 3 is the straight line in ln P against ln k between two rows. Here u
+// is a local name of the exponent, not the lattice coordinate. Outside
 // the table the row stays at the first or the last row, so P continues the
 // line of that row.
 //
@@ -217,6 +219,10 @@ KERNEL REAL SPT(linear_spectrum)(
 // The entries. kernel[0 ... 3] and ln_s[0 ... 3] are the four entries of
 // P42, kernel[4 ... 7] and ln_s[4 ... 7] those of P33b, and closed holds P51
 // and P33a.
+//
+// An empty list. m->n = 0 is allowed, for a block in which no sample went
+// to this precision: no lane is padded, block->n is 0, and add_block adds
+// nothing.
 //
 // Side effects: writes the padding lanes of m, and block. Thread safety: one
 // thread for each m and block.
