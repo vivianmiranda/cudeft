@@ -1068,8 +1068,9 @@ one rounding (an FMA), which does not depend on the threads.
 
 **The GPU** adds its samples with atomic additions (`atomicAdd`: an addition to a
 place in memory that no other thread can interrupt), in an order that changes from
-run to run. Its last digits are not reproducible, and its results agree with the
-processor within the errors ([cuda/README.md](cuda/README.md)).
+run to run. Its results change from run to run by much less than the requested
+error, and they agree with the processor within the errors
+([cuda/README.md](cuda/README.md)).
 
 ## The calculation on a GPU <a name="gpu"></a>
 
@@ -1232,6 +1233,10 @@ range of $`\ln r`$. Another wavenumber in the request can change the bucket, and
 it the samples of its neighbors. The result then changes by an amount of the order
 of its error. On the processor, a request with the same wavenumbers gives the same
 bits.
+
+The triangles of `b_mmm` are independent on the processor. On the GPU, up to 512
+triangles share the size of each round, so a triangle can get more samples when
+others need them.
 
 ## :interrobang: FAQ: What does the code return if an integral does not reach its error? <a name="unfinished"></a>
 

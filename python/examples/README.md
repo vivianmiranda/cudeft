@@ -420,7 +420,8 @@ logk = np.log(np.geomspace(0.01, 0.3, 20))
 
 # One call for each term, at z = 0, with the cutoff 10 h/Mpc
 P_1loop = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "1", epsrel=1.0e-3)
-P_2loop = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2", epsrel=1.0e-3)
+P_2loop = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2", epsrel=1.0e-3,
+                      n_calls=10000000)
 
 # The loops at z = 0.5 [(Mpc/h)^3]
 print(D**4*P_1loop[:3] + D**6*P_2loop[:3])
@@ -470,8 +471,8 @@ python matter_power.py --device gpu
 ```
 
 Without `--device`, the example takes the GPU whenever `cudeft.has_gpu()` is
-`True`. The GPU adds its sums in an order that changes from run to run, so the
-last digits of its tables change as well, far below the requested errors.
+`True`. The GPU adds its sums in an order that changes from run to run, so its
+tables change as well, by much less than the requested errors.
 [source/cuda/README.md](../../source/cuda/README.md) explains the GPU code.
 
 ## :interrobang: FAQ: Why does matter_power.py make a warm-up call? <a name="warm_up"></a>

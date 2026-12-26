@@ -330,7 +330,7 @@ def main():
             fontsize=12,
         )
         plt.xlim(K_MIN, K_MAX)
-        plt.ylim(0.7, 2.2)
+        plt.ylim(0.7, 3.1)
         plt.legend(frameon=False, fontsize=10, ncol=2)
         plt.savefig("matter_power.png", dpi=150, bbox_inches="tight")
         print("The figure is in matter_power.png")

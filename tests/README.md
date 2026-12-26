@@ -60,18 +60,20 @@ once therefore passes in every run on that installation.
 Table 1 lists the tests in the order of the file. Some tests have several
 **cases**: the line `@pytest.mark.parametrize` above such a test gives a list
 of arguments, and pytest runs the test once for each entry. pytest counts each
-case as one test, so the file has 40 tests.
+case as one test, so the file has 42 tests.
 
 **Table 1.** The tests of `test_cudeft.py`.
 
 | Test | Group | Cases | Comparison |
 | --- | --- | --- | --- |
 | `test_one_loop_against_the_textbook` | [Known values](#known_values) | 6 | within $`2 \times 10^{-3}`$ of the term quad |
+| `test_cutoff_against_the_textbook` | [Known values](#known_values) | 1 | within $`2 \times 10^{-3}`$ of the term quad |
 | `test_bispectrum_at_tree_level` | [Known values](#known_values) | 1 | relative $`10^{-4}`$ |
 | `test_reference_values` | [Known values](#known_values) | 9 | within the requested errors; rounding without an integral |
 | `test_reference_values_on_the_gpu` | [The GPU](#gpu) | 4 | within the requested errors |
 | `test_threads_and_repeated_calls` | [Digit by digit](#digit_by_digit) | 1 | every digit |
 | `test_order_and_types_of_the_inputs` | [Digit by digit](#digit_by_digit) | 1 | every digit |
+| `test_more_wavenumbers_than_one_bucket_holds` | [Digit by digit](#digit_by_digit) | 1 | every digit |
 | `test_wrong_arguments` | [Arguments](#arguments) | 14 | the text of the message or of stderr |
 | `test_tables_with_steep_rows` | [Arguments](#arguments) | 1 | relative $`10^{-8}`$ (one loop) and $`10^{-4}`$ (two loops) between two tables |
 | `test_compiled_module_checks_the_lengths` | [Arguments](#arguments) | 1 | the text of the message |
@@ -121,7 +123,7 @@ python -m pytest tests
 
 While the tests run, pytest prints one character for each test: a dot for a
 test that passes, `s` for a skipped test and `F` for a test that fails. The
-last line counts the results, such as `35 passed, 5 skipped`. No test may
+last line counts the results, such as `37 passed, 5 skipped`. No test may
 fail. pytest also ends with an exit status, 0 if no test fails and 1 if a test
 fails, which the command `echo $?` prints.
 
@@ -277,6 +279,16 @@ every term against the reference values.
 - A failure means: a wrong kernel $`F_2`$ or $`F_3`$, a wrong factor, a wrong
   region of the open momentum, or a wrong range of the loop momenta.
 
+**`test_cutoff_against_the_textbook`**
+
+- What it proves: `p_mm` integrates up to the cutoff of the request. All other
+  tests of values have the cutoff $`10`$ h/Mpc.
+- How: the term `"1"` at $`k = 0.1`$ h/Mpc with the cutoff $`1`$ h/Mpc, against
+  `one_loop` with the same cutoff. The limit is that of
+  [The textbook test](#within_errors). Between the cutoffs $`1`$ and $`10`$ h/Mpc
+  the value changes by 4% of quad, 20 times the limit.
+- A failure means: the cutoff of the request does not reach the calculation.
+
 **`test_bispectrum_at_tree_level`**
 
 - What it proves: the terms `"0"` and `"soundspeed"` of `b_mmm` follow the
@@ -343,6 +355,16 @@ Results that must agree in every bit.
   input has another type, or the result is the memory of the compiled module
   and not a copy.
 
+**`test_more_wavenumbers_than_one_bucket_holds`**
+
+- What it proves: the wavenumbers after the first bucket get their values.
+- How: a bucket holds at most 64 wavenumbers. `p_mm` of the term quad at 100
+  wavenumbers between 0.1 and 0.2 h/Mpc makes one bucket of 64 and one of 36. A
+  call with these 36 alone makes the same bucket, with the same samples, so its
+  values must have the same digits.
+- A failure means: a bucket after the first one is lost, or writes its values to
+  the wrong places.
+
 ## Arguments <a name="arguments"></a>
 
 **`test_wrong_arguments`** (14 cases)
@@ -407,7 +429,8 @@ Results that must agree in every bit.
   allowed error, and a normal call says nothing.
 - How: `p_mm` at two wavenumbers with `epsrel=1e-9`, an error that the largest
   number of samples cannot reach, must write one line with `2 of 2 integrals`
-  to stderr. With `epsrel=1e-3`, stderr must stay empty.
+  to stderr. The line must name the `n_calls` of the call, 300000. With
+  `epsrel=1e-3`, stderr must stay empty.
 - A failure means: a result can be less accurate than requested without a sign
   (`cudeft_warn_missed` of `source/batch.c`).
 
@@ -601,11 +624,13 @@ python -m pytest tests/test_cudeft.py::test_bispectrum_at_tree_level -l
 | Failed test | What the change broke |
 | --- | --- |
 | `test_one_loop_against_the_textbook` | a one-loop kernel, a factor, the region of the open momentum, or the range of the loop momenta |
+| `test_cutoff_against_the_textbook` | the cutoff on its way from `p_mm` to the samples |
 | `test_bispectrum_at_tree_level` | $`F_2`$, a factor of `cudeft_eval_bispec_tree`, or the triangle (`cudeft_make_triangle` in `source/structs.c`) |
 | `test_reference_values` | a kernel, a factor or a term; or a new draw of samples that fails by chance |
 | `test_reference_values_on_the_gpu` | the GPU code of `source/cuda/` |
 | `test_threads_and_repeated_calls` | the order of a sum, a value kept from one call to the next, memory read before it is written, or a crash at the exit of Python |
 | `test_order_and_types_of_the_inputs` | the buckets, the copies of the inputs in `python/cudeft/__init__.py`, or the copy of the result |
+| `test_more_wavenumbers_than_one_bucket_holds` | the division into buckets (`cudeft_make_buckets` of `source/batch.c`), or the places of their results |
 | `test_wrong_arguments` | a check of `python/cudeft/__init__.py`, `source/structs.c` or `source/batch.c`, or the text of its message |
 | `test_tables_with_steep_rows` | `check_spectrum` of `source/structs.c` or `table_init` of `source/batch.c` |
 | `test_compiled_module_checks_the_lengths` | `check_length` of `source/loops_wrapper.cpp` |
@@ -619,7 +644,7 @@ The four cases of `test_reference_values_on_the_gpu` and
 `True`. It needs two things: the package was
 installed with `CUDEFT_GPU=ON`, and CUDA finds a GPU when pytest starts.
 Otherwise pytest skips the five tests with the reason `no GPU`, and the last
-line counts `35 passed, 5 skipped`.
+line counts `37 passed, 5 skipped`.
 
 **Step :one:** List the GPUs that the computer has. The program `nvidia-smi`
 comes with the NVIDIA driver.

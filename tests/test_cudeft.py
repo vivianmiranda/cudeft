@@ -118,7 +118,7 @@ def F2(a2, b2, ab):
     return 5.0/7.0 + 0.5*ab*(1.0/a2 + 1.0/b2) + 2.0/7.0*ab**2/(a2*b2)
 
 
-def one_loop(k, power_of_F2):
+def one_loop(k, power_of_F2, cutoff=CUTOFF):
     """The one-loop integrals at one k, by Gauss-Legendre quadrature.
 
     The formulas of the review arXiv:astro-ph/0112551, independent of the
@@ -138,7 +138,7 @@ def one_loop(k, power_of_F2):
     ln|(1 + r)/(1 - r)|.
 
     Quadrature. leggauss(n) returns n nodes in [-1, 1] and their weights. The
-    integral over ln r runs from ln(K_MIN/k) to ln(CUTOFF/k), the momenta of
+    integral over ln r runs from ln(K_MIN/k) to ln(cutoff/k), the momenta of
     the package, in five pieces split at r = 0.1, 0.5, 1 and 2, with 300 nodes
     each. The splits put the kinks of the integrand at the ends of the
     pieces: mu_max bends at r = 1/2, and the kernel of P13 has a logarithm at
@@ -146,17 +146,18 @@ def one_loop(k, power_of_F2):
 
     Arguments:
       k           = the wavenumber [h/Mpc]. The splits above must lie
-                    inside the range of ln r: K_MIN/k < 0.1 and CUTOFF/k > 2,
-                    so 1e-3 < k < 5. The checks call it at 0.05, 0.1 and
-                    0.2.
+                    inside the range of ln r: K_MIN/k < 0.1 and cutoff/k > 2,
+                    so 1e-3 < k < cutoff/2. The checks call it at 0.05, 0.1
+                    and 0.2.
       power_of_F2 = 2 for P22 + P13, 1 for quad.
+      cutoff      = the largest loop momentum [h/Mpc].
 
     Returns:
       the integral [(Mpc/h)^3].
     """
     nodes, weights = np.polynomial.legendre.leggauss(300)
     x, wx = np.polynomial.legendre.leggauss(200)
-    edges = np.log([K_MIN/k, 0.1, 0.5, 1.0, 2.0, CUTOFF/k])
+    edges = np.log([K_MIN/k, 0.1, 0.5, 1.0, 2.0, cutoff/k])
     total = 0.0
     for low, high in zip(edges[:-1], edges[1:]):
         # The nodes of one piece in r, and their weights in dr.
@@ -202,6 +203,19 @@ def test_one_loop_against_the_textbook(term, power_of_F2, k):
     expected = one_loop(k, power_of_F2)
     scale = one_loop(k, 1)  # P22 + P13 is a small difference of large terms
     assert abs(value[0] - expected) < 2.0e-3*scale
+
+
+def test_cutoff_against_the_textbook():
+    """p_mm uses the cutoff of the request.
+
+    The other tests of values have the cutoff 10 h/Mpc. With 1 h/Mpc, the
+    term "1" at k = 0.1 h/Mpc changes by 4% of quad, because P13 has no
+    momenta between 1 and 10 h/Mpc. The tolerance is 2e-3 of quad, as in
+    test_one_loop_against_the_textbook.
+    """
+    k = 0.1
+    value = cudeft.p_mm(np.log([k]), LOG_P, LOG_K, 1.0, "1", epsrel=1.0e-3, device="cpu")
+    assert abs(value[0] - one_loop(k, 2, cutoff=1.0)) < 2.0e-3*one_loop(k, 1, cutoff=1.0)
 
 
 def test_bispectrum_at_tree_level():
@@ -419,6 +433,20 @@ def test_order_and_types_of_the_inputs():
     assert 0 == cudeft.p_mm([], LOG_P, LOG_K, CUTOFF, "quad", device="cpu").size
 
 
+def test_more_wavenumbers_than_one_bucket_holds():
+    """The wavenumbers of the second bucket have the values of their own call.
+
+    A bucket holds at most 64 wavenumbers (CUDEFT_MAX_BATCH_K). The 100
+    wavenumbers here lie within a factor of 2, so the first 64 make one
+    bucket and the last 36 another one. A call with these 36 alone makes the
+    same bucket, with the same samples, so every digit must agree.
+    """
+    logk = np.log(np.geomspace(0.1, 0.2, 100))
+    together = cudeft.p_mm(logk, LOG_P, LOG_K, CUTOFF, "quad", device="cpu")
+    alone = cudeft.p_mm(logk[64:], LOG_P, LOG_K, CUTOFF, "quad", device="cpu")
+    assert np.array_equal(together[64:], alone)
+
+
 # ---------------------------------------------------------------------------
 # Arguments
 # ---------------------------------------------------------------------------
@@ -511,13 +539,17 @@ def test_warning_above_the_allowed_error(capfd):
     """One line on stderr counts the integrals above their allowed error.
 
     The first call asks for the relative error 1e-9, which the largest
-    number of samples cannot reach, at two wavenumbers of two buckets. The
-    second one asks for 1e-3 and must stay silent.
+    number of samples cannot reach, at two wavenumbers of two buckets. Its
+    line names the n_calls of the request, 300000, which is above the least
+    limit of samples of one loop (262144). The second call asks for 1e-3 and
+    must stay silent.
     """
     k = np.log([0.05, 0.4])
-    cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, "1", epsrel=1.0e-9, epsabs=0.0, device="cpu")
+    cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, "1", epsrel=1.0e-9, epsabs=0.0, n_calls=300000,
+                device="cpu")
     lines = capfd.readouterr().err.splitlines()
     assert 1 == len(lines) and "2 of 2 integrals" in lines[0], lines
+    assert "Raise n_calls above 300000" in lines[0], lines
     cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, "1", epsrel=1.0e-3, device="cpu")
     assert "" == capfd.readouterr().err
 

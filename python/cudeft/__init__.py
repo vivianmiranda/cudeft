@@ -77,10 +77,12 @@ bits every time, on any number of threads. The functions return the values
 only, without their errors. One line on stderr counts the integrals that
 reached the largest number of samples before their allowed error.
 
-Processes. After a call on the processor, a process that is a copy of this one
-(the start method "fork" of multiprocessing) can wait forever in its first
-call, because the threads of OpenMP do not survive the copy. Use the start
-method "spawn", or make the first call after the processes have started.
+Processes. After a call, on the processor or on the GPU, a process that is a
+copy of this one (the start method "fork" of multiprocessing) can wait forever
+in its first call, because the threads of OpenMP do not survive the copy.
+After a call on the GPU, or after has_gpu(), the copy cannot use the GPU
+either. Use the start method "spawn", or make the first call after the
+processes have started.
 
 Example
 -------
@@ -227,7 +229,7 @@ def _linear_spectrum(log_plin, log_klin):
     """Copy the table of the linear spectrum and check its lengths.
 
     The C code checks the rest: 2 rows or more, finite numbers, ln k that
-    increases in equal steps, and ln P without a jump.
+    increases in equal steps, and ln P of at most 50.
 
     Arguments:
       log_plin = ln P_lin at the rows, P_lin in (Mpc/h)^3 [nrows].
@@ -363,9 +365,10 @@ def p_mm(
       ValueError from the compiled module, with the reason on stderr: a
       lambda_ of 1e-4 h/Mpc or less, a table of fewer than 2 rows or whose
       ln k does not increase in equal steps, a number that is NaN or
-      infinite, a negative epsrel or epsabs, both 0, an n_calls below 1, an
-      unknown device, device="gpu" without a GPU, no memory, and an error of
-      CUDA.
+      infinite, a ln k beyond -50 or 50, a ln P above 50, a negative epsrel
+      or epsabs, both 0, an n_calls below 1, an unknown device, device="gpu"
+      without a GPU, no memory, and an error of CUDA. On the processor also a
+      table so steep or so fine that its copy needs more than 4 million rows.
       TypeError from the compiled module for an n_calls above 2^31 - 1.
     """
     logp, logk = _linear_spectrum(log_plin, log_klin)
@@ -443,8 +446,11 @@ def b_mmm(
     The integral of "1". The loop momentum q runs from 1e-4 h/Mpc to the
     cutoff lambda_, in h/Mpc (not in units of k). The samples are 3 numbers:
     ln q, the cosine of the angle between q and k1, and the angle of q
-    around k1. Each triangle has its own integral and its own rounds of
-    samples. The number of samples grows until the error is below
+    around k1. Each triangle has its own integral. On the processor it also
+    has its own rounds of samples; on the GPU, up to 512 triangles share the
+    size of each round, so a value can change with the other triangles of the
+    call, by less than its error. The number of samples grows until the error
+    is below
 
         max(epsrel |value|, epsabs |B_tree|)   if epsabs_scale is True,
         max(epsrel |value|, epsabs)            if epsabs_scale is False,
@@ -492,9 +498,11 @@ def b_mmm(
       ValueError from the compiled module, with the reason on stderr: a
       lambda_ of 1e-4 h/Mpc or less, a table of fewer than 2 rows or whose
       ln k does not increase in equal steps, a number that is NaN or
-      infinite, and an unknown device. For the term "1" also a negative
-      epsrel or epsabs, both 0, an n_calls below 1, device="gpu" without a
-      GPU, no memory, and an error of CUDA.
+      infinite, a ln k beyond -50 or 50, a ln P above 50, and an unknown
+      device. For the term "1" also a negative epsrel or epsabs, both 0, an
+      n_calls below 1, device="gpu" without a GPU, no memory, an error of
+      CUDA, and, on the processor, a table so steep or so fine that its copy
+      needs more than 4 million rows.
       TypeError from the compiled module for an n_calls above 2^31 - 1.
     """
     logp, logk = _linear_spectrum(log_plin, log_klin)

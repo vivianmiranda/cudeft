@@ -302,8 +302,12 @@ log_plin = np.log(spectra["linear"])
 logk = np.log(np.geomspace(0.005, 0.5, 31))
 
 one_loop  = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "1")
-two_loops = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2")
+two_loops = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2", n_calls=10000000)
 ```
+
+The two-loop call sets `n_calls` as the main example does: with the default
+value, several of these wavenumbers reach the largest number of samples before
+the requested error, and the call warns about them.
 
 # Accuracy, threads and the GPU <a name="accuracy"></a>
 
@@ -458,10 +462,12 @@ $`1/\sqrt{N}`$. An importance grid puts more samples where the integrand is larg
   importance grid, but by much less than the requested error.
 - **Several GPUs.** `p_mm` spreads its buckets over all GPUs that CUDA shows, and
   `b_mmm` uses the first one. The code was tested with one GPU only.
-- **Processes.** After a first call on the processor, do not copy the Python
-  process with `fork`, the default of `multiprocessing` on Linux: the threads of
-  OpenMP do not survive the copy, and the next call in the copy waits forever. Use `multiprocessing.set_start_method("spawn")`, or start
-  the processes before the first call.
+- **Processes.** After a first call, do not copy the Python process with `fork`,
+  the default of `multiprocessing` on Linux. The threads of OpenMP do not survive
+  the copy, and the next call in the copy can wait forever, after a call on the
+  processor or on the GPU. After a call on the GPU, or after `has_gpu()`, the copy
+  cannot use the GPU either. Use `multiprocessing.set_start_method("spawn")`, or
+  start the processes before the first call.
 - **Stopping a call.** Ctrl-C takes effect when the running call of `cudeft` ends.
 - **Processors.** On x86 processors, the build uses the AVX2 instructions
   (`-march=x86-64-v3`), so the package runs only on processors that have them.

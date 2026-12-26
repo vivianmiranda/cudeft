@@ -241,7 +241,7 @@ extern "C" {
 // spaced and increasing. Between the rows, ln P is a straight line in ln k,
 // and outside the table the first and the last line continue
 // (cudeft_spectrum_logp). The code takes the spacing from the first and the
-// last row, and does not read the rows between.
+// last row, and refuses a table whose other rows do not have it.
 //
 // The cutoff. Every loop momentum q is at most lambda. The open momenta,
 // such as k - q, are not cut.

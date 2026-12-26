@@ -1076,8 +1076,8 @@ static int table_init(
   if (!(nrows <= MAX_TABLE_ROWS)) {
     log_error("cudeft: ln P changes by up to %g between two rows of the "
               "linear spectrum, and its table would need %g rows, more than "
-              "%g. Cut the table where P is negligible", steepest, nrows,
-              MAX_TABLE_ROWS);
+              "%g. Cut the table where P is negligible, or give fewer rows",
+              steepest, nrows, MAX_TABLE_ROWS);
     return CUDEFT_ERROR;
   }
   const int parts = 1 + (int) (steepest/MAX_SMALL_EXPONENT);
