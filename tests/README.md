@@ -126,8 +126,8 @@ python -m pytest tests
 While the tests run, pytest prints one character for each test: a dot for a
 test that passes, `s` for a skipped test and `F` for a test that fails. The
 last line counts the results and gives the time of the run, between lines of
-`=` signs, such as `41 passed, 5 skipped in 3.19s` on the 24 cores of an Intel
-Xeon 6527P without a GPU. No test may fail. The words of the last line mean:
+`=` signs, such as `41 passed, 5 skipped in 2.98s` on the 24 cores of an Intel
+Xeon 6527P without a GPU, one thread on each core. No test may fail. The words of the last line mean:
 
 - `passed`: every `assert` of the test holds;
 - `failed`: an `assert` is false, or the test stops with an exception that it
@@ -733,7 +733,8 @@ python -m pytest tests -k gpu
 
 ## :interrobang: FAQ: How can users choose the number of threads of the tests? <a name="threads"></a>
 
-On the processor, each call of `p_mm` and `b_mmm` uses all cores, unless
+On the processor, each call of `p_mm` and `b_mmm` uses one thread for each
+hardware thread, two on each core with hyperthreading, unless
 `OMP_NUM_THREADS` sets another number of threads. OpenMP reads the variable
 once in a process, at the latest when it first starts its threads, so set it
 before pytest starts.

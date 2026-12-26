@@ -340,12 +340,13 @@ def p_mm(
                      processor. "cpu": the processor. "gpu": the GPU, an
                      error if there is none.
 
-                     The processor uses all its cores through OpenMP, a
-                     standard of compiler directives and a run-time library
-                     that divides loops among threads. Set the
-                     environment variable OMP_NUM_THREADS before Python
-                     starts to use fewer. Its results have the same bits for
-                     any number of threads.
+                     The processor computes with OpenMP, a standard of
+                     compiler directives and a run-time library that divides
+                     loops among threads. OpenMP starts one thread for each
+                     hardware thread, two on each core with hyperthreading.
+                     Set the environment variable OMP_NUM_THREADS to the
+                     number of cores before Python starts. Its results have
+                     the same bits for any number of threads.
 
                      The GPU adds its sums in an order that changes from run
                      to run, so its results change as well, by much less than

@@ -189,7 +189,7 @@ computes the loops on such a grid, for one linear spectrum from CAMB (Table 1).
 | wavenumbers | 31, 15 per decade from 0.005 to 0.5 h/Mpc |
 | redshifts | 0, 0.5, 1 and 2, by the growth factor: $`D(z)^4`$ for one loop and quad, $`D(z)^6`$ for two loops |
 | cutoff $`\Lambda`$ | 10 h/Mpc |
-| requested error | 0.1% of each integral (`epsrel=1.0e-3`) |
+| requested error | 0.1% of each integral (`epsrel=1.0e-3`); at two loops, the larger of this and $`2 \times 10^{-4} P_\mathrm{lin}(k)`$ (`epsabs=2.0e-4`), because the two-loop term crosses zero near 0.5 h/Mpc |
 | linear spectrum | CAMB, flat $`\Lambda`$CDM with a massive neutrino, 1200 rows evenly spaced in $`\ln k`$ from $`10^{-4}`$ to 10 h/Mpc; above 10 h/Mpc the example accepts the power law of the last row |
 
 **Step :one:** Go to the folder of the examples. The program writes its tables
@@ -212,16 +212,10 @@ python matter_power.py
 It prints the growth factors $`D(z)`$ and the time of each term, writes four
 tables to the folder `matter_boost_tables/`, one for each redshift
 (`matter_boost_z0p0.dat` to `matter_boost_z2p0.dat`), and the figure
-`matter_power.png`. The three loop terms take 0.5 seconds on an NVIDIA RTX
+`matter_power.png`. The three loop terms take 0.4 seconds on an NVIDIA RTX
 3090 and 1.8 seconds on the 24 cores of an Intel Xeon 6527P
 ([The times](#times)). CAMB, which runs first, took 0.4 to 8 seconds more on
 these computers.
-
-The program also writes one line to the standard error stream: the two-loop
-value at $`k = 0.5`$ h/Mpc reaches the largest number of samples before its
-requested error. It lies near a zero of the two-loop term, where 0.1% of the
-value is hard to reach
-([The settings](python/examples/README.md#settings) of the examples).
 
 **Step :three:** Read a table in Python. Its columns are $`k`$, the linear
 spectrum, the three loop terms at that redshift, and three ratios to the linear
@@ -313,12 +307,16 @@ log_plin = np.log(spectra["linear"])
 logk = np.log(np.geomspace(0.005, 0.5, 31))
 
 one_loop  = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "1")
-two_loops = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2", n_calls=10000000)
+two_loops = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2", epsabs=2.0e-4,
+                        n_calls=10000000)
 ```
 
-The two-loop call sets `n_calls` as the main example does: with the default
-value, several of these wavenumbers reach the largest number of samples before
-the requested error, and the call warns about them.
+The two-loop call sets `epsabs` and `n_calls` as the main example does. With
+the default `n_calls`, several of these wavenumbers reach the largest number
+of samples before the requested error, and the call warns about them. With
+the default `epsabs`, the value at 0.5 h/Mpc, near a zero of the two-loop
+term, does so even with `n_calls=10000000`
+([The settings](python/examples/README.md#settings) of the examples).
 
 # Accuracy, threads and the GPU <a name="accuracy"></a>
 
@@ -343,14 +341,27 @@ A smaller error costs more samples: half the error needs two to four times as
 many. The function does not return the error. A request that needs more samples
 than the cap that `n_calls` sets stops at the cap ([Known limits](#limits)).
 
-**Threads.** On the processor, the calculation uses all cores. The variable
-`OMP_NUM_THREADS` sets a smaller number of threads, and it must be set before
-Python starts. The results have the same digits for any number of threads.
+**Threads.** On the processor, OpenMP starts one thread for each hardware
+thread by default. With hyperthreading, a core has two hardware threads, which
+share its arithmetic units, so the default puts two threads on each core. Use
+one thread for each core instead: set `OMP_NUM_THREADS` to the number of
+cores, before Python starts. `OMP_PLACES=cores` and `OMP_PROC_BIND=close` keep
+each thread on a core of its own. The results have the same digits for any
+number of threads.
 
-**Step :one:** Use four threads in this terminal, before you start Python.
+**Step :one:** Find the number of cores. On Linux, multiply the lines
+`Core(s) per socket` and `Socket(s)` of `lscpu`; on a Mac, use
+`sysctl -n hw.physicalcpu`.
 
 ```bash
-export OMP_NUM_THREADS=4
+lscpu | grep -E "Core\(s\) per socket|Socket\(s\)"
+```
+
+**Step :two:** Use one thread for each core in this terminal, before you
+start Python, here for a processor with 24 cores.
+
+```bash
+export OMP_NUM_THREADS=24 OMP_PLACES=cores OMP_PROC_BIND=close
 ```
 
 **The GPU.** `device="gpu"` needs an installation with GPU code
@@ -388,8 +399,8 @@ than 55% of the samples of its first main round need 64 bits.
 # Speed <a name="speed"></a>
 
 The main example asks for 93 integrals: three terms at 31 wavenumbers. They
-take half a second on an NVIDIA RTX 3090, and 1.8 seconds on the 24 cores of
-an Intel Xeon 6527P ([The times](#times)). None of the steps below changes the
+take 0.4 seconds on an NVIDIA RTX 3090, and 1.8 seconds on the 24 cores of an
+Intel Xeon 6527P ([The times](#times)). None of the steps below changes the
 integrands. The speed has four reasons, explained with the one-loop term
 $`P_{22}`$ as the example:
 
@@ -408,27 +419,23 @@ $`P_{22}`$ as the example:
 **Table 5.** The times of the main example, in seconds: the three calls of
 `p_mm` that `matter_power.py` times after its warm-up call. CAMB is not
 included. Each time is the median of three runs, on a computer that ran
-nothing else.
+nothing else. On the processor, each thread runs on a core of its own.
 
 | Device | Threads | `"1"` | `"quad"` | `"2"` | All three |
 | --- | --- | --- | --- | --- | --- |
-| NVIDIA RTX 3090 | | 0.007 | 0.007 | 0.489 | 0.504 |
-| Intel Xeon 6527P, 24 cores | 48, the default | 0.028 | 0.005 | 1.800 | 1.833 |
-| Intel Xeon 6527P | 24 | 0.015 | 0.018 | 1.898 | 1.932 |
-| Intel Xeon 6527P | 12 | 0.024 | 0.030 | 3.661 | 3.716 |
-| Intel Xeon 6527P | 1 | 0.070 | 0.087 | 41.675 | 41.832 |
+| NVIDIA RTX 3090 | | 0.007 | 0.007 | 0.396 | 0.410 |
+| Intel Xeon 6527P, 24 cores | 24 | 0.016 | 0.019 | 1.730 | 1.764 |
+| Intel Xeon 6527P | 12 | 0.025 | 0.030 | 3.325 | 3.380 |
+| Intel Xeon 6527P | 1 | 0.070 | 0.087 | 37.604 | 37.761 |
 
 - The two-loop term takes 97% of the time or more: its kernels have five
   legs, and its integral five variables.
 - On the processor, the time of two loops falls almost in proportion to the
   number of cores: 24 threads, one on each core, are 22 times faster than one
-  thread. By default, OpenMP runs two threads on each core, and the second
-  thread of a core gains another 5%.
-- The RTX 3090 computes two loops 3.7 times faster than the 48 threads of the
+  thread.
+- The RTX 3090 computes two loops 4.4 times faster than the 24 cores of the
   Xeon.
-- The one-loop terms take less than a tenth of a second, and their times
-  change from run to run: on 48 threads, the three runs of the term `"1"` gave
-  0.004, 0.028 and 0.105 s.
+- The one-loop terms take a few hundredths of a second.
 
 To measure the times on another computer, use the active environment of the
 [Installation](#install), in a terminal at the root of this repository, on a
@@ -440,20 +447,19 @@ computer that does nothing else.
 cd python/examples
 ```
 
-**Step :two:** Run the main example once for each device. `--no-plot` skips the
-figure. The program prints the time of each term.
+**Step :two:** Use one thread for each core, here for 24 cores
+([Accuracy, threads and the GPU](#accuracy)).
+
+```bash
+export OMP_NUM_THREADS=24 OMP_PLACES=cores OMP_PROC_BIND=close
+```
+
+**Step :three:** Run the main example once for each device. `--no-plot` skips
+the figure. The program prints the time of each term.
 
 ```bash
 python matter_power.py --device cpu --no-plot
 python matter_power.py --device gpu --no-plot
-```
-
-**Step :three:** Run it with fewer threads, here 24. `OMP_PLACES=cores` makes each
-core one place for threads, and `OMP_PROC_BIND=close` keeps each thread on its
-place, next to the place of the thread before it.
-
-```bash
-OMP_NUM_THREADS=24 OMP_PROC_BIND=close OMP_PLACES=cores python matter_power.py --device cpu --no-plot
 ```
 
 ## Momenta in units of $`k`$ <a name="units_of_k"></a>
@@ -556,26 +562,30 @@ smoother than its errors suggest.
 **What the buckets gain.** Table 6 compares one call for all wavenumbers with
 one call for each wavenumber.
 
-**Table 6.** The time of the two-loop term on the 48 threads of the Intel
-Xeon 6527P, at the settings of the main example: the cutoff 10 h/Mpc,
-`epsrel=1e-3` and `n_calls=10000000`. "One call" is the median of three runs;
-"one call for each wavenumber" is the sum of the separate calls.
+**Table 6.** The time of the two-loop term on the 24 cores of the Intel
+Xeon 6527P, one thread on each, at the settings of the main example: the
+cutoff 10 h/Mpc, `epsrel=1e-3`, `epsabs=2e-4` and `n_calls=10000000`. "One
+call" is the median of three runs; "one call for each wavenumber" is the sum
+of the separate calls.
 
 | Wavenumbers | Buckets | One call | One call for each wavenumber |
 | --- | --- | --- | --- |
-| the main example: 31, from 0.005 to 0.5 h/Mpc | 4 | 1.815 s | 2.139 s |
-| 16, from 0.1 to 0.3 h/Mpc | 1 | 0.105 s | 1.010 s |
-| 64, from 0.1 to 0.3 h/Mpc | 1 | 0.603 s | 3.493 s |
-| 16, from 0.02 to 0.06 h/Mpc | 1 | 0.030 s | 0.126 s |
+| the main example: 31, from 0.005 to 0.5 h/Mpc | 4 | 1.622 s | 1.829 s |
+| 16, from 0.1 to 0.3 h/Mpc | 1 | 0.209 s | 0.687 s |
+| 64, from 0.1 to 0.3 h/Mpc | 1 | 0.480 s | 2.593 s |
+| 16, from 0.02 to 0.06 h/Mpc | 1 | 0.004 s | 0.031 s |
 
-Inside one bucket, one call is 4 to 10 times faster than one call for each
+Inside one bucket, one call is 3 to 8 times faster than one call for each
 wavenumber. The main example gains much less, because a few of its
-wavenumbers need most of the samples. Alone, $`k = 0.5`$ h/Mpc takes 0.83 s
+wavenumbers need most of the samples. Alone, $`k = 0.5`$ h/Mpc takes 0.82 s
 and $`k = 0.429`$ h/Mpc 0.35 s, while every wavenumber below 0.11 h/Mpc takes
-0.01 s or less. Near 0.5 h/Mpc the two-loop term passes through zero, so a
-relative error of 0.1% needs many samples. A bucket adds samples until its
-slowest wavenumber is finished, so a bucket with such a wavenumber gains
-little.
+0.003 s or less. Near 0.5 h/Mpc the two-loop term passes through zero, so even
+the error $`2 \times 10^{-4} P_\mathrm{lin}(k)`$ needs many samples. A bucket
+adds samples until its slowest wavenumber is finished, so a bucket with such
+a wavenumber gains little.
+
+The main example takes 1.62 s here and 1.73 s in Table 5: the same call can
+take a few percent more or less time in another program.
 
 ## The kernels once for each sample <a name="kernels_once"></a>
 
@@ -982,10 +992,11 @@ a `ValueError` in Python itself, with the reason in the message.
 
 ## :interrobang: FAQ: How many threads does a calculation use? <a name="threads"></a>
 
-On the processor, a call uses all cores, unless `OMP_NUM_THREADS` sets another
-number of threads. Set the variable before Python starts, as in Section
-[Accuracy, threads and the GPU](#accuracy). The results have the same digits for any
-number of threads.
+On the processor, a call uses one thread for each hardware thread, two on each
+core with hyperthreading, unless `OMP_NUM_THREADS` sets another number of
+threads. Use one thread for each core, and set the variable before Python
+starts, as in Section [Accuracy, threads and the GPU](#accuracy). The results
+have the same digits for any number of threads.
 
 Several threads of a program may call `p_mm` and `b_mmm` at the same time: the
 package keeps no state between calls. A call from inside an OpenMP parallel
@@ -994,8 +1005,8 @@ region of the caller runs on one thread.
 Several programs on the same computer share its cores. Give each one a part of the
 cores with `OMP_NUM_THREADS`, so that their threads do not compete for the same
 cores. In a container or a job with a limit on its cores, set `OMP_NUM_THREADS` to
-that limit: OpenMP may start one thread for each core of the machine, and more
-threads than cores slow the calculation.
+that limit: OpenMP may start one thread for each hardware thread of the
+machine, and more threads than cores slow the calculation.
 
 ## :interrobang: FAQ: How can users get the loops at another redshift? <a name="redshift"></a>
 

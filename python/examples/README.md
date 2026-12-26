@@ -89,12 +89,14 @@ the root of this repository.
 cd python/examples
 ```
 
-**Step :two:** Choose the number of threads of the processor. Without this
-step, the calculation uses all cores. The results have the same digits for
-any number of threads.
+**Step :two:** Use one thread for each core of the processor, here for 24
+cores. Without this step, OpenMP starts one thread for each hardware thread,
+two on each core with hyperthreading, and the two threads of a core share its
+arithmetic units ([Accuracy, threads and the GPU](../../README.md#accuracy) of
+the main README). The results have the same digits for any number of threads.
 
 ```bash
-export OMP_NUM_THREADS=4
+export OMP_NUM_THREADS=24 OMP_PLACES=cores OMP_PROC_BIND=close
 ```
 
 **Step :three:** Run the main example. Choose one of the three commands.
@@ -116,15 +118,10 @@ export OMP_NUM_THREADS=4
 The program prints the growth factors, the time of each term, and its last
 line, `The figure is in matter_power.png`. It leaves the tables in the folder
 `matter_boost_tables` and the figure in this folder. The option `--no-plot`
-skips the figure. The three loop terms take 0.5 seconds on an NVIDIA RTX 3090
+skips the figure. The three loop terms take 0.4 seconds on an NVIDIA RTX 3090
 and 1.8 seconds on the 24 cores of an Intel Xeon 6527P
 ([The times](../../README.md#times) of the main README). The two-loop term
 takes almost all of this time.
-
-The program also writes one warning line, which starts with the date and
-`warn`: one of the 31 two-loop values, at $`k = 0.5`$ h/Mpc, reaches the
-largest number of samples before its requested error
-([The settings](#settings)).
 
 **Step :four:** Draw the linear and the nonlinear spectrum of the model. The
 program writes `camb_spectrum.png`.
@@ -156,6 +153,9 @@ K_MAX = 0.5                       # largest output wavenumber [h/Mpc]
 POINTS_PER_DECADE = 15            # 2.0 decades * 15 + 1 = 31 wavenumbers
 LAMBDA_CUTOFF = 10.0              # UV cutoff Lambda [h/Mpc]
 EPSREL = 1.0e-3                   # 0.1% relative accuracy
+EPSABS_1LOOP = 1.0e-12            # "1" and "quad": far below EPSREL times
+                                  # every value, so EPSREL decides
+EPSABS_2LOOP = 2.0e-4             # "2": the error 2e-4 P_lin(k) is allowed
 NCALLS_1LOOP = 100000             # "1" and "quad": below the least limit,
                                   # 16,777,216 samples, which then applies
 NCALLS_2LOOP = 10000000           # "2": at most 320 million samples
@@ -168,19 +168,29 @@ OUTPUT_FOLDER = "matter_boost_tables"
   it, and the counterterms absorb this dependence.
 - An integral $`I`$ is finished when its error is below the larger of
   $`\epsilon_\mathrm{rel} \lvert I \rvert`$, with $`\epsilon_\mathrm{rel}`$ =
-  `EPSREL`, and `epsabs` times $`P_\mathrm{lin}(k)`$; with `epsabs=1e-12` the
-  relative part decides. The error comes from 16 independent
-  estimates of the integral, the replicates
+  `EPSREL`, and `epsabs` times $`P_\mathrm{lin}(k)`$. The error comes from 16
+  independent estimates of the integral, the replicates
   ([source/README.md](../../source/README.md#errors), section Replicates and
   errors).
+- For one loop and quad, `EPSABS_1LOOP` = $`10^{-12}`$ is far below
+  `EPSREL` times every value, so the relative error decides.
+- For two loops, `EPSABS_2LOOP` = $`2 \times 10^{-4}`$ allows each value the
+  error $`2 \times 10^{-4} P_\mathrm{lin}(k)`$: 0.02% of the boost. Near
+  $`k = 0.5`$ h/Mpc, $`P_\mathrm{2loop}`$ crosses zero, and 0.1% of its value
+  is out of reach. The absolute error decides where
+  $`\lvert P_\mathrm{2loop} \rvert < 0.2\, P_\mathrm{lin}`$: below about
+  0.2 h/Mpc, where the two-loop term is small, and at 0.5 h/Mpc. There the
+  column `P_2loop` of the tables has a larger relative error than 0.1%, but
+  the boost keeps an error of at most 0.02% from the two-loop term. With
+  $`10^{-4}`$, the value at $`k = 0.5`$ h/Mpc reaches the largest number of
+  samples first.
 - `n_calls` sets the cap of the number of samples. Summed over the 16
   replicates, it is the larger of $`64\, n_\mathrm{calls}`$ and 16,777,216 at
   one loop, and the larger of $`32\, n_\mathrm{calls}`$ and 1,048,576 at two
   loops. An integral that reaches the limit returns the value it has, and one
-  line on the standard error stream counts such integrals. With
-  `NCALLS_2LOOP` = 10,000,000, the line counts one integral, on the processor
-  and on the GPU: the two-loop value at $`k = 0.5`$ h/Mpc. It lies near a zero
-  of $`P_\mathrm{2loop}`$, where a relative error of 0.1% is hard to reach.
+  line on the standard error stream counts such integrals. With these
+  settings, every integral of the example reaches its allowed error within
+  the cap, on the processor and on the GPU, and the line does not appear.
 
 ## The wavenumbers <a name="wavenumbers"></a>
 
@@ -243,12 +253,12 @@ $`\mathbf{k} - \mathbf{q}_1 - \mathbf{q}_2`$.
 ```python
 # --- 4. EFT LOOP TERMS AT z = 0 (EVALUATED ONCE) ---
 terms = (
-    ("1", NCALLS_1LOOP),
-    ("quad", NCALLS_1LOOP),
-    ("2", NCALLS_2LOOP),
+    ("1", NCALLS_1LOOP, EPSABS_1LOOP),
+    ("quad", NCALLS_1LOOP, EPSABS_1LOOP),
+    ("2", NCALLS_2LOOP, EPSABS_2LOOP),
 )
 P0_loop = {}
-for term, ncalls in terms:
+for term, ncalls, epsabs in terms:
     P0_loop[term] = cudeft.p_mm(
         logk_eval,
         log_plin_z0,
@@ -256,7 +266,7 @@ for term, ncalls in terms:
         LAMBDA_CUTOFF,
         term,
         epsrel=EPSREL,
-        epsabs=1.0e-12,
+        epsabs=epsabs,
         epsabs_scale=True,
         n_calls=ncalls,
         device=args.device,
@@ -276,9 +286,9 @@ timing. The arguments:
   term $`P_{15} + P_{24} + P_{33a} + P_{33b}`$
   ([source/README.md](../../source/README.md#one_loop), sections The power
   spectrum at one loop and The power spectrum at two loops);
-- `epsabs=1.0e-12` with `epsabs_scale=True` allows the error
-  $`10^{-12} P_\mathrm{lin}(k)`$, far below `EPSREL` times every value, so
-  the relative error decides;
+- `epsabs=epsabs` with `epsabs_scale=True` allows the error `epsabs` times
+  $`P_\mathrm{lin}(k)`$: `EPSABS_1LOOP` for one loop and quad, `EPSABS_2LOOP`
+  for two loops ([The settings](#settings));
 - `device=args.device` passes the option of the command line.
 
 `P0_loop[term]` is an array of 31 numbers in (Mpc/h)³: the term at each

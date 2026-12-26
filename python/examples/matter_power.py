@@ -108,9 +108,16 @@ from camb_spectrum import matter_spectra
 # --- 1. SETTINGS ---
 # The loops are computed once, at z = 0, and rescaled to every redshift of
 # REDSHIFTS. The wavenumbers run from K_MIN to K_MAX with POINTS_PER_DECADE
-# per factor 10 of k. The calls of p_mm stop when every error is below
-# EPSREL times the value, or when the samples reach the limit that the
-# NCALLS_* set (the docstring of cudeft.p_mm).
+# per factor 10 of k. The calls of p_mm stop when every error is below its
+# allowed error, or when the samples reach the limit that the NCALLS_* set
+# (the docstring of cudeft.p_mm). The allowed error is the larger of EPSREL
+# times the value and EPSABS_* times P_lin(k).
+#
+# Near k = 0.5 h/Mpc, P_2loop crosses zero, and 0.1% of its value is out of
+# reach. EPSABS_2LOOP allows each two-loop value the error 2e-4 P_lin(k):
+# 0.02% of the boost. This bound decides where |P_2loop| < 0.2 P_lin, below
+# about 0.2 h/Mpc and at 0.5 h/Mpc; elsewhere EPSREL decides. With 1e-4,
+# the value at k = 0.5 h/Mpc reaches the limit of the samples first.
 REDSHIFTS = (0.0, 0.5, 1.0, 2.0)  # redshifts of the tables, via D(z)
 K_MIN = 0.005                     # smallest output wavenumber [h/Mpc]
 K_MAX = 0.5                       # largest output wavenumber [h/Mpc]
@@ -118,11 +125,12 @@ POINTS_PER_DECADE = 15            # 2.0 decades * 15 + 1 = 31 wavenumbers
 LAMBDA_CUTOFF = 10.0              # cutoff Lambda: the largest loop
                                   # momentum [h/Mpc]
 EPSREL = 1.0e-3                   # 0.1% relative accuracy
+EPSABS_1LOOP = 1.0e-12            # "1" and "quad": far below EPSREL times
+                                  # every value, so EPSREL decides
+EPSABS_2LOOP = 2.0e-4             # "2": the error 2e-4 P_lin(k) is allowed
 NCALLS_1LOOP = 100000             # "1" and "quad": below the least limit,
                                   # 16,777,216 samples, which then applies
-NCALLS_2LOOP = 10000000           # "2": at most 320 million samples, so
-                                  # that all but the value at k = 0.5,
-                                  # near a zero of P_2loop, reach EPSREL
+NCALLS_2LOOP = 10000000           # "2": at most 320 million samples
 OUTPUT_FOLDER = "matter_boost_tables"
 
 
@@ -223,17 +231,17 @@ def main():
     )
 
     # One call for each term, all 31 wavenumbers at once: they share the
-    # samples of the loop momenta. epsabs = 1e-12 in units of P_lin(k) is
-    # far below EPSREL times every value, so the relative error decides.
-    # P0_loop[term] is the term at z = 0 at each k [(Mpc/h)^3].
+    # samples of the loop momenta. With epsabs_scale=True, epsabs is in
+    # units of P_lin(k) (the settings EPSABS_*). P0_loop[term] is the term
+    # at z = 0 at each k [(Mpc/h)^3].
     terms = (
-        ("1", NCALLS_1LOOP),
-        ("quad", NCALLS_1LOOP),
-        ("2", NCALLS_2LOOP),
+        ("1", NCALLS_1LOOP, EPSABS_1LOOP),
+        ("quad", NCALLS_1LOOP, EPSABS_1LOOP),
+        ("2", NCALLS_2LOOP, EPSABS_2LOOP),
     )
     P0_loop = {}
     cudeft_time = 0.0
-    for term, ncalls in terms:
+    for term, ncalls, epsabs in terms:
         t0 = time.perf_counter()
         P0_loop[term] = cudeft.p_mm(
             logk_eval,
@@ -242,7 +250,7 @@ def main():
             LAMBDA_CUTOFF,
             term,
             epsrel=EPSREL,
-            epsabs=1.0e-12,
+            epsabs=epsabs,
             epsabs_scale=True,
             n_calls=ncalls,
             device=args.device,
