@@ -67,11 +67,11 @@
 //
 //   sum_one_loop          P22 + P13, or quad, in 64 bits
 //   sum_two_loops         two loops in 64 bits
-//   sum_two_loops_32bit   two loops in 32 bits, and the list of hard samples
-//   sum_two_loops_hard    the listed samples in 64 bits
-//   correct_two_loops     the 64-bit correction of the 32-bit sum
-//   sum_bispectrum, sum_bispectrum_32bit, sum_bispectrum_hard and
-//   correct_bispectrum    the same four for the bispectrum
+//   sum_two_loops_32bit   two loops in 32 bits, and the list of the samples
+//                         that need a 64-bit value
+//   sum_two_loops_listed  the listed samples in 64 bits
+//   sum_bispectrum, sum_bispectrum_32bit and sum_bispectrum_listed
+//                         the same three for the bispectrum
 //
 // PRECISION
 // open_state asks the GPU how many 32-bit operations it does in the time of
@@ -84,7 +84,7 @@
 //     bits, and a correction from every CORRECTION_STEP-th point in both.
 //     Two loops use it only in a bucket with ln(lambda/k_max) <= ln 250
 //     (MAX_LN_CUTOFF_MIXED), and not in the rounds after a first main round
-//     with more than 55 percent hard samples (integrate_bucket).
+//     with more than 55 percent listed samples (integrate_bucket).
 // A GPU with a smaller ratio uses 64 bits everywhere. The sums are always
 // 64-bit numbers.
 //
@@ -99,6 +99,23 @@
 // of the 64-bit sum (source/README.md, section The mixed 32-bit and 64-bit
 // calculation). The correction adds noise, which enters the scatter of the
 // replicates, and with it the error.
+//
+// Two stages compute S. Every 64-bit value f_i of S belongs to a hard sample
+// or to a correction point, an easy sample whose number i is a multiple of
+// 64. The code collects the terms of S by precision:
+//   - the 32-bit stage adds g_i of every easy sample, times 1 - 64 = -63 at a
+//     correction point;
+//   - the 32-bit stage also writes both kinds of points to one list, and the
+//     64-bit stage adds f_i of every listed point, times 64 at a correction
+//     point.
+//
+// Why one list. A GPU that is slow in 64 bits spends most of its time on the
+// 64-bit values. A warp needs the same time for a 64-bit instruction with 1
+// active lane as with 32. The correction points of one replicate can be few:
+// with 116 active triangles, a chunk of the bispectrum has 1088 points of
+// each slot, and only 17 of them are correction points. On a list, the points
+// of all replicates and slots stand next to each other, so every warp but the
+// last one has 32 of them.
 //
 // Why a correction. The rounding error of a 32-bit value is a fixed
 // function of the sample: the same sample always gives the same error. Its
@@ -372,7 +389,7 @@ static __device__ __forceinline__ float ln_spectrum_float(
 
 // ---------------------------------------------------------------------------
 // Coordinate d of point idx of replicate r, in (0, 1), the formula of
-// lattice_point in batch.c (source/README.md, section The lattice rule)
+// lattice_points in batch.c (source/README.md, section The lattice rule)
 //
 // Integers as fractions. A uint64_t n stands for the fraction n/2^64. The
 // point is frac(shift + idx alpha), and in this form the sum
@@ -779,60 +796,61 @@ static __device__ __forceinline__ void add_block_cells(
 }
 
 // ---------------------------------------------------------------------------
-// Append the samples of a warp that need 64 bits to the list. Lane 0 reserves
-// the places of all of them.
+// Append the samples of a warp that need a 64-bit value to the list. Lane 0
+// reserves the places of all of them.
 //
 // The steps:
-//   1. __ballot_sync gives every lane the mask of the hard lanes. A warp
-//      without a hard lane returns at once: the mask is the same in every
-//      lane, so the whole warp takes this branch.
-//   2. Lane 0 raises the length *nhard by the number of hard lanes with one
-//      atomicAdd, which returns the length before the addition: the first
-//      place of the warp.
+//   1. __ballot_sync gives every lane the mask of the lanes with a sample for
+//      the list. A warp without one returns at once: the mask is the same in
+//      every lane, so the whole warp takes this branch.
+//   2. Lane 0 raises the length *nlisted by the number of these lanes with
+//      one atomicAdd, which returns the length before the addition: the
+//      first place of the warp.
 //   3. __shfl_sync hands this place from lane 0 to every lane.
-//   4. A hard lane writes its item at the first place plus the number of
-//      hard lanes below it, __popc(mask & ((1 << lane) - 1)).
+//   4. A lane with a sample writes its item at the first place plus the
+//      number of such lanes below it, __popc(mask & ((1 << lane) - 1)).
 //
-// Example. Lanes 0, 1 and 3 are hard, mask = 0b1011, and the list holds 100
-// items. Lane 0 reserves places 100 to 102. Lane 0 writes at 100 + 0, lane 1
-// at 100 + popc(0b1) = 101, lane 3 at 100 + popc(0b011) = 102.
+// Example. Lanes 0, 1 and 3 have a sample for the list, mask = 0b1011, and
+// the list holds 100 items. Lane 0 reserves places 100 to 102. Lane 0 writes
+// at 100 + 0, lane 1 at 100 + popc(0b1) = 101, lane 3 at 100 + popc(0b011) =
+// 102.
 //
 // The order of the list depends on the order in which the warps reach step
 // 2, which changes from run to run. Each item names its own point, so the
 // list gives the same samples in any order. No test checks the length
-// against MAX_HARD: the callers size their chunks so that the list holds
+// against MAX_LISTED: the callers size their chunks so that the list holds
 // every sample (structs_cuda.h).
 //
-// Side effects: writes hard and adds to *nhard. Thread safety: all 32 lanes
-// of a warp call it together; the atomic addition makes it safe for many
-// warps at once.
+// Side effects: writes listed and adds to *nlisted. Thread safety: all 32
+// lanes of a warp call it together; the atomic addition makes it safe for
+// many warps at once.
 //
 // Parameters:
-//   is_hard - 1 if the sample of this lane needs 64 bits
-//   item    - the item of the sample (HARD_R_SHIFT, HARD_SLOT_SHIFT)
-//   hard    - the list, in GPU memory [MAX_HARD]
-//   nhard   - its length, in GPU memory
-//   lane    - number of the thread in its warp
+//   is_listed - 1 if the sample of this lane goes to the list
+//   item      - the item of the sample (ITEM_R_SHIFT, ITEM_SLOT_SHIFT)
+//   listed    - the list, in GPU memory [MAX_LISTED]
+//   nlisted   - its length, in GPU memory
+//   lane      - number of the thread in its warp
 // ---------------------------------------------------------------------------
-static __device__ __forceinline__ void append_hard(
-    const int is_hard,         // 1 if the sample needs 64 bits
+static __device__ __forceinline__ void append_listed(
+    const int is_listed,       // 1 if the sample goes to the list
     const uint64_t item,       // the point and its replicate or slot
-    uint64_t* hard,            // the list [MAX_HARD]
-    unsigned int* nhard,       // its length
+    uint64_t* listed,          // the list [MAX_LISTED]
+    unsigned int* nlisted,     // its length
     const int lane             // number of the thread in its warp
   )
 {
-  const unsigned int mask = __ballot_sync(WHOLE_WARP, is_hard);
+  const unsigned int mask = __ballot_sync(WHOLE_WARP, is_listed);
   if (0u == mask) {
     return;
   }
   unsigned int place = 0;
   if (0 == lane) {
-    place = atomicAdd(nhard, (unsigned int) __popc(mask));
+    place = atomicAdd(nlisted, (unsigned int) __popc(mask));
   }
   place = __shfl_sync(WHOLE_WARP, place, 0);
-  if (is_hard) {
-    hard[place + __popc(mask & ((1u << lane) - 1u))] = item;
+  if (is_listed) {
+    listed[place + __popc(mask & ((1u << lane) - 1u))] = item;
   }
 }
 
@@ -1280,20 +1298,13 @@ static __device__ __forceinline__ int is_hard(const momenta_float& p)
 // Place the point idx of replicate r as a sample of two loops in 32 bits,
 // and sort it: outside, hard or easy
 //
-// Returns SAMPLE_OUTSIDE, SAMPLE_HARD, or SAMPLE_EASY with the sample. The
-// stages that call it agree, since it uses no 64-bit number.
-//
-// Why the agreement matters. sum_two_loops_32bit and correct_two_loops both
-// call the function for a correction point. The correction subtracts the
-// 32-bit value that the sum added, so both stages must find the same type
-// and the same value. The function reads only 32-bit inputs and the
-// integers of the lattice, so both compute the same numbers.
+// Returns SAMPLE_OUTSIDE, SAMPLE_HARD, or SAMPLE_EASY with the sample.
 //
 // The three types:
 //   - outside: the test of the range of make_sample_double rejects it,
 //     with a margin of RANGE_MARGIN (structs_cuda.h). The sample adds
 //     nothing. A sample that passes can still add 0 at every k;
-//   - hard: is_hard is true. The caller lists it for 64 bits;
+//   - hard: is_hard is true. The caller puts it on the list;
 //   - easy: the function computes the kernels in 32 bits.
 //
 // The volume as a logarithm: ln J = ln(front L^2 jacobian) + 3 (ln r1 +
@@ -1436,7 +1447,7 @@ static __device__ __forceinline__ double sample_value_float(
 //   - in the main rounds on any GPU, if ln(lambda/k_max) > ln 250 for the
 //     bucket (MAX_LN_CUTOFF_MIXED);
 //   - in the later main rounds of a bucket where more than 55 percent of
-//     the samples of the first main round were hard.
+//     the samples of the first main round were listed.
 //
 // Side effects: adds to g->sums, and to g->cells (do_adapt = 1) or g->hits
 // (do_adapt = 0, replicate 0). Thread safety: a stage; its blocks add with
@@ -1527,26 +1538,35 @@ static __global__ void sum_two_loops(
 }
 
 // ---------------------------------------------------------------------------
-// The same in 32 bits. The hard samples go to the list g->hard instead.
+// The same in 32 bits. The samples that need a 64-bit value go to the list
+// g->listed.
 //
-// The first stage of the mixed calculation (add_two_loops_mixed). Each point
-// is sorted by make_sample_float:
-//   - an easy sample adds its 32-bit value at every k to the sums, with
-//     the factor 1. The processor gives a correction point the factor
-//     1 - 64 in 32 bits; here correct_two_loops adds 64 (f - g) for it
-//     instead, which gives the same total;
-//   - a hard sample adds nothing here. append_hard lists its item, (r << 56)
-//     | idx, and sum_two_loops_hard adds its 64-bit value later;
+// The first stage of the mixed calculation (add_two_loops_mixed; PRECISION
+// at the top of this file). Each point is sorted by make_sample_float:
+//   - an easy sample adds its 32-bit value g at every k to the sums;
+//   - an easy sample whose number is a multiple of 64 is a correction point.
+//     It adds (1 - 64) g instead, and goes to the list with the bit
+//     IS_CORRECTION;
+//   - a hard sample adds nothing here and goes to the list;
 //   - a sample outside adds nothing.
-// Every lane calls append_hard in every iteration, also a lane without a
-// point: append_hard needs all 32 lanes.
+// sum_two_loops_listed adds the 64-bit values of the list later. The item of
+// a point is (r << 56) | idx (structs_cuda.h).
+//
+// Every lane calls append_listed in every iteration, also a lane without a
+// point: append_listed needs all 32 lanes.
 //
 // The 32-bit stages never adapt the grid, so there are no cells. The values
 // are 32-bit numbers, but warp_sum, the block totals and g->sums add them in
 // 64 bits.
 //
+// The launch bounds. __launch_bounds__(THREADS_PER_BLOCK, 4) tells the
+// compiler that a block has at most 128 threads, and that 4 blocks should
+// fit on one core of the GPU at once. The compiler then limits the registers
+// of a thread to the number that allows this occupancy. While some warps wait
+// for a result, the core has others to run.
+//
 // Side effects: adds to g->sums and g->hits (replicate 0), appends to
-// g->hard and raises g->nhard. Thread safety: a stage; its blocks add with
+// g->listed and raises g->nlisted. Thread safety: a stage; its blocks add with
 // atomicAdd.
 //
 // Parameters:
@@ -1558,10 +1578,11 @@ static __global__ void sum_two_loops(
 //             add_two_loops_mixed
 //   samples - points of each thread, FEW_SAMPLES or MANY_SAMPLES
 // ---------------------------------------------------------------------------
-static __global__ void sum_two_loops_32bit(
+static __global__ __launch_bounds__(THREADS_PER_BLOCK, 4)
+void sum_two_loops_32bit(
     const spectrum_float spec,  // the spectrum in 32 bits
     bucket_arrays* g,          // reads bucket and grid_32bit, adds to sums,
-                               // hits, hard and nhard
+                               // hits, listed and nlisted
     const cudeft_lattice lattice,  // the lattice of this round
     const uint64_t first,      // first point of each replicate
     const uint64_t npoints,    // points of each replicate
@@ -1583,8 +1604,8 @@ static __global__ void sum_two_loops_32bit(
   __syncthreads();
 
   // --- 2. THE SAMPLES OF THIS THREAD ---
-  // One iteration: one point. It is sorted, listed if hard, and its value
-  // at every k is added if easy.
+  // One iteration: one point. It is sorted, listed if it needs a 64-bit
+  // value, and its value at every k is added if it is easy.
   const uint64_t thread = (uint64_t) blockIdx.x*THREADS_PER_BLOCK + t;
   for (int i=0; i<samples; i++) {
     const uint64_t offset = thread*samples + i;
@@ -1594,8 +1615,12 @@ static __global__ void sum_two_loops_32bit(
     if (offset < npoints) {
       type = make_sample_float(bucket, grid, lattice, r, idx, &sample);
     }
-    append_hard(SAMPLE_HARD == type, ((uint64_t) r << HARD_R_SHIFT) | idx,
-                g->hard, &g->nhard, lane);
+    const int is_correction = SAMPLE_EASY == type &&
+                              0 == idx % CORRECTION_STEP;
+    append_listed(SAMPLE_HARD == type || is_correction,
+                  (is_correction ? IS_CORRECTION : 0ULL)
+                  | ((uint64_t) r << ITEM_R_SHIFT) | idx,
+                  g->listed, &g->nlisted, lane);
     if (!__any_sync(WHOLE_WARP, SAMPLE_EASY == type)) {
       continue;
     }
@@ -1604,6 +1629,9 @@ static __global__ void sum_two_loops_32bit(
       double value = 0.0;
       if (SAMPLE_EASY == type) {
         value = sample_value_float(spec, bucket, sample, j);
+      }
+      if (is_correction) {
+        value *= (double) (1 - CORRECTION_STEP);
       }
       const double total = warp_sum(value);
       if (0 == lane) {
@@ -1619,27 +1647,30 @@ static __global__ void sum_two_loops_32bit(
 }
 
 // ---------------------------------------------------------------------------
-// The hard samples of the list in 64 bits. blockIdx.x is the only axis.
+// The listed samples in 64 bits, one in each thread. blockIdx.x is the only
+// axis.
 //
-// The third stage of the mixed calculation. Each item of the list names a
-// replicate and a point (HARD_R_SHIFT). The thread places the point again in
-// 64 bits and adds its value at every k, with the factor 1, to the sum of
-// its replicate.
+// The second stage of the mixed calculation. Thread n of the launch takes item
+// n of the list, which names a replicate and a point (ITEM_R_SHIFT). It places
+// the point again in 64 bits and adds its value at every k to the sum of its
+// replicate, with the factor
+//   - 1 for a hard sample;
+//   - CORRECTION_STEP = 64 for a correction point (the bit IS_CORRECTION). The
+//     factor multiplies the volume of the sample once, before the values.
 //
-// Which items a thread takes. In iteration i, the 128 threads of block b
-// take the 128 items (b*samples + i)*128 + t. Example: with samples = 4,
-// block 0 takes the items 0 ... 127, then 128 ... 255, up to 511, and block
-// 1 starts at 512. The 32 lanes of a warp read 32 neighboring items.
+// One item for each thread. The blocks are then small pieces of work, and the
+// GPU spreads them evenly over its cores. Copying the bucket and the grid to
+// shared memory costs little next to the 64-bit kernels.
 //
-// One sum for a warp. A warp of sum_two_loops_32bit appends its hard samples
-// next to each other, and all of them belong to one replicate. Neighboring
-// items therefore almost always share their replicate. is_same_r tells the
-// warp whether all its lanes do, and add_listed then needs one atomicAdd
-// for each k instead of 32.
+// One sum for a warp. A warp of sum_two_loops_32bit appends its samples next
+// to each other, and all of them belong to one replicate. Neighboring items
+// therefore almost always share their replicate. is_same_r tells the warp
+// whether all its lanes do, and add_listed then needs one atomicAdd for each
+// k instead of 32.
 //
-// A hard sample in range in 32 bits can be just outside the range in 64
-// bits. make_sample_double then returns 0, and the sample adds nothing, as
-// it would in a calculation in 64 bits alone.
+// A sample in range in 32 bits can be just outside the range in 64 bits.
+// make_sample_double then returns 0, and the sample adds nothing, as it would
+// in a calculation in 64 bits alone.
 //
 // Side effects: adds to g->sums and g->hits (replicate 0). Thread safety: a
 // stage; its warps add with atomicAdd.
@@ -1648,16 +1679,14 @@ static __global__ void sum_two_loops_32bit(
 //   spec    - the spectrum in 64 bits
 //   g       - the GPU memory of the bucket, with the list
 //   lattice - steps and shifts of the lattice of this round
-//   nhard   - length of the list
-//   samples - items of each thread: 1, FEW_SAMPLES or MANY_SAMPLES_HARD
+//   nlisted - length of the list
 // ---------------------------------------------------------------------------
-static __global__ void sum_two_loops_hard(
+static __global__ void sum_two_loops_listed(
     const spectrum_double spec,  // the spectrum in 64 bits
-    bucket_arrays* g,          // reads bucket, grid and hard, adds to sums and
-                               // hits
+    bucket_arrays* g,          // reads bucket, grid and listed, adds to sums
+                               // and hits
     const cudeft_lattice lattice,  // the lattice of this round
-    const unsigned int nhard,  // length of the list
-    const int samples          // items of each thread
+    const unsigned int nlisted  // length of the list
   )
 {
   // --- 1. THE BUCKET AND THE GRID IN SHARED MEMORY ---
@@ -1669,147 +1698,42 @@ static __global__ void sum_two_loops_hard(
   load_shared(&grid, &g->grid, sizeof(grid), t);
   __syncthreads();
   const cudeft_bucket& bucket = shared.b;
-  const int nk                = bucket.nk;
 
-  // --- 2. THE ITEMS OF THIS THREAD ---
-  // One iteration: one item. The value of its sample at every k goes
-  // straight to g->sums, because the items of a block can belong to several
-  // replicates.
-  for (int i=0; i<samples; i++) {
-    // The threads of a warp take neighboring items, which almost always belong
-    // to one replicate.
-    const unsigned int n = (blockIdx.x*samples + i)*THREADS_PER_BLOCK + t;
-    const int is_active  = (n < nhard);
-    if (!__any_sync(WHOLE_WARP, is_active)) {
-      continue;
-    }
-    sample_double sample = {0.0};
-    int has_sample = 0;  // 1 if the test of the range passes
-    int r          = 0;  // its replicate
-    if (is_active) {
-      const uint64_t item = g->hard[n];
-      const uint64_t idx  = item & ((1ULL << HARD_R_SHIFT) - 1ULL);
-      int cell[5];
-      r          = (int) (item >> HARD_R_SHIFT);
-      has_sample = make_sample_double(bucket, grid, lattice, r, idx, cell,
-                                      &sample);
-    }
-    const int r_of_lane0 = __shfl_sync(WHOLE_WARP, r, 0);
-    const int is_same_r  = __all_sync(WHOLE_WARP,
-                                      !is_active || r == r_of_lane0);
-    for (int j=0; j<nk; j++) {
-      double value = 0.0;
-      if (has_sample) {
-        value = sample_value_double(spec, bucket, sample, j);
-      }
-      add_listed(&g->sums[r*nk + j], value, is_same_r, lane);
-      count_hits(0 == r && 0.0 != value, &g->hits[j], lane);
+  // --- 2. THE ITEM OF THIS THREAD ---
+  const unsigned int n = blockIdx.x*THREADS_PER_BLOCK + t;
+  const int is_active  = (n < nlisted);
+  if (!__any_sync(WHOLE_WARP, is_active)) {
+    return;
+  }
+  sample_double sample = {0.0};
+  int has_sample = 0;  // 1 if the test of the range passes
+  int r          = 0;  // its replicate
+  if (is_active) {
+    const uint64_t item = g->listed[n] & ~IS_CORRECTION;
+    const uint64_t idx  = item & ((1ULL << ITEM_R_SHIFT) - 1ULL);
+    int cell[5];
+    r          = (int) (item >> ITEM_R_SHIFT);
+    has_sample = make_sample_double(bucket, grid, lattice, r, idx, cell,
+                                    &sample);
+    if (item != g->listed[n]) {
+      sample.jacobian *= (double) CORRECTION_STEP;
     }
   }
-}
 
-// ---------------------------------------------------------------------------
-// CORRECTION_STEP times the 64-bit minus the 32-bit value of every
-// CORRECTION_STEP-th sample. It removes the bias of the 32-bit sums.
-//
-// The second stage of the mixed calculation. The correction points are
-// idx = first + 64 m, for m = 0 ... ncorrect - 1. first is a multiple of 64,
-// so these are the points whose number is a multiple of 64. Point idx of
-// replicate r adds
-//
-//   64 (f - g),
-//
-// with g its 32-bit value, the one that sum_two_loops_32bit added, and f its
-// 64-bit value. 64 (f - g) over one point in 64 estimates the sum of f - g
-// over all easy points, so the corrected sum has the mean of the 64-bit sum
-// (source/README.md, section The mixed 32-bit and 64-bit calculation).
-//
-// Only easy points. A hard point is already in the sum with its 64-bit
-// value (sum_two_loops_hard), and a point outside is in no sum, so neither
-// needs a correction. make_sample_float sorts the point exactly as in
-// sum_two_loops_32bit. If the 64 bits find the point out of range, f = 0.
-//
-// Example. A chunk of n = 6400 points of each replicate has ncorrect = 100
-// correction points: 0, 64, 128, ... 6336 after first. If 6000 points are
-// easy, the 32-bit sum has 6000 values g, and about 94 easy correction
-// points add 64 (f - g) each.
-//
-// Side effects: adds to g->sums. Thread safety: a stage; its blocks add with
-// atomicAdd.
-//
-// Parameters:
-//   spec       - the spectrum in 64 bits
-//   spec_float - the spectrum in 32 bits
-//   g          - the GPU memory of the bucket
-//   lattice    - steps and shifts of the lattice of this round
-//   first      - first point of the chunk, a multiple of 64
-//   ncorrect   - number of correction points of each replicate
-//   samples    - correction points of each thread, 1 or FEW_SAMPLES
-// ---------------------------------------------------------------------------
-static __global__ void correct_two_loops(
-    const spectrum_double spec,  // the spectrum in 64 bits
-    const spectrum_float spec_float,  // the spectrum in 32 bits
-    bucket_arrays* g,          // reads bucket and both grids, adds to sums
-    const cudeft_lattice lattice,  // the lattice of this round
-    const uint64_t first,      // first point of the chunk
-    const uint64_t ncorrect,   // correction points of each replicate
-    const int samples          // correction points of each thread
-  )
-{
-  // --- 1. THE BUCKET AND BOTH GRIDS IN SHARED MEMORY ---
-  __shared__ gpu_bucket bucket;
-  __shared__ cudeft_grid grid;
-  __shared__ grid_float grid_32bit;
-  __shared__ double block[CUDEFT_MAX_BATCH_K][WARPS_PER_BLOCK];
-  const int t    = threadIdx.x;
-  const int lane = t % WARP;
-  const int r    = blockIdx.y;
-  load_shared(&bucket, &g->bucket, sizeof(bucket), t);
-  load_shared(&grid, &g->grid, sizeof(grid), t);
-  load_shared(&grid_32bit, &g->grid_32bit, sizeof(grid_32bit), t);
-  __syncthreads();
-  const int nk = bucket.b.nk;
-  clear_shared(&block[0][0], nk*WARPS_PER_BLOCK, t);
-  __syncthreads();
-
-  // --- 2. THE CORRECTION POINTS OF THIS THREAD ---
-  // One iteration: one correction point in 32 bits and, if it is easy, in
-  // 64 bits; then 64 (f - g) at every k.
-  const uint64_t thread = (uint64_t) blockIdx.x*THREADS_PER_BLOCK + t;
-  for (int i=0; i<samples; i++) {
-    const uint64_t offset = thread*samples + i;
-    const uint64_t idx    = first + offset*CORRECTION_STEP;
-    sample_double exact   = {0.0};   // the point in 64 bits
-    sample_float sample   = {0.0f};  // the point in 32 bits
-    int type      = SAMPLE_OUTSIDE;
-    int has_exact = 0;               // 1 if some k uses the 64-bit sample
-    if (offset < ncorrect) {
-      type = make_sample_float(bucket, grid_32bit, lattice, r, idx, &sample);
+  // --- 3. THE VALUE AT EVERY ACTIVE k ---
+  // The values go straight to g->sums, because the items of a block can
+  // belong to several replicates. The threads of a warp have neighboring
+  // items, which almost always belong to one replicate.
+  const int r_of_lane0 = __shfl_sync(WHOLE_WARP, r, 0);
+  const int is_same_r  = __all_sync(WHOLE_WARP, !is_active || r == r_of_lane0);
+  for (int j=0; j<bucket.nk; j++) {
+    double value = 0.0;
+    if (has_sample) {
+      value = sample_value_double(spec, bucket, sample, j);
     }
-    if (SAMPLE_EASY == type) {
-      int cell[5];
-      has_exact = make_sample_double(bucket.b, grid, lattice, r, idx, cell,
-                                     &exact);
-    }
-    if (!__any_sync(WHOLE_WARP, SAMPLE_EASY == type)) {
-      continue;
-    }
-    for (int j=0; j<nk; j++) {
-      double value = 0.0;
-      if (has_exact) {
-        value = sample_value_double(spec, bucket.b, exact, j);
-      }
-      if (SAMPLE_EASY == type) {
-        value -= sample_value_float(spec_float, bucket, sample, j);
-      }
-      const double total = warp_sum((double) CORRECTION_STEP*value);
-      if (0 == lane) {
-        block[j][t/WARP] += total;
-      }
-    }
+    add_listed(&g->sums[r*bucket.nk + j], value, is_same_r, lane);
+    count_hits(0 == r && 0.0 != value, &g->hits[j], lane);
   }
-  // --- 3. THE TOTALS OF THE BLOCK ---
-  add_block(g->sums + r*nk, &block[0][0], nk, t);
 }
 
 // ============================================================================
@@ -1913,12 +1837,7 @@ static __device__ __forceinline__ double bispectrum_value_double(
 // ---------------------------------------------------------------------------
 // The same sample in 32 bits, or the answer that it is hard
 //
-// Returns SAMPLE_HARD without a value, or SAMPLE_EASY. The stages that call it
-// agree, since it uses no 64-bit number.
-//
-// sum_bispectrum_32bit and correct_bispectrum both call it for a correction
-// point, and the correction subtracts the value that the sum added
-// (make_sample_float explains why they must agree).
+// Returns SAMPLE_HARD without a value, or SAMPLE_EASY.
 //
 // Units of k1. The momenta enter the kernels in units of k1: q_k1 = q/k1,
 // and the sides of triangle_float (structs_cuda.h). sides.k1_2 is set to the
@@ -2132,22 +2051,24 @@ static __global__ void sum_bispectrum(
 }
 
 // ---------------------------------------------------------------------------
-// The same in 32 bits. The hard samples go to the list g->hard instead. The
-// launch bounds give the compiler the registers for three blocks at a time.
+// The same in 32 bits. The samples that need a 64-bit value go to the list
+// g->listed. The launch bounds give the compiler the registers for three
+// blocks at a time.
 //
 // The first stage of the mixed calculation of the bispectrum
-// (add_bispectrum_mixed). An easy sample adds its 32-bit value to the total
-// of the thread, with the factor 1 (correct_bispectrum adds the correction).
-// A hard sample adds 0 and is listed with the item (slot << 40) | idx, for
-// sum_bispectrum_hard. Every lane runs all iterations, also beyond npoints,
-// because append_hard needs all 32 lanes.
+// (add_bispectrum_mixed). As in sum_two_loops_32bit, an easy sample adds its
+// 32-bit value to the total of the thread, times 1 - 64 at a correction
+// point. The hard samples and the correction points go to the list with the
+// item (slot << 40) | idx, and with the bit IS_CORRECTION at a correction
+// point, for sum_bispectrum_listed. Every lane runs all iterations, also
+// beyond npoints, because append_listed needs all 32 lanes.
 //
 // __launch_bounds__(THREADS_PER_BLOCK, 3) tells the compiler that a block has
 // at most 128 threads and that 3 blocks should fit on one core of the GPU at
 // once. The compiler then limits the registers of a thread to the number
 // that allows this occupancy.
 //
-// Side effects: adds to g->sums, appends to g->hard and raises g->nhard.
+// Side effects: adds to g->sums, appends to g->listed and raises g->nlisted.
 // Thread safety: a stage; its blocks add with atomicAdd.
 //
 // Parameters:
@@ -2164,7 +2085,7 @@ static __global__ __launch_bounds__(THREADS_PER_BLOCK, 3)
 void sum_bispectrum_32bit(
     const spectrum_float spec,  // the spectrum in 32 bits
     bispectrum_arrays* g,      // reads triangle_32bit, grid_32bit and active,
-                               // adds to sums, hard and nhard
+                               // adds to sums, listed and nlisted
     const float lnq_range,     // ln lambda - ln q_min
     const cudeft_lattice lattice,  // the lattice of this round
     const uint64_t first,      // first point of each slot
@@ -2184,7 +2105,8 @@ void sum_bispectrum_32bit(
   __syncthreads();
 
   // --- 2. THE SAMPLES OF THIS THREAD ---
-  // One iteration: one point, its 32-bit value if easy, its item if hard.
+  // One iteration: one point, its 32-bit value if it is easy, and its item if
+  // it needs a 64-bit value.
   const uint64_t thread = (uint64_t) blockIdx.x*THREADS_PER_BLOCK + t;
   double total = 0.0;  // sum of the 32-bit values of this thread
   for (int i=0; i<samples; i++) {
@@ -2196,24 +2118,30 @@ void sum_bispectrum_32bit(
       type = bispectrum_value_float(spec, triangle, grid, lnq_range, lattice, r,
                                     idx, &value);
     }
-    total += (double) value;
-    append_hard(SAMPLE_HARD == type,
-                ((uint64_t) slot << HARD_SLOT_SHIFT) | idx, g->hard, &g->nhard,
-                t % WARP);
+    const int is_correction = SAMPLE_EASY == type &&
+                              0 == idx % CORRECTION_STEP;
+    total += is_correction ? (double) (1 - CORRECTION_STEP)*(double) value
+                           : (double) value;
+    append_listed(SAMPLE_HARD == type || is_correction,
+                  (is_correction ? IS_CORRECTION : 0ULL)
+                  | ((uint64_t) slot << ITEM_SLOT_SHIFT) | idx,
+                  g->listed, &g->nlisted, t % WARP);
   }
   // --- 3. THE TOTALS OF THE BLOCK ---
   add_threads(&g->sums[slot], block, total, t);
 }
 
 // ---------------------------------------------------------------------------
-// The hard samples of the list in 64 bits, one in each thread
+// The listed samples in 64 bits, one in each thread
 //
-// The third stage of the mixed calculation of the bispectrum. Thread n takes
+// The second stage of the mixed calculation of the bispectrum. Thread n takes
 // item n of the list: its slot gives the triangle and the replicate, and its
 // lower bits the point. The triangle and its grid are read from GPU memory,
 // not copied to shared memory, because the items of one block can belong to
-// different triangles. add_listed adds the 64-bit value to g->sums[slot],
-// with one atomicAdd for the warp when all its lanes share the slot.
+// different triangles. The factor of the value is 1 for a hard sample and 64
+// for a correction point, as in sum_two_loops_listed. add_listed adds the
+// value to g->sums[slot], with one atomicAdd for the warp when all its lanes
+// share the slot.
 //
 // Side effects: adds to g->sums. Thread safety: a stage; its warps add with
 // atomicAdd.
@@ -2223,111 +2151,38 @@ void sum_bispectrum_32bit(
 //   g         - the GPU memory of the group of triangles, with the list
 //   lnq_range - ln lambda - ln q_min
 //   lattice   - steps and shifts of the lattice of this round
-//   nhard     - length of the list
+//   nlisted   - length of the list
 // ---------------------------------------------------------------------------
-static __global__ void sum_bispectrum_hard(
+static __global__ void sum_bispectrum_listed(
     const spectrum_double spec,  // the spectrum in 64 bits
-    bispectrum_arrays* g,      // reads triangle, grid, active and hard, adds
+    bispectrum_arrays* g,      // reads triangle, grid, active and listed, adds
                                // to sums
     const double lnq_range,    // ln lambda - ln q_min
     const cudeft_lattice lattice,  // the lattice of this round
-    const unsigned int nhard   // length of the list
+    const unsigned int nlisted  // length of the list
   )
 {
   const unsigned int n = blockIdx.x*THREADS_PER_BLOCK + threadIdx.x;
-  const int is_active  = (n < nhard);
-  double value = 0.0;  // the 64-bit value of item n
+  const int is_active  = (n < nlisted);
+  double value = 0.0;  // the 64-bit value of item n, times its factor
   int slot     = 0;    // its slot
   if (is_active) {
-    const uint64_t item = g->hard[n];
-    const uint64_t idx  = item & ((1ULL << HARD_SLOT_SHIFT) - 1ULL);
-    slot = (int) (item >> HARD_SLOT_SHIFT);
+    const uint64_t item = g->listed[n] & ~IS_CORRECTION;
+    const uint64_t idx  = item & ((1ULL << ITEM_SLOT_SHIFT) - 1ULL);
+    slot = (int) (item >> ITEM_SLOT_SHIFT);
     const int i = g->active[slot/CUDEFT_NREP];
     const cudeft_triangle triangle = g->in.triangle[i];
     int cell[3];
     value = bispectrum_value_double(spec, triangle, g->in.grid[i], lnq_range,
                                     lattice, slot % CUDEFT_NREP, idx, cell);
+    if (item != g->listed[n]) {
+      value *= (double) CORRECTION_STEP;
+    }
   }
   const int slot_of_lane0 = __shfl_sync(WHOLE_WARP, slot, 0);
   const int is_same_slot  = __all_sync(WHOLE_WARP,
                                        !is_active || slot == slot_of_lane0);
   add_listed(&g->sums[slot], value, is_same_slot, threadIdx.x % WARP);
-}
-
-// ---------------------------------------------------------------------------
-// See correct_two_loops.
-//
-// The second stage of the mixed calculation of the bispectrum: the
-// correction points idx = first + 64 m of each slot. An easy point adds
-// 64 (f - g) to the total of its thread, with f its 64-bit and g its 32-bit
-// value. A hard point adds nothing, because sum_bispectrum_hard adds its
-// 64-bit value. The bispectrum has no points outside the range: every q of
-// the variables lies between q_min and lambda.
-//
-// lnq_range is rounded to a float here, as add_bispectrum_mixed rounds it
-// for sum_bispectrum_32bit, so that both stages compute the same g.
-//
-// Side effects: adds to g->sums. Thread safety: a stage; its blocks add with
-// atomicAdd.
-//
-// Parameters:
-//   spec       - the spectrum in 64 bits
-//   spec_float - the spectrum in 32 bits
-//   g          - the GPU memory of the group of triangles
-//   lnq_range  - ln lambda - ln q_min
-//   lattice    - steps and shifts of the lattice of this round
-//   first      - first point of the chunk, a multiple of 64
-//   ncorrect   - number of correction points of each slot
-//   samples    - correction points of each thread, 1 or FEW_SAMPLES
-// ---------------------------------------------------------------------------
-static __global__ void correct_bispectrum(
-    const spectrum_double spec,  // the spectrum in 64 bits
-    const spectrum_float spec_float,  // the spectrum in 32 bits
-    bispectrum_arrays* g,      // reads the triangles and grids in both
-                               // precisions and active, adds to sums
-    const double lnq_range,    // ln lambda - ln q_min
-    const cudeft_lattice lattice,  // the lattice of this round
-    const uint64_t first,      // first point of the chunk
-    const uint64_t ncorrect,   // correction points of each slot
-    const int samples          // correction points of each thread
-  )
-{
-  // --- 1. THE TRIANGLE AND ITS GRIDS IN BOTH PRECISIONS ---
-  __shared__ cudeft_grid grid;
-  __shared__ grid_float grid_32bit;
-  __shared__ double block[WARPS_PER_BLOCK];
-  const int t    = threadIdx.x;
-  const int slot = blockIdx.y;
-  const int i_triangle = g->active[slot/CUDEFT_NREP];
-  const int r          = slot % CUDEFT_NREP;
-  const cudeft_triangle triangle      = g->in.triangle[i_triangle];
-  const triangle_float triangle_32bit = g->in.triangle_32bit[i_triangle];
-  load_shared(&grid, &g->in.grid[i_triangle], 3*sizeof(grid.edge[0]), t);
-  load_shared(&grid_32bit, &g->in.grid_32bit[i_triangle],
-              3*sizeof(grid_32bit.edge[0]), t);
-  __syncthreads();
-
-  // --- 2. THE CORRECTION POINTS OF THIS THREAD ---
-  const uint64_t thread = (uint64_t) blockIdx.x*THREADS_PER_BLOCK + t;
-  double total = 0.0;  // sum of 64 (f - g) over the points of this thread
-  for (int i=0; i<samples; i++) {
-    const uint64_t offset = thread*samples + i;
-    if (offset >= ncorrect) {
-      break;
-    }
-    const uint64_t idx = first + offset*CORRECTION_STEP;
-    float value = 0.0f;
-    const int type = bispectrum_value_float(spec_float, triangle_32bit,
-                       grid_32bit, (float) lnq_range, lattice, r, idx, &value);
-    if (SAMPLE_EASY == type) {
-      int cell[3];
-      const double exact = bispectrum_value_double(spec, triangle, grid,
-                             lnq_range, lattice, r, idx, cell);
-      total += (double) CORRECTION_STEP*(exact - (double) value);
-    }
-  }
-  // --- 3. THE TOTALS OF THE BLOCK ---
-  add_threads(&g->sums[slot], block, total, t);
 }
 
 // ============================================================================
@@ -2971,33 +2826,28 @@ static int start_sum(
 
 // ---------------------------------------------------------------------------
 // The same sums of two loops in 32 bits, corrected by every CORRECTION_STEP-th
-// sample in both precisions. The samples that need 64 bits go to a list. A
-// chunk has at most as many samples as the list has places.
+// sample in both precisions. The samples that need a 64-bit value go to a
+// list. A chunk has at most as many samples as the list has places.
 //
 // The chunks. A round is cut into chunks of at most max_chunk =
-// MAX_HARD/16/64*64 = 131072 points of each replicate: 16 x 131072 = 2^21
+// MAX_LISTED/16/64*64 = 131072 points of each replicate: 16 x 131072 = 2^21
 // samples, as many as the list holds. max_chunk is a multiple of 64, so
 // every chunk starts at a multiple of 64. Example: npoints = 300032 gives
 // chunks of 131072, 131072 and 37888 points.
 //
 // The steps of one chunk, all in the stream of the worker:
 //   1. clear the length of the list;
-//   2. sum_two_loops_32bit: every point in 32 bits; the easy ones add their
-//      values, the hard ones are listed;
-//   3. correct_two_loops: 64 (f - g) of the n/64 correction points;
-//   4. download the length of the list, and wait: the processor needs it to
+//   2. sum_two_loops_32bit: every point in 32 bits. The easy ones add their
+//      values; the hard ones and the correction points go to the list;
+//   3. download the length of the list, and wait: the processor needs it to
 //      size the next launch;
-//   5. sum_two_loops_hard: the listed samples in 64 bits.
-// The three stages add to the same sums g->sums, so the round adds the
-// corrected sum of every replicate (source/README.md, section The mixed
-// 32-bit and 64-bit calculation).
-//
-// The threads of step 5. A long list gives each thread more items: 1 below
-// SOME_HARD, FEW_SAMPLES from SOME_HARD on, MANY_SAMPLES_HARD from MANY_HARD
-// on.
+//   4. sum_two_loops_listed: the listed samples in 64 bits.
+// Both stages add to the same sums g->sums, so the round adds the corrected
+// sum of every replicate (source/README.md, section The mixed 32-bit and
+// 64-bit calculation).
 //
 // The list of one chunk is used before the next chunk clears it: the stream
-// runs step 5 of one chunk before step 1 of the next.
+// runs step 4 of one chunk before step 1 of the next.
 //
 // Side effects: queues the stages and adds to g->sums and g->hits.
 // Thread safety: one worker calls it for its own state.
@@ -3007,7 +2857,7 @@ static int start_sum(
 //   lattice - the lattice of this round
 //   first   - first point of each replicate, a multiple of 64
 //   npoints - number of points of each replicate, a multiple of 64
-//   nhard   - output: the number of hard samples of the round, all chunks
+//   nlisted - output: the number of listed samples of the round, all chunks
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
@@ -3017,14 +2867,14 @@ static int add_two_loops_mixed(
     const cudeft_lattice& lattice,  // the lattice of this round
     const uint64_t first,      // first point of each replicate
     const uint64_t npoints,    // a multiple of CORRECTION_STEP
-    uint64_t* nhard            // output: number of listed samples
+    uint64_t* nlisted          // output: number of listed samples
   )
 {
   bucket_arrays* g = (bucket_arrays*) s->memory;
-  const uint64_t max_chunk = MAX_HARD/CUDEFT_NREP/CORRECTION_STEP
+  const uint64_t max_chunk = MAX_LISTED/CUDEFT_NREP/CORRECTION_STEP
                              *CORRECTION_STEP;
-  *nhard = 0;
-  // One iteration: one chunk, steps 1 to 5.
+  *nlisted = 0;
+  // One iteration: one chunk, steps 1 to 4.
   for (uint64_t offset=0; offset<npoints; offset+=max_chunk) {
     const uint64_t start = first + offset;
     const uint64_t left  = npoints - offset;
@@ -3032,41 +2882,27 @@ static int add_two_loops_mixed(
     const int samples    = (n >= MANY_POINTS) ? MANY_SAMPLES : FEW_SAMPLES;
     const dim3 grid(blocks(n, samples), CUDEFT_NREP);
     // 1. and 2.: an empty list, then every point in 32 bits
-    if (clear(s, &g->nhard, sizeof(g->nhard))) {
+    if (clear(s, &g->nlisted, sizeof(g->nlisted))) {
       return CUDEFT_ERROR;
     }
     sum_two_loops_32bit<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(
       s->spec_float, g, lattice, start, n, samples);
 
-    // 3. the correction points, n/64 of each replicate
-    const uint64_t ncorrect = n/CORRECTION_STEP;
-    const int per_thread    = (ncorrect >= MANY_CORRECTIONS) ? FEW_SAMPLES : 1;
-    const dim3 correction(blocks(ncorrect, per_thread), CUDEFT_NREP);
-    correct_two_loops<<<correction, THREADS_PER_BLOCK, 0, s->stream>>>(
-      s->spec, s->spec_float, g, lattice, start, ncorrect, per_thread);
-
-    // 4. the length of the list. check_launch reports an error of either
-    // launch: a successful call does not reset the last error of CUDA.
+    // 3. the length of the list
     unsigned int listed = 0;
     if (check_launch() ||
-        download(s, &listed, &g->nhard, sizeof(listed)) ||
+        download(s, &listed, &g->nlisted, sizeof(listed)) ||
         wait_for(s)) {
       return CUDEFT_ERROR;
     }
-    *nhard += listed;
+    *nlisted += listed;
     if (0 == listed) {
       continue;
     }
-    // 5. the listed samples in 64 bits
-    int samples_hard = 1;  // items of each thread
-    if (listed >= MANY_HARD) {
-      samples_hard = MANY_SAMPLES_HARD;
-    } else if (listed >= SOME_HARD) {
-      samples_hard = FEW_SAMPLES;
-    }
-    const dim3 list(blocks(listed, samples_hard));
-    sum_two_loops_hard<<<list, THREADS_PER_BLOCK, 0, s->stream>>>(
-      s->spec, g, lattice, listed, samples_hard);
+    // 4. the listed samples in 64 bits
+    const dim3 list(blocks(listed, 1));
+    sum_two_loops_listed<<<list, THREADS_PER_BLOCK, 0, s->stream>>>(
+      s->spec, g, lattice, listed);
     if (check_launch()) {
       return CUDEFT_ERROR;
     }
@@ -3207,7 +3043,8 @@ static int integrate_bucket(
 
   // --- 2. ADD SAMPLES UNTIL EVERY ERROR IS ALLOWED ---
   // The mixed sum corrects every CORRECTION_STEP-th sample, so the rounds of
-  // two loops are multiples of it. It does not pay if most samples are hard.
+  // two loops are multiples of it. It does not pay if most samples need 64
+  // bits.
   //
   // The main rounds continue one lattice, round number 0: the round that
   // ends at goal adds the points done ... goal - 1 of each replicate, so the
@@ -3218,8 +3055,8 @@ static int integrate_bucket(
   //
   // The mixed sum. It runs at two loops on a GPU that is slow in 64 bits, if
   // ln(lambda/k_max) <= MAX_LN_CUTOFF_MIXED, with k_max = k of logk[nk - 1].
-  // If more than MAX_HARD_PERCENT = 55 percent of the samples of the first
-  // round are hard, the later rounds of the bucket use 64 bits.
+  // If more than MAX_LISTED_PERCENT = 55 percent of the samples of the first
+  // round are on the list, the later rounds of the bucket use 64 bits.
   //
   // One iteration: one round. Fill the bucket with the active wavenumbers,
   // copy it, clear the sums and the hits, add the points, copy the sums and
@@ -3237,7 +3074,7 @@ static int integrate_bucket(
   while (x.nactive > 0 && done < rounds.max_points) {
     const uint64_t npoints  = goal - done;
     const size_t hits_bytes = x.nactive*sizeof(unsigned int);
-    uint64_t nhard          = 0;  // hard samples of the round, all replicates
+    uint64_t nlisted        = 0;  // listed samples of the round, all replicates
     int status              = CUDEFT_OK;
     sums_bytes = CUDEFT_NREP*x.nactive*sizeof(double);
     cudeft_fill_bucket(&bucket.b, logk, P_k, x.active, x.nactive, NULL,
@@ -3249,7 +3086,7 @@ static int integrate_bucket(
       return CUDEFT_ERROR;
     }
     if (is_mixed) {
-      status = add_two_loops_mixed(s, lattice, done, npoints, &nhard);
+      status = add_two_loops_mixed(s, lattice, done, npoints, &nlisted);
     } else {
       status = start_sum(s, term, lattice, done, npoints, 0);
     }
@@ -3259,7 +3096,8 @@ static int integrate_bucket(
         wait_for(s)) {
       return CUDEFT_ERROR;
     }
-    if (0 == done && nhard > (npoints*CUDEFT_NREP*MAX_HARD_PERCENT)/100ULL) {
+    const uint64_t nsamples = npoints*CUDEFT_NREP;  // of the round
+    if (0 == done && nlisted > (nsamples*MAX_LISTED_PERCENT)/100ULL) {
       is_mixed = 0;
     }
     done = goal;
@@ -3284,10 +3122,10 @@ static int integrate_bucket(
 // Example: 2 GPUs give 4 workers; workers 0 and 2 use GPU 0, workers 1 and 3
 // GPU 1.
 //
-// The memory of a worker. Two loops need the list of hard samples, the last
-// member of bucket_arrays, about 16 MB. One loop and quad allocate only the
-// members before it: offsetof(bucket_arrays, hard), the position of hard in
-// the struct, is about 18 kB.
+// The memory of a worker. Two loops need the list of samples for 64 bits,
+// the last member of bucket_arrays, about 16 MB. One loop and quad allocate
+// only the members before it: offsetof(bucket_arrays, listed), the position
+// of listed in the struct, is about 18 kB.
 //
 // OpenMP. #pragma omp parallel num_threads(nworkers) starts nworkers
 // threads of the processor, and each of them runs the code between the
@@ -3340,8 +3178,8 @@ static int integrate_buckets(
   }
   int nworkers = ngpus*WORKERS_PER_GPU;
   nworkers     = (nworkers > nbuckets) ? nbuckets : nworkers;
-  // One loop and quad need no list of hard samples.
-  size_t bytes = offsetof(bucket_arrays, hard);
+  // One loop and quad need no list.
+  size_t bytes = offsetof(bucket_arrays, listed);
   if (CUDEFT_PMM_2LOOP == request->term) {
     bytes = sizeof(bucket_arrays);
   }
@@ -3421,15 +3259,15 @@ static int start_bispectrum_sum(
 // ---------------------------------------------------------------------------
 // The same as add_two_loops_mixed, for all active triangles
 //
-// The chunks. A chunk has at most max_chunk = MAX_HARD/nslots/64*64 points
+// The chunks. A chunk has at most max_chunk = MAX_LISTED/nslots/64*64 points
 // of each slot, so that the list holds every sample of the chunk. Example:
 // 4 active triangles give 64 slots and max_chunk = 32768; 512 triangles give
 // 8192 slots and max_chunk = 256, the smallest value.
 //
 // The steps of one chunk are those of add_two_loops_mixed:
-// sum_bispectrum_32bit, correct_bispectrum, the length of the list with a
-// wait, and sum_bispectrum_hard with one item for each thread. lnq_range is
-// rounded to a float for the 32-bit stage, as correct_bispectrum rounds it.
+// sum_bispectrum_32bit, the length of the list with a wait, and
+// sum_bispectrum_listed. lnq_range is rounded to a float for the 32-bit
+// stage.
 //
 // Side effects: queues the stages and adds to g->sums. Thread safety: the
 // worker calls it for its own state.
@@ -3456,7 +3294,7 @@ static int add_bispectrum_mixed(
 {
   bispectrum_arrays* g      = (bispectrum_arrays*) s->memory;
   const unsigned int nslots = nactive*CUDEFT_NREP;
-  const uint64_t max_chunk  = MAX_HARD/nslots/CORRECTION_STEP*CORRECTION_STEP;
+  const uint64_t max_chunk  = MAX_LISTED/nslots/CORRECTION_STEP*CORRECTION_STEP;
   // One iteration: one chunk.
   for (uint64_t offset=0; offset<npoints; offset+=max_chunk) {
     const uint64_t start = first + offset;
@@ -3464,22 +3302,15 @@ static int add_bispectrum_mixed(
     const uint64_t n     = (left < max_chunk) ? left : max_chunk;
     const int samples    = (n >= MANY_POINTS) ? MANY_SAMPLES : FEW_SAMPLES;
     const dim3 grid(blocks(n, samples), nslots);
-    if (clear(s, &g->nhard, sizeof(g->nhard))) {
+    if (clear(s, &g->nlisted, sizeof(g->nlisted))) {
       return CUDEFT_ERROR;
     }
     sum_bispectrum_32bit<<<grid, THREADS_PER_BLOCK, 0, s->stream>>>(
       s->spec_float, g, (float) lnq_range, lattice, start, n, samples);
 
-    const uint64_t ncorrect = n/CORRECTION_STEP;
-    const int per_thread    = (ncorrect >= MANY_CORRECTIONS) ? FEW_SAMPLES : 1;
-    const dim3 correction(blocks(ncorrect, per_thread), nslots);
-    correct_bispectrum<<<correction, THREADS_PER_BLOCK, 0, s->stream>>>(
-      s->spec, s->spec_float, g, lnq_range, lattice, start, ncorrect,
-      per_thread);
-
     unsigned int listed = 0;
     if (check_launch() ||
-        download(s, &listed, &g->nhard, sizeof(listed)) ||
+        download(s, &listed, &g->nlisted, sizeof(listed)) ||
         wait_for(s)) {
       return CUDEFT_ERROR;
     }
@@ -3487,7 +3318,7 @@ static int add_bispectrum_mixed(
       continue;
     }
     const dim3 list(blocks(listed, 1));
-    sum_bispectrum_hard<<<list, THREADS_PER_BLOCK, 0, s->stream>>>(
+    sum_bispectrum_listed<<<list, THREADS_PER_BLOCK, 0, s->stream>>>(
       s->spec, g, lnq_range, lattice, listed);
     if (check_launch()) {
       return CUDEFT_ERROR;

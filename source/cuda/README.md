@@ -118,7 +118,7 @@ are those of [../batch.c](../batch.c) and of this folder.
 | checks of the request, choice of the device | processor | `cudeft_check_pmm_request`, `choose_device` |
 | the rows of the linear spectrum | processor | `cudeft_spectrum_init`, `make_spectrum_rows` |
 | the buckets of wavenumbers | processor | `cudeft_make_buckets` |
-| the samples of a round: momenta, kernels, values and sums | GPU | the stages `sum_*` and `correct_*` |
+| the samples of a round: momenta, kernels, values and sums | GPU | the stages `sum_*` |
 | the weights of the cells of the importance grid | GPU | the stages `sum_*` with `do_adapt = 1` |
 | the moves of the edges of the grid | processor | `adapt_grid`, `cudeft_refine_axis` |
 | errors, the size of the next round, the active integrals | processor | `finish_round`, `cudeft_replicate_error`, `cudeft_next_goal` |
@@ -191,7 +191,7 @@ range skips the work of its wavenumbers at once (`__any_sync`).
 | --- | --- |
 | [cuda_batch.cu](cuda_batch.cu) | the functions of [../batch_gpu.h](../batch_gpu.h), the stages, the sums of a block, the rounds of a bucket and of a group of triangles |
 | [batch_stages.h](batch_stages.h) | the functions that exist in 32 and in 64 bits, and the kernels of [../spt_kernels.h](../spt_kernels.h) in both. [cuda_batch.cu](cuda_batch.cu) includes it twice |
-| [structs_cuda.h](structs_cuda.h) | the sizes (`THREADS_PER_BLOCK`, `MAX_HARD`, `SLOW_DOUBLE_RATIO`, the limits of the hard samples) and the structs of the GPU code |
+| [structs_cuda.h](structs_cuda.h) | the sizes (`THREADS_PER_BLOCK`, `MAX_LISTED`, `SLOW_DOUBLE_RATIO`, the limits of the hard samples) and the structs of the GPU code |
 
 The folder implements the three functions that
 [../batch_gpu.h](../batch_gpu.h) declares (Table 4). Without the GPU code, that
@@ -207,7 +207,7 @@ header gives versions that refuse the request.
 
 **The stages.** Table 5 lists every stage with the work of one thread. The
 stages of two loops and of the bispectrum come in sets of four: the 64-bit sum,
-and the three stages of the mixed calculation.
+and the two stages of the mixed calculation.
 
 **Table 5.** The stages, and what one thread of each computes.
 
@@ -215,13 +215,11 @@ and the three stages of the mixed calculation.
 | --- | --- | --- |
 | `sum_one_loop` | `samples` points of P22 + P13 or quad, each with its mirror point, in 64 bits | `sums`, `cells` or `hits` |
 | `sum_two_loops` | `samples` points of two loops in 64 bits | `sums`, `cells` or `hits` |
-| `sum_two_loops_32bit` | `samples` points of two loops in 32 bits; lists the hard ones | `sums`, `hits`, `hard` |
-| `correct_two_loops` | correction points: 64 times the 64-bit minus the 32-bit value | `sums` |
-| `sum_two_loops_hard` | listed hard samples in 64 bits | `sums`, `hits` |
+| `sum_two_loops_32bit` | `samples` points of two loops in 32 bits; lists the hard samples and the correction points | `sums`, `hits`, `listed` |
+| `sum_two_loops_listed` | one listed point in 64 bits | `sums`, `hits` |
 | `sum_bispectrum` | `samples` points of one slot in 64 bits | `sums`, `cells` |
-| `sum_bispectrum_32bit` | `samples` points of one slot in 32 bits; lists the hard ones | `sums`, `hard` |
-| `correct_bispectrum` | correction points of one slot | `sums` |
-| `sum_bispectrum_hard` | one listed hard sample in 64 bits | `sums` |
+| `sum_bispectrum_32bit` | `samples` points of one slot in 32 bits; lists the hard samples and the correction points | `sums`, `listed` |
+| `sum_bispectrum_listed` | one listed point in 64 bits | `sums` |
 
 # The flow of one call <a name="flow"></a>
 
@@ -288,15 +286,15 @@ a bucket, with one row of blocks for each of the 16 replicates, or
 active triangle: slot $`16a + r`$ is replicate $`r`$ of active triangle $`a`$.
 
 **In the mixed calculation** ([The arithmetic](#arithmetic)), a round is cut
-into chunks, so that the list of hard samples holds every sample of a chunk.
-Each chunk passes through five steps, all in the stream of the worker:
+into chunks, so that the list of points for 64 bits holds every sample of a
+chunk. Each chunk passes through four steps, all in the stream of the worker:
 
-1. clear the length of the list (`nhard`);
+1. clear the length of the list (`nlisted`);
 2. `sum_two_loops_32bit` or `sum_bispectrum_32bit`: every point in 32 bits;
-   the easy ones add their values, the hard ones go to the list;
-3. `correct_two_loops` or `correct_bispectrum`: the correction points;
-4. copy the length of the list to the processor, and wait for it;
-5. `sum_two_loops_hard` or `sum_bispectrum_hard`: the listed samples in 64
+   the easy ones add their values, and the hard samples and the correction
+   points go to the list;
+3. copy the length of the list to the processor, and wait for it;
+4. `sum_two_loops_listed` or `sum_bispectrum_listed`: the listed points in 64
    bits.
 
 **No waiting between stages.** All copies and launches of a worker go into
@@ -304,8 +302,8 @@ its stream, and the GPU executes the stream in order. A stage therefore finds
 the finished results of the stages before it. The processor waits only where
 it needs a number from the GPU (`wait_for`):
 
-- in step 4 of each chunk, for the length of the list, which sizes the launch
-  of step 5;
+- in step 3 of each chunk, for the length of the list, which sizes the launch
+  of step 4;
 - at the end of each round, for the sums.
 
 **Two workers on one GPU.** While one worker waits, or adapts its grid on the
@@ -366,12 +364,12 @@ fast in 64 bits uses 64 bits in every row.
 | the rounds that adapt the grid | 64 bits |
 | main rounds of two loops, with $`\Lambda/k_{\max} \le 250`$ for the bucket | mixed |
 | main rounds of two loops, with $`\Lambda/k_{\max} > 250`$ | 64 bits |
-| later rounds of a bucket whose first main round had more than 55% hard samples | 64 bits |
+| later rounds of a bucket whose first main round had more than 55% of its samples on the list | 64 bits |
 | main rounds of the one-loop bispectrum | mixed |
 | the sums of all stages | 64 bits |
 
 $`\Lambda`$ is the cutoff and $`k_{\max}`$ the largest wavenumber of the bucket
-(`MAX_LN_CUTOFF_MIXED` = ln 250, `MAX_HARD_PERCENT` = 55). With a larger
+(`MAX_LN_CUTOFF_MIXED` = ln 250, `MAX_LISTED_PERCENT` = 55). With a larger
 cutoff, most samples have a loop momentum beyond $`45\,k`$ and are hard, and the
 mixed sum gains nothing.
 
@@ -437,7 +435,7 @@ of $`k`$:
 A squared sum comes from a difference such as $`1 + r_1^2 - 2\hat{\mathbf{k}}\cdot\mathbf{r}_1`$,
 whose 32-bit rounding error is near $`6 \times 10^{-8} \max(1, r_2^2)`$. Below
 the limit, its relative error exceeds about $`2 \times 10^{-3}`$, and the
-kernels divide by it. The rules are those of `needs_64_bits` on the processor,
+kernels divide by it. The rules are those of `which_need_64_bits` on the processor,
 except the limit of $`r_2`$: 45 on the GPU and 12 on the processor
 ([The mixed 32-bit and 64-bit calculation](../README.md#mixed)).
 
@@ -449,18 +447,28 @@ $`5 \times 10^{-5} \max(q^2, k_{\max}^2)`$ (`HARD_MIN_SIDE2`). The kernels with
 the shortest side $`k_{\min}`$ cancel to a rest of order $`(k_{\min}/q)^2`$, so a
 triangle with a very short side has mostly hard samples and takes longer.
 
-**The list.** A 32-bit stage appends one item of 64 bits for each hard sample
-to the array `hard`. The lower bits hold the number of the point, and the
-upper bits its replicate (two loops, from bit 56) or its slot (bispectrum,
-from bit 40). Example: point 1000 of replicate 3 is the item
+**The list.** A 32-bit stage appends one item of 64 bits to the array `listed`
+for each point that needs a 64-bit value: the hard samples, and the correction
+points ([The 64-bit correction](#correction)). The lower bits of an item hold the
+number of the point, and the upper bits its replicate (two loops, from bit 56)
+or its slot (bispectrum, from bit 40). The highest bit is 1 for a correction
+point. Example: the hard point 1000 of replicate 3 is the item
 `(3 << 56) | 1000`.
 
-`append_hard` lets one lane of each warp reserve the places of all hard lanes
-of the warp with one `atomicAdd`. Each hard lane then writes at the first place
-plus the number of hard lanes below it. Example: lanes 0, 1 and 3 are hard,
-and the list holds 100 items; they write at 100, 101 and 102.
+`append_listed` lets one lane of each warp reserve the places of all listed lanes
+of the warp with one `atomicAdd`. Each of these lanes then writes at the first
+place plus the number of such lanes below it. Example: lanes 0, 1 and 3 have a
+point for the list, and the list holds 100 items; they write at 100, 101 and
+102.
 
-**The size of a chunk.** The list has `MAX_HARD` = $`2^{21}`$ places, 16 MB.
+**Why a list.** A warp needs the same time for a 64-bit instruction with one
+active lane as with 32, and on a GPU that is slow in 64 bits these instructions
+take most of the time. The points that need 64 bits are few and lie anywhere
+among the others. On the list they stand next to each other, so every warp of
+`sum_two_loops_listed` and `sum_bispectrum_listed` but the last one has 32 of
+them.
+
+**The size of a chunk.** The list has `MAX_LISTED` = $`2^{21}`$ places, 16 MB.
 A chunk has at most $`2^{21}`$ samples: at two loops, 131,072 points of each of
 the 16 replicates; for the bispectrum, $`2^{21}/(16\, n_\mathrm{active})`$
 points of each slot, rounded down to a multiple of 64. The list therefore holds
@@ -475,7 +483,7 @@ $`\ln q`$ in 32 bits. So a sample that 64 bits would keep is never dropped in
 ## The 64-bit correction <a name="correction"></a>
 
 Write $`f_i`$ for the value of point $`i`$ in 64 bits and $`g_i`$ for the same
-in 32 bits, both with the volume of the sample. The three stages of the mixed
+in 32 bits, both with the volume of the sample. The two stages of the mixed
 calculation add, for each replicate,
 
 ```math
@@ -484,11 +492,11 @@ S = \sum_{\text{easy}} g_i + \sum_{\text{hard}} f_i
 \tag{2}
 ```
 
-- `sum_two_loops_32bit` adds the first sum, `sum_two_loops_hard` the second,
-  and `correct_two_loops` the third.
-- The correction points are the points whose number is a multiple of 64. Every
-  chunk starts at a multiple of 64, so `correct_two_loops` takes
-  `first + 64 m`.
+- The correction points are the easy points whose number is a multiple of 64.
+- `sum_two_loops_32bit` adds all terms with $`g_i`$: $`g_i`$ for an easy point,
+  and $`(1 - 64)\, g_i`$ for a correction point.
+- `sum_two_loops_listed` adds all terms with $`f_i`$: $`f_i`$ for a hard point,
+  and $`64 f_i`$ for a correction point.
 - The last sum estimates the sum of $`f_i - g_i`$ over all easy points. $`S`$
   therefore has the mean of the 64-bit sum. The correction adds noise, which
   enters the scatter of the replicates and so the error.
@@ -496,19 +504,17 @@ S = \sum_{\text{easy}} g_i + \sum_{\text{hard}} f_i
 This is the sum of the processor, with $`f_{64} = f_i`$ and $`f_{32} = g_i`$
 ([The mixed 32-bit and 64-bit calculation](../README.md#mixed)).
 
-**The same 32-bit value twice.** `correct_two_loops` subtracts the value that
-`sum_two_loops_32bit` added. Both stages call `make_sample_float` for the
-point, which reads only 32-bit inputs and the integers of the lattice, so both
-find the same type and the same $`g_i`$. A hard correction point needs no
-correction: the list adds its 64-bit value.
+A hard point whose number is a multiple of 64 needs no correction: the list adds
+its 64-bit value once.
 
 **Example.** A chunk of 6400 points of each replicate has 100 correction
 points: 0, 64, ..., 6336 after the start of the chunk. If 6000 points are
-easy, the 32-bit sum has 6000 values $`g_i`$, and about 94 easy correction
-points add $`64\,(f_i - g_i)`$ each.
+easy, about 94 of these 100 are easy as well. The 32-bit stage adds 6000 values
+$`g_i`$, 94 of them times $`-63`$. The list gets $`400 + 94 = 494`$ points: 400
+hard ones with the factor 1, and 94 with the factor 64.
 
-The bispectrum uses the same three sums, with `sum_bispectrum_32bit`,
-`sum_bispectrum_hard` and `correct_bispectrum`.
+The bispectrum uses the same sums, with `sum_bispectrum_32bit` and
+`sum_bispectrum_listed`.
 
 # Memory and launches <a name="memory"></a>
 
@@ -519,7 +525,7 @@ Asking the GPU for memory takes time, so each worker makes one allocation
 
 - first the struct `bucket_arrays` (power spectrum) or `bispectrum_arrays`
   (bispectrum): the bucket or the triangles, the grids, the sums, the cells,
-  the hits and the list of hard samples;
+  the hits and the list of the points for 64 bits;
 - then, at the next multiple of 256 bytes, the rows of the spectrum: `nrows`
   pairs of doubles, then `nrows` pairs of floats, 24 bytes for each row.
 
@@ -531,7 +537,7 @@ of the GPU, and the processor only computes their addresses for its copies.
 
 | Request | Struct | Bytes, about |
 | --- | --- | --- |
-| `p_mm`, terms `"1"` and `"quad"` | `bucket_arrays` without the list `hard` | 18 kB |
+| `p_mm`, terms `"1"` and `"quad"` | `bucket_arrays` without the list `listed` | 18 kB |
 | `p_mm`, term `"2"` | `bucket_arrays` | 16.8 MB |
 | `b_mmm`, term `"1"` | `bispectrum_arrays` | 19.8 MB |
 
@@ -552,11 +558,9 @@ replicate or slot in the launch, and `blocks(n, s)` is $`\lceil n/(128\,s) \rcei
 | --- | --- | --- | --- |
 | `sum_one_loop` | `blocks(n, s)` | 16 replicates | `s` = 4, or 16 from 32,768 points on |
 | `sum_two_loops`, `sum_two_loops_32bit` | `blocks(n, s)` | 16 replicates | `s` = 4, or 16 from 65,536 points on |
-| `correct_two_loops` | `blocks(n/64, s)` | 16 replicates | `s` = 1, or 4 from 1,024 correction points on |
-| `sum_two_loops_hard` | `blocks(nhard, s)` | 1 | `s` = 1, 4 from 8,192 items, 8 from 65,536 items |
+| `sum_two_loops_listed` | `blocks(nlisted, 1)` | 1 | 1 |
 | `sum_bispectrum`, `sum_bispectrum_32bit` | `blocks(n, s)` | 16 × active triangles | `s` = 4, or 16 from 65,536 points on |
-| `correct_bispectrum` | `blocks(n/64, s)` | 16 × active triangles | `s` = 1, or 4 from 1,024 correction points on |
-| `sum_bispectrum_hard` | `blocks(nhard, 1)` | 1 | 1 |
+| `sum_bispectrum_listed` | `blocks(nlisted, 1)` | 1 | 1 |
 
 **Why the number of points of a thread changes.** Each block copies the bucket
 and the grid into its shared memory once, and adds its totals to the sums once.
@@ -565,13 +569,19 @@ points give more blocks, so that a small round still fills the GPU. Example:
 16,384 points with 4 for each thread, and 65,536 points with 16, both give 32
 blocks for each replicate, 512 blocks in all.
 
+The stages of the list give each thread one point. Its 64-bit kernels take much
+longer than the copy of the bucket and the grid, and many small blocks spread
+evenly over the SMs.
+
 **Shared memory.** A block of `sum_two_loops` holds the bucket (about 3.1 kB),
 the grid (2,600), the totals of its warps (2,048) and the weights of the cells
 (2,560): about 10 kB.
 
-**Registers.** `sum_bispectrum_32bit` carries `__launch_bounds__(128, 3)`: the
-compiler keeps the registers of a thread few enough that 3 blocks fit on one
-SM at once.
+**Registers.** `sum_two_loops_32bit` carries `__launch_bounds__(128, 4)`, and
+`sum_bispectrum_32bit` `__launch_bounds__(128, 3)`: the compiler keeps the
+registers of a thread few enough that 4 or 3 blocks fit on one SM at once. While
+some warps wait for a result, the SM has others to run. The 64-bit stages have
+no such bound, because the few 64-bit units of the SM set their speed.
 
 ## Sums in a block <a name="block_sums"></a>
 
@@ -613,7 +623,7 @@ because every addition rounds
   move a sample into another cell, or from the easy to the hard samples. The
   results therefore change from run to run by more than rounding, but by much
   less than the requested error.
-- **The list.** The order of the list of hard samples changes from run to run,
+- **The list.** The order of the list changes from run to run,
   but each item names its own point.
 
 The GPU and the processor agree within their errors, not in every bit:
@@ -853,13 +863,13 @@ Follow point 20032 of replicate 3:
 2. `make_sample_float` places the point and sorts it. If it is easy, the
    thread adds its value $`g`$ at every wavenumber to the totals of warp 0,
    and the block adds them to `sums[3*nk + a]`.
-3. The point is a multiple of 64: $`20032 = 64 \times 313`$. It is correction
-   point $`(20032 - 16384)/64 = 57`$ of the chunk. `correct_two_loops` has 256
-   correction points, so 1 for each thread: thread 57 of block 0 in row 3 adds
-   $`64\,(f - g)`$.
-4. If the point is hard instead, step 2 appends the item `(3 << 56) | 20032`
-   to the list, and step 3 adds nothing. A thread of `sum_two_loops_hard`
-   places the point again in 64 bits and adds $`f`$ to `sums[3*nk + a]`.
+3. The point is a multiple of 64: $`20032 = 64 \times 313`$. So it is a
+   correction point: step 2 adds $`(1 - 64)\, g`$ instead of $`g`$, and appends the
+   item `IS_CORRECTION | (3 << 56) | 20032` to the list. A thread of
+   `sum_two_loops_listed` places the point again in 64 bits and adds $`64 f`$ to
+   `sums[3*nk + a]`.
+4. If the point is hard instead, step 2 adds no value and appends the item
+   `(3 << 56) | 20032`. The thread of `sum_two_loops_listed` then adds $`f`$.
 5. After the wait, `finish_round` adds `sums` to the totals of each active
    wavenumber, and computes its mean and error.
 

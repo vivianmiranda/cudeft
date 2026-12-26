@@ -72,22 +72,23 @@
 //
 // The same number sizes the arrays of a group of triangles (triangle_arrays,
 // integral_set). It also keeps the chunks of add_bispectrum_mixed whole:
-// MAX_HARD/(512 x 16) = 256 points of each slot, a multiple of
+// MAX_LISTED/(512 x 16) = 256 points of each slot, a multiple of
 // CORRECTION_STEP.
 #define MAX_TRIANGLES 512              // triangles in one launch, which has a
                                        // row of blocks for each slot
 
-// The list of hard samples. A hard sample is one whose 32-bit value loses
-// too many digits, so that the GPU computes it again in 64 bits. The 32-bit
-// stages append one item of 64 bits for each hard sample to the list hard.
+// The list of samples for 64 bits. The 32-bit stages append one item of 64
+// bits to the list listed for each sample that needs a 64-bit value:
+//   - a hard sample, whose 32-bit value loses too many digits;
+//   - a correction point, an easy sample whose number is a multiple of
+//     CORRECTION_STEP.
 //
 // The list holds every sample of a chunk, even if all of them are hard.
 // add_two_loops_mixed and add_bispectrum_mixed therefore cut a round into
-// chunks of at most MAX_HARD/(number of replicates or slots) points.
+// chunks of at most MAX_LISTED/(number of replicates or slots) points.
 // Example: at two loops, a chunk has at most 2^21/16 = 131072 points of
 // each replicate. The list takes 2^21 x 8 bytes = 16 MB of GPU memory.
-#define MAX_HARD 2097152u              // length of the list of hard samples,
-                                       // 2^21
+#define MAX_LISTED 2097152u            // length of the list, 2^21
 
 // --- SAMPLES IN ONE THREAD ---
 // Each thread of a sum stage adds several samples, one after the other. The
@@ -107,15 +108,6 @@
 #define MANY_POINTS_ONE_LOOP 32768ULL  // points of a replicate from which a
                                        // thread adds MANY_SAMPLES, one loop
 #define MANY_POINTS 65536ULL           // the same, two loops and bispectrum
-#define MANY_CORRECTIONS 1024ULL       // corrected points of a replicate from
-                                       // which a thread of the correction
-                                       // adds FEW_SAMPLES of them instead of 1
-#define SOME_HARD 8192u                // listed samples from which a thread
-                                       // of sum_two_loops_hard adds
-                                       // FEW_SAMPLES of them instead of 1
-#define MANY_HARD 65536u               // listed samples from which it adds
-                                       // MANY_SAMPLES_HARD of them
-#define MANY_SAMPLES_HARD 8            // samples of a thread in a long list
 
 // --- 32 BITS OR 64 BITS ---
 // Slow in 64 bits. open_state of cuda_batch.cu asks CUDA for the attribute
@@ -128,16 +120,16 @@
 //
 // The correction. Every CORRECTION_STEP-th point, in both precisions, gives
 // CORRECTION_STEP times its 64-bit minus its 32-bit value. This removes the
-// bias of the 32-bit sum (correct_two_loops in cuda_batch.cu; source/README.md,
-// section The mixed 32-bit and 64-bit calculation). The header of
-// cuda_batch.cu (PRECISION) says why the 32-bit sum has a bias.
+// bias of the 32-bit sum (source/README.md, section The mixed 32-bit and
+// 64-bit calculation). The header of cuda_batch.cu (PRECISION) says why the
+// 32-bit sum has a bias, and which stage adds which part.
 //
 // When the mixed sum does not pay. A bucket of two loops uses it only if
 // ln(lambda/k_max) <= MAX_LN_CUTOFF_MIXED = ln 250, with lambda the cutoff
 // and k_max the largest k of the bucket. With a larger cutoff, most samples
 // have a loop momentum beyond HARD_MAX_R2 k and are hard. A bucket also
-// returns to 64 bits for its later rounds if more than MAX_HARD_PERCENT = 55
-// percent of the samples of its first main round are hard
+// returns to 64 bits for its later rounds if more than MAX_LISTED_PERCENT = 55
+// percent of the samples of its first main round are on the list
 // (integrate_bucket).
 #define SLOW_DOUBLE_RATIO 8            // a GPU with at least this ratio of
                                        // 32-bit to 64-bit speed mixes them
@@ -145,8 +137,8 @@
                                        // sums
 #define MAX_LN_CUTOFF_MIXED 5.521460917862246  // ln 250: largest ln(cutoff/k)
                                                // of a bucket for the mixed sum
-#define MAX_HARD_PERCENT 55ULL         // largest percentage of hard samples in
-                                       // the first round for the mixed sum
+#define MAX_LISTED_PERCENT 55ULL       // largest percentage of listed samples
+                                       // in the first round for the mixed sum
 
 // The types of a sample in 32 bits, which make_sample_float and
 // bispectrum_value_float return
@@ -154,20 +146,23 @@
 #define SAMPLE_HARD 1                  // it needs 64 bits
 #define SAMPLE_EASY 2                  // 32 bits are enough
 
-// An item of the list of hard samples. The lower bits hold the number idx of
-// the point on the lattice, and the upper bits say whose point it is:
-//   - two loops: the replicate r, from bit HARD_R_SHIFT = 56 on;
-//   - bispectrum: the slot, from bit HARD_SLOT_SHIFT = 40 on. Slot
+// An item of the list of samples for 64 bits. The lower bits hold the number
+// idx of the point on the lattice, and the upper bits say whose point it is:
+//   - two loops: the replicate r, from bit ITEM_R_SHIFT = 56 on;
+//   - bispectrum: the slot, from bit ITEM_SLOT_SHIFT = 40 on. Slot
 //     a*CUDEFT_NREP + r is replicate r of active triangle a.
+// The highest bit, IS_CORRECTION, is 1 for a correction point, whose 64-bit
+// value counts CORRECTION_STEP times, and 0 for a hard sample.
 //
 // Example: point idx = 1000 of replicate 3 at two loops is the item
 // (3 << 56) | 1000 = 0x03000000000003E8. Slot 37 (triangle 2, replicate 5)
 // gives (37 << 40) | 1000. A point number must stay below 2^56 or 2^40, and
-// a slot below 2^24: MAX_TRIANGLES x 16 = 8192 slots take 13 bits.
-#define HARD_R_SHIFT 56                // an item of the list of hard samples:
-#define HARD_SLOT_SHIFT 40             // the number of the sample in the lower
-                                       // bits, and above them the replicate or
-                                       // the slot of the bispectrum
+// a slot below 2^23: MAX_TRIANGLES x 16 = 8192 slots take 13 bits.
+#define ITEM_R_SHIFT 56                // an item of the list: the number of
+#define ITEM_SLOT_SHIFT 40             // the sample in the lower bits, and
+                                       // above them the replicate or the slot
+                                       // of the bispectrum
+#define IS_CORRECTION (1ULL << 63)     // the bit of a correction point
 
 // Hard samples of two loops, r1 <= r2 in units of k (is_hard of cuda_batch.cu)
 //
@@ -217,7 +212,7 @@
 static_assert(4 == WARPS_PER_BLOCK, "add_block adds the sums of 4 warps");
 static_assert(MAX_TRIANGLES*CUDEFT_NREP <= 65535,
               "a launch has at most 65535 rows of blocks");
-static_assert(MAX_HARD/(MAX_TRIANGLES*CUDEFT_NREP) >= CORRECTION_STEP,
+static_assert(MAX_LISTED/(MAX_TRIANGLES*CUDEFT_NREP) >= CORRECTION_STEP,
               "a chunk of the bispectrum has a multiple of CORRECTION_STEP "
               "points of each slot, and at least one");
 
@@ -385,9 +380,9 @@ typedef struct
 // GPU: the processor never reads its members, it only computes their
 // addresses, such as &g->sums, for its copies.
 //
-// The list of hard samples is the last member. One loop and quad need no
-// list, so their allocation ends at offsetof(bucket_arrays, hard), and the
-// 16 MB of hard are not allocated (integrate_buckets).
+// The list of samples for 64 bits is the last member. One loop and quad need
+// no list, so their allocation ends at offsetof(bucket_arrays, listed), and
+// the 16 MB of the list are not allocated (integrate_buckets).
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -402,10 +397,10 @@ typedef struct
   unsigned int hits[CUDEFT_MAX_BATCH_K];              // samples of replicate
                                                       // 0 with a nonzero
                                                       // value [nk]
-  unsigned int nhard;                                 // length of hard
-  uint64_t hard[MAX_HARD];                            // items of the hard
-                                                      // samples, two loops
-                                                      // only [nhard]
+  unsigned int nlisted;                               // length of listed
+  uint64_t listed[MAX_LISTED];                        // samples for 64 bits,
+                                                      // two loops only
+                                                      // [nlisted]
 } bucket_arrays;
 
 // ---------------------------------------------------------------------------
@@ -440,9 +435,9 @@ typedef struct
                                                       // [nactive][CUDEFT_NREP]
   double cells[MAX_TRIANGLES*3*CUDEFT_GRID_NCELLS];   // weight of each cell
                                                       // [n][3][cells]
-  unsigned int nhard;                                 // length of hard
-  uint64_t hard[MAX_HARD];                            // items of the hard
-                                                      // samples [nhard]
+  unsigned int nlisted;                               // length of listed
+  uint64_t listed[MAX_LISTED];                        // samples for 64 bits
+                                                      // [nlisted]
 } bispectrum_arrays;
 
 // ---------------------------------------------------------------------------
