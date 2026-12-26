@@ -125,8 +125,22 @@ python -m pytest tests
 
 While the tests run, pytest prints one character for each test: a dot for a
 test that passes, `s` for a skipped test and `F` for a test that fails. The
-last line counts the results, such as `41 passed, 5 skipped`. No test may
-fail. pytest also ends with an exit status, 0 if no test fails and 1 if a test
+last line counts the results and gives the time of the run, between lines of
+`=` signs, such as `41 passed, 5 skipped in 3.19s` on the 24 cores of an Intel
+Xeon 6527P without a GPU. No test may fail. The words of the last line mean:
+
+- `passed`: every `assert` of the test holds;
+- `failed`: an `assert` is false, or the test stops with an exception that it
+  does not expect;
+- `skipped`: the test does not apply to this installation, such as a GPU test
+  without a GPU ([FAQ: Why does pytest skip five tests?](#skipped));
+- `deselected`: the option `-k` of Step :four: leaves the test out;
+- `warnings`: Python warnings that no test expects; a warning does not fail a
+  test;
+- `error`: pytest cannot prepare the test, for example when the import of
+  `cudeft` fails.
+
+pytest also ends with an exit status, 0 if no test fails and 1 if a test
 fails, which the command `echo $?` prints.
 
 **Step :three:** List the names of all tests and of their cases, without
@@ -191,9 +205,11 @@ and errors).
 
 The calculation adds samples in rounds until every integral of the call is
 finished, or until the number of samples reaches a limit, which the argument
-`n_calls` sets. An integral that reaches the limit returns its value without a
-warning, and its error can then exceed the allowed one. The tests use the
-default `n_calls`.
+`n_calls` sets. An integral that reaches the limit returns its value, and its
+error can then exceed the allowed one. One line on the standard error stream
+then counts such integrals of the call
+([`test_warning_above_the_allowed_error`](#arguments)). The tests use the
+default `n_calls`, except where their section says otherwise.
 
 ## Agreement within the requested errors <a name="within_errors"></a>
 

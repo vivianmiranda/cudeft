@@ -116,7 +116,15 @@ export OMP_NUM_THREADS=4
 The program prints the growth factors, the time of each term, and its last
 line, `The figure is in matter_power.png`. It leaves the tables in the folder
 `matter_boost_tables` and the figure in this folder. The option `--no-plot`
-skips the figure.
+skips the figure. The three loop terms take 0.5 seconds on an NVIDIA RTX 3090
+and 1.8 seconds on the 24 cores of an Intel Xeon 6527P
+([The times](../../README.md#times) of the main README). The two-loop term
+takes almost all of this time.
+
+The program also writes one warning line, which starts with the date and
+`warn`: one of the 31 two-loop values, at $`k = 0.5`$ h/Mpc, reaches the
+largest number of samples before its requested error
+([The settings](#settings)).
 
 **Step :four:** Draw the linear and the nonlinear spectrum of the model. The
 program writes `camb_spectrum.png`.
@@ -170,9 +178,9 @@ OUTPUT_FOLDER = "matter_boost_tables"
   one loop, and the larger of $`32\, n_\mathrm{calls}`$ and 1,048,576 at two
   loops. An integral that reaches the limit returns the value it has, and one
   line on the standard error stream counts such integrals. With
-  `NCALLS_2LOOP` = 10,000,000, only the two-loop value at $`k = 0.5`$ h/Mpc can
-  appear there: it lies near a zero of $`P_\mathrm{2loop}`$, where a relative
-  error of 0.1% is hard to reach.
+  `NCALLS_2LOOP` = 10,000,000, the line counts one integral, on the processor
+  and on the GPU: the two-loop value at $`k = 0.5`$ h/Mpc. It lies near a zero
+  of $`P_\mathrm{2loop}`$, where a relative error of 0.1% is hard to reach.
 
 ## The wavenumbers <a name="wavenumbers"></a>
 

@@ -22,11 +22,12 @@ its equations.
     2. [The terms and the results](#results)
 6. [Accuracy, threads and the GPU](#accuracy)
 7. [Speed](#speed)
-    1. [How to measure the times](#times)
+    1. [The times](#times)
     2. [Momenta in units of k](#units_of_k)
-    3. [The kernels once for each sample](#kernels_once)
-    4. [Vectors and 32-bit numbers](#vectors)
-    5. [Samples from a lattice](#lattice_samples)
+    3. [One set of samples for every wavenumber of a bucket](#shared_samples)
+    4. [The kernels once for each sample](#kernels_once)
+    5. [Vectors and 32-bit numbers](#vectors)
+    6. [Samples from a lattice](#lattice_samples)
 8. [Known limits](#limits)
 
 ### Common questions raised by developers
@@ -211,7 +212,16 @@ python matter_power.py
 It prints the growth factors $`D(z)`$ and the time of each term, writes four
 tables to the folder `matter_boost_tables/`, one for each redshift
 (`matter_boost_z0p0.dat` to `matter_boost_z2p0.dat`), and the figure
-`matter_power.png`.
+`matter_power.png`. The three loop terms take 0.5 seconds on an NVIDIA RTX
+3090 and 1.8 seconds on the 24 cores of an Intel Xeon 6527P
+([The times](#times)). CAMB, which runs first, took 0.4 to 8 seconds more on
+these computers.
+
+The program also writes one line to the standard error stream: the two-loop
+value at $`k = 0.5`$ h/Mpc reaches the largest number of samples before its
+requested error. It lies near a zero of the two-loop term, where 0.1% of the
+value is hard to reach
+([The settings](python/examples/README.md#settings) of the examples).
 
 **Step :three:** Read a table in Python. Its columns are $`k`$, the linear
 spectrum, the three loop terms at that redshift, and three ratios to the linear
@@ -236,28 +246,28 @@ step by step.
 
 ## The arguments <a name="arguments"></a>
 
-```python
-cudeft.p_mm(logk_eval, log_plin, log_klin, lambda_=10.0, term="2",
-            epsrel=1e-3, epsabs=1e-12, epsabs_scale=True, n_calls=100000,
-            device="auto")
-cudeft.b_mmm(logk1_eval, logk2_eval, k2_theta_eval, log_plin, log_klin,
-             lambda_=10.0, term="1", epsrel=1e-3, epsabs=1e-12,
-             epsabs_scale=True, n_calls=100000, device="auto")
-```
+Table 2 lists every argument in the order of the function. The arguments
+without a default come first, so a call can give them without their names, as
+the short call of [The terms and the results](#results) does.
+`help(cudeft.p_mm)` and `help(cudeft.b_mmm)` print the same explanations.
 
-**Table 2.** The arguments. Wavenumbers are in h/Mpc and spectra in
-$`(\mathrm{Mpc}/h)^3`$, or in any other pair of units with the same length.
+**Table 2.** The arguments of `cudeft.p_mm` and `cudeft.b_mmm`. Wavenumbers are
+in h/Mpc and spectra in $`(\mathrm{Mpc}/h)^3`$, or in any other pair of units
+with the same length.
 
-| Argument | Meaning |
-| --- | --- |
-| `logk_eval` | $`\ln k`$ of the results of `p_mm`, in any order |
-| `logk1_eval`, `logk2_eval`, `k2_theta_eval` | the triangles of `b_mmm`: $`\ln k_1`$, $`\ln k_2`$, and the angle between $`\mathbf{k}_1`$ and $`\mathbf{k}_2`$ in radians; $`\mathbf{k}_3 = -\mathbf{k}_1 - \mathbf{k}_2`$ |
-| `log_plin`, `log_klin` | the linear spectrum: $`\ln P_\mathrm{lin}`$ at values of $`\ln k`$ that increase in equal steps |
-| `lambda_` | the cutoff $`\Lambda`$ of the loop momenta |
-| `term` | the term, Table 3 |
-| `epsrel`, `epsabs`, `epsabs_scale` | the requested error ([Accuracy, threads and the GPU](#accuracy)) |
-| `n_calls` | scales the cap of the number of samples: 64 or 32 times `n_calls`, but at least a fixed number ([Known limits](#limits), [source/README.md](source/README.md#rounds)) |
-| `device` | `"auto"`, `"cpu"` or `"gpu"` |
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `logk_eval` | none | `p_mm` only: $`\ln k`$ of the results, in any order |
+| `logk1_eval`, `logk2_eval`, `k2_theta_eval` | none | `b_mmm` only: the triangles, as $`\ln k_1`$, $`\ln k_2`$ and the angle between $`\mathbf{k}_1`$ and $`\mathbf{k}_2`$ in radians; $`\mathbf{k}_3 = -\mathbf{k}_1 - \mathbf{k}_2`$ |
+| `log_plin` | none | $`\ln P_\mathrm{lin}`$ of the linear spectrum, one value for each row |
+| `log_klin` | none | $`\ln k`$ of the rows, increasing in equal steps |
+| `lambda_` | `10.0` | the cutoff $`\Lambda`$: the largest loop momentum |
+| `term` | `"2"` for `p_mm`, `"1"` for `b_mmm` | the term (Table 3) |
+| `epsrel` | `1e-3` | the requested relative error |
+| `epsabs` | `1e-12` | the requested absolute error |
+| `epsabs_scale` | `True` | `True`: `epsabs` is in units of $`P_\mathrm{lin}(k)`$ for `p_mm`, and of $`\lvert B_\text{tree} \rvert`$ for `b_mmm` ([Accuracy, threads and the GPU](#accuracy)) |
+| `n_calls` | `100000` | sets the largest number of samples of each integral: 64 or 32 times `n_calls`, but at least a fixed number ([Known limits](#limits)) |
+| `device` | `"auto"` | `"auto"`, `"cpu"` or `"gpu"` ([Accuracy, threads and the GPU](#accuracy)) |
 
 Every array is copied, so the caller's arrays never change. The table of the
 linear spectrum should reach from $`10^{-4}`$ h/Mpc to $`k + \Lambda`$ at one loop
@@ -348,92 +358,328 @@ export OMP_NUM_THREADS=4
 `device="auto"`, the package uses the GPU whenever it can. The tree-level and
 counterterm shapes of `b_mmm` have no integral and always run on the processor.
 
-The package asks the GPU how much slower its 64-bit arithmetic is. On GPUs whose
-64-bit arithmetic is 8 times slower or more, such as the RTX cards, two loops
-and the one-loop bispectrum use 32-bit numbers, with the samples that need 64
-bits computed in 64 bits instead, and a correction from every 64th sample. Two
-loops do this only in a bucket (a group of up to 64 wavenumbers) whose largest
-wavenumber has $`\Lambda/k \le 250`$, and a bucket returns to 64 bits when more
-than 55% of the samples of its first round after the adaptation of the
-importance grid need them. On the A100, H100 and
-H200, everything runs in 64 bits.
+**The arithmetic.** A 32-bit number has about 7 digits, and a 64-bit number
+about 16. The kernels subtract large numbers that almost cancel, so at some
+samples 32 bits leave no correct digit. A vector of the processor holds eight
+32-bit numbers but only four 64-bit numbers, and an RTX 3090 does 64 times
+more 32-bit than 64-bit operations in the same time. The package therefore
+mixes the two (Table 4). In a mixed sum, a sample that needs 64 bits gets 64
+bits and the others get 32 bits. At every 64th point of the lattice, the
+32-bit samples are also computed in 64 bits, which corrects the average of the
+32-bit samples ([Vectors and 32-bit numbers](#vectors)).
+
+**Table 4.** The arithmetic of each device. $`\Lambda`$ is the cutoff and
+$`k_\mathrm{max}`$ the largest wavenumber of a bucket, a group of up to 64
+wavenumbers ([One set of samples for every wavenumber of a bucket](#shared_samples)).
+
+| `device` | One loop, quad | Two loops | One-loop bispectrum |
+| --- | --- | --- | --- |
+| `"cpu"` | 64 bits | mixed if $`\Lambda/k_\mathrm{max} \le 250`$, else 64 bits | 64 bits |
+| `"gpu"`: NVIDIA A100, H100, H200 | 64 bits | 64 bits | 64 bits |
+| `"gpu"`: NVIDIA RTX cards | 64 bits | mixed if $`\Lambda/k_\mathrm{max} \le 250`$, else 64 bits | mixed |
+
+The rounds that adapt the importance grid always use 64 bits. The package asks
+an NVIDIA GPU how much slower its 64-bit arithmetic is, and it mixes when 64
+bits are 8 times slower or more: the RTX cards, but not the A100, H100 and
+H200. On such a GPU, a bucket of two loops also returns to 64 bits when more
+than 55% of the samples of its first main round need 64 bits.
 [source/cuda/README.md](source/cuda/README.md) explains the GPU code.
 
 # Speed <a name="speed"></a>
 
-The main example asks for 93 integrals: three terms at 31 wavenumbers. None of
-the steps below changes the integrands. The speed has four reasons:
+The main example asks for 93 integrals: three terms at 31 wavenumbers. They
+take half a second on an NVIDIA RTX 3090, and 1.8 seconds on the 24 cores of
+an Intel Xeon 6527P ([The times](#times)). None of the steps below changes the
+integrands. The speed has four reasons, explained with the one-loop term
+$`P_{22}`$ as the example:
 
-- the loop momenta are measured in units of $`k`$, so one set of samples serves up
-  to 64 wavenumbers;
-- the kernels are evaluated once for each sample, with the lengths that they share
-  computed once;
-- vectors of four or eight numbers, and 32-bit numbers where they are safe;
+- the loop momenta are measured in units of $`k`$, so one set of samples serves
+  a bucket of up to 64 wavenumbers;
+- the kernels are evaluated once for each sample, and the lengths that they
+  share are computed once;
+- vectors of four or eight numbers, and 32-bit numbers where they keep enough
+  digits;
 - a lattice and an importance grid need fewer samples for the same error.
 
-## How to measure the times <a name="times"></a>
+[source/README.md](source/README.md) gives the equations of every term.
 
-`matter_power.py` measures the time of each term after a short call that starts
-the threads and, on a GPU, the CUDA context (the state that CUDA builds for a
-program at its first call, with the GPU code loaded). To compare the devices, run
-it once with each, on a computer that does nothing else:
+## The times <a name="times"></a>
+
+**Table 5.** The times of the main example, in seconds: the three calls of
+`p_mm` that `matter_power.py` times after its warm-up call. CAMB is not
+included. Each time is the median of three runs, on a computer that ran
+nothing else.
+
+| Device | Threads | `"1"` | `"quad"` | `"2"` | All three |
+| --- | --- | --- | --- | --- | --- |
+| NVIDIA RTX 3090 | | 0.007 | 0.007 | 0.489 | 0.504 |
+| Intel Xeon 6527P, 24 cores | 48, the default | 0.028 | 0.005 | 1.800 | 1.833 |
+| Intel Xeon 6527P | 24 | 0.015 | 0.018 | 1.898 | 1.932 |
+| Intel Xeon 6527P | 12 | 0.024 | 0.030 | 3.661 | 3.716 |
+| Intel Xeon 6527P | 1 | 0.070 | 0.087 | 41.675 | 41.832 |
+
+- The two-loop term takes 97% of the time or more: its kernels have five
+  legs, and its integral five variables.
+- On the processor, the time of two loops falls almost in proportion to the
+  number of cores: 24 threads, one on each core, are 22 times faster than one
+  thread. By default, OpenMP runs two threads on each core, and the second
+  thread of a core gains another 5%.
+- The RTX 3090 computes two loops 3.7 times faster than the 48 threads of the
+  Xeon.
+- The one-loop terms take less than a tenth of a second, and their times
+  change from run to run: on 48 threads, the three runs of the term `"1"` gave
+  0.004, 0.028 and 0.105 s.
+
+To measure the times on another computer, use the active environment of the
+[Installation](#install), in a terminal at the root of this repository, on a
+computer that does nothing else.
+
+**Step :one:** Go to the folder of the examples.
 
 ```bash
-python matter_power.py --device cpu
-python matter_power.py --device gpu
+cd python/examples
 ```
 
-The two-loop term takes most of the time, because its kernels have five legs and
-its integral five variables. On the processor, the time falls with the number of
-cores ([FAQ: How many threads does a calculation use?](#threads)).
+**Step :two:** Run the main example once for each device. `--no-plot` skips the
+figure. The program prints the time of each term.
 
-## Momenta in units of k <a name="units_of_k"></a>
+```bash
+python matter_power.py --device cpu --no-plot
+python matter_power.py --device gpu --no-plot
+```
 
-A kernel $`F_n`$ does not change when all its legs are multiplied by the same
-number. So with the loop momenta in units of the wavenumber,
-$`\mathbf{q} = k\,\mathbf{r}`$, the kernels depend on $`\mathbf{r}`$ only, not on
-$`k`$:
+**Step :three:** Run it with fewer threads, here 24. `OMP_PLACES=cores` makes each
+core one place for threads, and `OMP_PROC_BIND=close` keeps each thread on its
+place, next to the place of the thread before it.
+
+```bash
+OMP_NUM_THREADS=24 OMP_PROC_BIND=close OMP_PLACES=cores python matter_power.py --device cpu --no-plot
+```
+
+## Momenta in units of $`k`$ <a name="units_of_k"></a>
+
+**The integral.** The one-loop term $`P_{22}`$ is
 
 ```math
-P_{22}(k) = k^3 \int \frac{d^3r}{(2\pi)^3}\;
-2 F_2(\mathbf{r}, \hat{\mathbf{k}}-\mathbf{r})^2\;
-P_\mathrm{lin}(kr)\, P_\mathrm{lin}(k|\hat{\mathbf{k}}-\mathbf{r}|) .
+P_{22}(k) = 2 \int \frac{d^3q}{(2\pi)^3}\,
+F_2(\mathbf{q}, \mathbf{k}-\mathbf{q})^2\,
+P_\mathrm{lin}(q)\, P_\mathrm{lin}(\lvert\mathbf{k}-\mathbf{q}\rvert) ,
 ```
 
-The kernel needs dozens to hundreds of operations, the two spectra two reads of
-a table. The code therefore draws one set of samples of $`\mathbf{r}`$ for a bucket
-of up to 64 wavenumbers, evaluates the kernels once for each sample, and adds the
-sample to every wavenumber of the bucket. The 31 wavenumbers of the main example
-fall into four buckets ([source/README.md](source/README.md#buckets)).
+where $`\mathbf{q}`$ is the loop momentum, $`F_2`$ is the kernel of second order
+and $`P_\mathrm{lin}`$ is the linear spectrum. The factor 2 counts the two ways
+to join the two legs of one $`F_2`$ with the two legs of the other. The loop
+momentum runs from $`q_\mathrm{min} = 10^{-4}`$ h/Mpc to the cutoff
+$`\Lambda`$.
+
+**The kernels do not change with the scale.** The kernel $`F_2`$ is
+
+```math
+F_2(\mathbf{q}_1, \mathbf{q}_2) = \frac{5}{7}
++ \frac{1}{2}\, \mathbf{q}_1\cdot\mathbf{q}_2
+  \left( \frac{1}{q_1^2} + \frac{1}{q_2^2} \right)
++ \frac{2}{7}\, \frac{(\mathbf{q}_1\cdot\mathbf{q}_2)^2}{q_1^2\, q_2^2} .
+```
+
+Each term has as many momenta above the fraction line as below it, so $`F_2`$
+does not change when both momenta are multiplied by the same number. The same
+holds for every kernel $`F_n`$ and $`G_n`$
+([The kernels F_n and G_n](source/README.md#kernels)).
+
+**Momenta in units of $`k`$.** Write the loop momentum as
+$`\mathbf{q} = k\,\mathbf{r}`$, so that $`d^3q = k^3\, d^3r`$ and
+$`\mathbf{k} - \mathbf{q} = k(\hat{\mathbf{k}} - \mathbf{r})`$, where
+$`\hat{\mathbf{k}}`$ is the unit vector along $`\mathbf{k}`$. Every factor $`k`$
+of $`F_2`$ cancels:
+
+```math
+P_{22}(k) = \frac{2\, k^3}{(2\pi)^3} \int d^3r\;
+\underbrace{F_2(\mathbf{r}, \hat{\mathbf{k}}-\mathbf{r})^2}_{\text{no } k\text{, no cosmology}}\;
+\underbrace{P_\mathrm{lin}(k r)\,
+            P_\mathrm{lin}(k \lvert\hat{\mathbf{k}}-\mathbf{r}\rvert)}_{\text{the cosmology}} ,
+```
+
+with $`r`$ from $`q_\mathrm{min}/k`$ to $`\Lambda/k`$. The kernel depends on
+$`\mathbf{r}`$ and its angle with $`\hat{\mathbf{k}}`$, but neither on $`k`$ nor
+on the cosmology, which enters through $`P_\mathrm{lin}`$ alone. The factor
+$`k^3`$ ($`k^6`$ at two loops) stands in front of the integral, so the results
+have the units of $`P_\mathrm{lin}`$.
+
+## One set of samples for every wavenumber of a bucket <a name="shared_samples"></a>
+
+**Samples.** A sample is a point $`x_i`$ of the unit cube, $`0 < x_d < 1`$, which
+the code maps to a momentum $`\mathbf{r}_i`$. At one loop the cube has two
+axes: one for $`\ln r`$, and one for the cosine of the angle between
+$`\mathbf{r}`$ and $`\hat{\mathbf{k}}`$. The integrand does not depend on the
+angle around $`\hat{\mathbf{k}}`$, which gives a factor $`2\pi`$. The change of
+variables and an average over $`N`$ samples give
+
+```math
+\int d^3r\, f(\mathbf{r}) = \int d^2x\, J(x)\, f(\mathbf{r}(x))
+\approx \frac{1}{N} \sum_{i=1}^{N} J_i\, f(\mathbf{r}_i) ,
+```
+
+where $`J_i = J(x_i)`$ is the volume of sample $`i`$: the Jacobian of the map,
+with the factor $`2\pi`$ ([The variables of the samples](source/README.md#variables)).
+For $`P_{22}`$:
+
+```math
+P_{22}(k) \approx \frac{2\, k^3}{(2\pi)^3\, N} \sum_{i=1}^{N} J_i\,
+F_2(\mathbf{r}_i, \hat{\mathbf{k}}-\mathbf{r}_i)^2\;
+P_\mathrm{lin}(k r_i)\, P_\mathrm{lin}(k u_i) ,
+\qquad u_i = \lvert\hat{\mathbf{k}} - \mathbf{r}_i\rvert .
+```
+
+$`N`$ is the number of samples of one replicate, one of the 16 independent
+estimates of [Samples from a lattice](#lattice_samples). The code also limits
+$`P_{22}`$ to the region where $`u_i > r_i`$, which counts twice because the
+integrand is symmetric under $`\mathbf{r} \to \hat{\mathbf{k}} - \mathbf{r}`$, and
+it evaluates each point twice. Both keep the scatter of the samples small
+([Open momenta and their regions](source/README.md#regions),
+[The variables of the samples](source/README.md#variables)).
+
+**Shared samples.** Apart from the spectra and the factor $`k^3`$, the
+wavenumber enters only through the range of $`r`$. So the same samples
+$`\mathbf{r}_i`$ serve every wavenumber whose range they cover. The code sorts
+the wavenumbers of a call into **buckets** of up to 64 wavenumbers whose
+values differ by at most a factor 4. Each bucket gets one set of samples, with
+$`r`$ from $`q_\mathrm{min}/k_\mathrm{max}`$ to $`\Lambda/k_\mathrm{min}`$ of the
+bucket. At each wavenumber, only the samples with $`k r`$ between
+$`q_\mathrm{min}`$ and $`\Lambda`$ count. The 31 wavenumbers of the main
+example fall into four buckets, of 10, 10, 10 and 1 wavenumbers
+([Buckets of wavenumbers](source/README.md#buckets)).
+
+Because the wavenumbers of a bucket share their samples, their errors are
+correlated: the results along $`k`$ scatter together, and a curve of them is
+smoother than its errors suggest.
+
+**What the buckets gain.** Table 6 compares one call for all wavenumbers with
+one call for each wavenumber.
+
+**Table 6.** The time of the two-loop term on the 48 threads of the Intel
+Xeon 6527P, at the settings of the main example: the cutoff 10 h/Mpc,
+`epsrel=1e-3` and `n_calls=10000000`. "One call" is the median of three runs;
+"one call for each wavenumber" is the sum of the separate calls.
+
+| Wavenumbers | Buckets | One call | One call for each wavenumber |
+| --- | --- | --- | --- |
+| the main example: 31, from 0.005 to 0.5 h/Mpc | 4 | 1.815 s | 2.139 s |
+| 16, from 0.1 to 0.3 h/Mpc | 1 | 0.105 s | 1.010 s |
+| 64, from 0.1 to 0.3 h/Mpc | 1 | 0.603 s | 3.493 s |
+| 16, from 0.02 to 0.06 h/Mpc | 1 | 0.030 s | 0.126 s |
+
+Inside one bucket, one call is 4 to 10 times faster than one call for each
+wavenumber. The main example gains much less, because a few of its
+wavenumbers need most of the samples. Alone, $`k = 0.5`$ h/Mpc takes 0.83 s
+and $`k = 0.429`$ h/Mpc 0.35 s, while every wavenumber below 0.11 h/Mpc takes
+0.01 s or less. Near 0.5 h/Mpc the two-loop term passes through zero, so a
+relative error of 0.1% needs many samples. A bucket adds samples until its
+slowest wavenumber is finished, so a bucket with such a wavenumber gains
+little.
 
 ## The kernels once for each sample <a name="kernels_once"></a>
 
-The kernel $`F_5`$ of $`P_{15}`$ follows from a recursion over the ways to split its
-five legs into two groups ([source/README.md](source/README.md#kernels)). The code
-evaluates the recursion on groups of momenta: each group stores its squared length,
-its inverse and its kernels. At two loops every group has one of thirteen total
-momenta, such as $`\hat{\mathbf{k}} - \mathbf{r}_1`$. The code computes each length
-and its inverse once per sample, and every kernel that contains the group reuses it
-([source/README.md](source/README.md#groups)).
+At each sample, the code evaluates the kernels once and adds the sample to
+every wavenumber of the bucket that is not finished yet. The work for one
+sample is roughly
+
+```math
+C \approx C_K + N_b\, C_P ,
+```
+
+where $`C_K`$ is the cost of the kernels, $`N_b`$ the number of these
+wavenumbers, and $`C_P`$ the cost at one wavenumber: the linear spectrum at
+two momenta (three at two loops), read from a table
+([The linear spectrum as a table](source/README.md#table)), a test of the range
+and a multiplication and an addition. $`C_K`$ is much larger than $`C_P`$. In
+the compiled code, the two-loop kernels of one vector of four samples
+(`fill_two_loops_v4d`) have about 1,700 arithmetic instructions, 20 of them
+divisions or square roots. The one-loop path (`fill_one_loop`), with the map of
+the samples, has about 200. Without buckets, each wavenumber would pay
+$`C_K + C_P`$ for each of its samples.
+
+**Shared lengths.** At two loops the kernel $`F_5`$ of $`P_{15}`$ follows from a
+recursion over the ways to split its five legs into two groups
+([The kernels F_n and G_n](source/README.md#kernels)). The code evaluates the
+recursion on groups of momenta: each group stores its squared length, the
+inverse of that, and its kernels. Every group has one of thirteen total
+momenta, such as $`\hat{\mathbf{k}} - \mathbf{r}_1`$. The code computes each
+squared length and its inverse once for each sample, and every kernel that
+contains the group reuses them. The divisions, the slowest of these
+operations, happen only there
+([The kernels as groups of momenta](source/README.md#groups)).
 
 ## Vectors and 32-bit numbers <a name="vectors"></a>
 
-The processor computes four samples at once in a vector of four 64-bit numbers,
-with SIMD instructions ("single instruction, multiple data": one instruction for
-several numbers). At two loops it also uses vectors of eight 32-bit numbers for
-the samples where 32 bits keep enough digits, and a correction from every 64th
-sample keeps the average of the 64-bit result
-([source/README.md](source/README.md#mixed)). On the GPU, thousands of threads
-run at the same time, and each adds 4 or 16 samples of a round
+**Vectors.** The processor computes four samples at once in a vector of four
+64-bit numbers, with SIMD instructions ("single instruction, multiple data":
+one instruction for several numbers). Each position of a vector is a lane. In
+the kernels, each lane holds one sample; in the sums over the wavenumbers,
+each lane holds one wavenumber of the bucket
+([Vectors of four and eight numbers](source/README.md#vectors)).
+
+**32-bit numbers.** A vector holds eight 32-bit numbers, so the two-loop
+kernels cost about half as much in 32 bits. But 32 bits keep only about 7
+digits, and the kernels subtract large numbers that almost cancel. So the code
+sends a sample to 64 bits when one of its momenta is very short or very long
+compared with $`k`$, or when a sum of its momenta nearly cancels. The other
+samples go to 32 bits. At every 64th point of the lattice, these samples are
+computed in both precisions, and 64 times the difference of their two values
+corrects the average of the 32-bit samples. The sum then has the average of
+the 64-bit sum, and only its error grows a little
+([The mixed 32-bit and 64-bit calculation](source/README.md#mixed)).
+Table 4 shows where each device mixes the precisions.
+
+**The GPU.** On the GPU, thousands of threads run at the same time, and each
+adds 4 or 16 samples of a round
 ([source/cuda/README.md](source/cuda/README.md)).
 
 ## Samples from a lattice <a name="lattice_samples"></a>
 
-The samples are the points of a lattice in the unit cube, which fill it more evenly
-than random points: for a smooth integrand the error falls faster than
-$`1/\sqrt{N}`$. An importance grid puts more samples where the integrand is large
-([source/README.md](source/README.md#lattice),
-[source/README.md](source/README.md#grid)).
+**The lattice.** The samples are not random numbers. Point $`i`$ of the unit
+cube has the coordinates
+
+```math
+u_d(i) = \mathrm{frac}\left( o_d + i\, \alpha_d \right) ,
+```
+
+where $`\mathrm{frac}`$ removes the integer part, $`d`$ numbers the axes (2 at
+one loop, 3 for the bispectrum, 5 at two loops), $`\alpha_d`$ are fixed
+irrational steps and $`o_d`$ is a random shift. The points follow a fixed
+pattern, and the shift moves the whole pattern.
+
+In one dimension, with the step 0.618... and no shift, the points are 0,
+0.618, 0.236, 0.854, 0.472 and 0.090. Each falls into one of the largest gaps
+that the points before it leave. In more dimensions the points also fill the
+cube evenly, without clusters. For a smooth integrand the error then falls
+faster than the $`1/\sqrt{N}`$ of random points, so the same error needs fewer
+samples ([The lattice rule](source/README.md#lattice)).
+
+**The error.** A lattice without a shift gives one number, and nothing tells
+how far it lies from the integral. With a random shift, each lattice gives an
+independent estimate whose average over the shifts is the integral. The code
+runs $`R = 16`$ lattices with different shifts, the **replicates**. Each gives
+its own estimate $`I_\rho`$ of an integral, and the result and its error come
+from their scatter:
+
+```math
+\bar I = \frac{1}{R} \sum_{\rho=1}^{R} I_\rho , \qquad
+\sigma^2 = \frac{1}{R(R-1)} \sum_{\rho=1}^{R} (I_\rho - \bar I)^2 .
+```
+
+$`\sigma`$ is the standard deviation of the 16 estimates divided by
+$`\sqrt{16}`$: the error of their mean ([Replicates and errors](source/README.md#errors)).
+The functions use it to decide when to stop, and do not return it.
+
+**The importance grid.** Importance sampling puts more samples where the
+integrand is large and gives each of them a smaller weight. The average stays
+the same, and its error becomes smaller for the same number of samples. The
+code uses the grid of the VEGAS algorithm: each axis of the cube has 64 cells
+of adjustable width, and every cell receives the same number of samples. A
+narrow cell therefore has a high density of samples. The weight is part of
+$`J_i`$. All wavenumbers of a bucket share their samples, so they share one
+grid, which the first rounds adapt to all of them
+([The importance grid](source/README.md#grid)).
 
 # Known limits <a name="limits"></a>
 
@@ -483,9 +729,9 @@ $`1/\sqrt{N}`$. An importance grid puts more samples where the integrand is larg
 pip is the installer of Python packages. Most packages arrive ready to run.
 `cudeft` contains C and C++ code, so pip compiles it on your computer: it is a
 compiled Python package. The compilers need the programs and libraries of
-Table 4.
+Table 7.
 
-**Table 4.** What the installation needs.
+**Table 7.** What the installation needs.
 
 | Requirement | Why |
 | --- | --- |
@@ -499,7 +745,7 @@ Table 4.
 | the CUDA toolkit | only for `CUDEFT_GPU=ON`: the compiler `nvcc` |
 | internet access | pip downloads NumPy and the Python packages of the build, and the build downloads CARMA and SIMDe with git |
 
-A few words of Table 4 need a definition:
+A few words of Table 7 need a definition:
 
 - **OpenMP** is a standard of compiler directives (the lines `#pragma omp`) and a
   run-time library. The directives tell the compiler to divide a loop among
@@ -527,13 +773,13 @@ nvcc --version
 **Step :two:** Skip this step on a computer with the GPU and CMake 3.24 or later.
 The build then compiles for the GPU of the computer that builds. On a computer
 without the GPU, such as the login node of a cluster, or with an older CMake, name
-the GPU with its number in Table 5.
+the GPU with its number in Table 8.
 
 ```bash
 export CUDAARCHS=86
 ```
 
-**Table 5.** The values of `CUDAARCHS` for some GPUs.
+**Table 8.** The values of `CUDAARCHS` for some GPUs.
 
 | GPU | `CUDAARCHS` |
 | --- | --- |
@@ -628,7 +874,7 @@ environment installed.
 1. pip creates a temporary Python environment with the build tools that
    `pyproject.toml` names: scikit-build-core, pybind11 and NumPy. It adds CMake and
    Ninja if the computer has no recent version.
-2. CMake finds the compilers and the libraries of Table 4. It downloads CARMA and
+2. CMake finds the compilers and the libraries of Table 7. It downloads CARMA and
    SIMDe if they are missing.
 3. The compilers compile the code of `source/` into one Python module, `_cudeft`,
    and with `CUDEFT_GPU=ON` the GPU code of `source/cuda/` into it.
@@ -771,7 +1017,7 @@ well.
 
 ## :interrobang: FAQ: What do the folders of the repository contain? <a name="folders"></a>
 
-**Table 6.** The folders and the build files.
+**Table 9.** The folders and the build files.
 
 | Folder or file | Content |
 | --- | --- |

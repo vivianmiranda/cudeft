@@ -41,8 +41,9 @@ its own, [cuda/README.md](cuda/README.md).
     4. [The calculation on a GPU](#gpu)
 7. [The code](#part_code)
     1. [The path of one call](#path)
-    2. [From the equations to the functions](#map)
-    3. [Source files](#files)
+    2. [The words of the code](#words)
+    3. [From the equations to the functions](#map)
+    4. [Source files](#files)
 
 ### Common questions raised by developers
 
@@ -499,10 +500,12 @@ P_{22}(k) = k^3 \int \frac{d^3r}{(2\pi)^3}\;
 ```
 
 The factor $`k^3`$ is the volume of the change of variables ($`k^6`$ at two loops).
-The kernel needs dozens to hundreds of arithmetic operations, the spectra a few
-table reads. So the code draws one set of samples of $`\mathbf{r}`$, evaluates
-the kernels once for each sample, and uses them for every $`k`$ of a bucket
-([Buckets of wavenumbers](#buckets)). The results contain the factor $`k^3`$ or
+The kernels need many arithmetic operations, the spectra a few table reads. In
+the compiled code, the kernels of one vector of four samples have about 1,700
+arithmetic instructions at two loops (`fill_two_loops_v4d`), and about 200 at
+one loop with the map of the samples (`fill_one_loop`). So the code draws one
+set of samples of $`\mathbf{r}`$, evaluates the kernels once for each sample,
+and uses them for every $`k`$ of a bucket ([Buckets of wavenumbers](#buckets)). The results contain the factor $`k^3`$ or
 $`k^6`$ (`bucket.k3`, `bucket.k6`): they are the loop terms in the units of $`P`$,
 $`(\mathrm{Mpc}/h)^3`$ when $`k`$ is in $`h/\mathrm{Mpc}`$.
 
@@ -1115,8 +1118,8 @@ arithmetic on GPUs that are slow in 64 bits, and the memory.
 
 # The code <a name="part_code"></a>
 
-This part follows one call through the functions, maps the equations to them,
-and lists the files.
+This part follows one call through the functions, defines the words of the
+code, maps the equations to them, and lists the files.
 
 ## The path of one call <a name="path"></a>
 
@@ -1179,9 +1182,41 @@ The bispectrum follows the same path through `cudeft.b_mmm`, `b_mmm_cpp` and
 `cudeft_eval_bispec_tree`; the one-loop term calls `bispectrum_one_loop`, which
 runs `integrate` for one triangle at a time.
 
+## The words of the code <a name="words"></a>
+
+The comments and the names of the C code use the words of Table 5 with one
+meaning each. The comment block at the top of [structs.h](structs.h) defines
+them as well.
+
+**Table 5.** The words of the code.
+
+| Word | Meaning | Where to see it |
+| --- | --- | --- |
+| term | one quantity that a call computes, such as `"1"`, $`P_{22} + P_{13}`$ of the power spectrum (Table 1) | `CUDEFT_PMM_*`, `CUDEFT_BISPEC_*` |
+| replicate | one of the 16 copies of the lattice, each moved by its own random shift; each gives its own estimate of every integral, and the scatter of the estimates is the error | `CUDEFT_NREP`, `cudeft_make_lattice` |
+| point | a number $`i`$ of the lattice; point $`i`$ gives 16 samples, one in each replicate, and the numbers of points of the rounds count the points of one replicate | `lattice_points`, `cudeft_rounds` |
+| sample | point $`i`$ of one replicate, mapped through the importance grid: one choice of the variables of the integral | `fill_one_loop`, `place_two_loops`, `add_bispectrum` |
+| round | the points that the code adds before it checks the errors again; a main round continues the lattice where the last one ended, and each adaptation round uses its own shifts | `add_round`, `cudeft_rounds` |
+| part | one of the 16 fixed pieces of the points of a replicate in one round, with sums of its own; the parts are added in a fixed order | `NPARTS`, `add_round` |
+| bucket | up to 64 wavenumbers that share every sample | `cudeft_bucket`, `cudeft_make_buckets` |
+| closed pair | two loop momenta $`\mathbf{q}`$ and $`-\mathbf{q}`$ inside one kernel, such as $`F_3(\mathbf{k}, \mathbf{q}, -\mathbf{q})`$ of $`P_{13}`$; a term with a closed pair is a closed term | `SPT(leg)` |
+| open | an open momentum is the argument of a linear spectrum that is not a loop momentum, such as $`\mathbf{s} = \mathbf{k} - \mathbf{q}`$ of $`P_{22}`$; the code computes each open term only in a region ([Open momenta and their regions](#regions)) | `entry_P42`, `entry_P33`, `open_side` |
+| branch | at one loop, one of the two maps "plus" and "minus" of the cosine that together cover the region of an open term | `kernels_one_loop` |
+| mirror point | at one loop, the point $`1 - u`$ of the lattice coordinate $`u`$ on the axis of the cosine | `fill_one_loop` |
+| entry | one open momentum $`\mathbf{s}_e`$ of a sample, with the factor of its spectrum $`P(s_e)`$; a sample has 4 entries at one loop and 8 at two loops | [batch_samples.h](batch_samples.h), Table 2 |
+| group | a sum of momenta, with its squared length and its kernels $`F`$ and $`G`$ | `SPT(group)` |
+| split | a way to divide a group into two smaller groups; the kernels of a group are a sum over its splits | [spt_kernels.h](spt_kernels.h), equation (3) |
+| lane | one of the numbers that a vector holds side by side: a `v4d` holds four 64-bit numbers, a `v8f` eight 32-bit numbers | [kernel_types.h](kernel_types.h) |
+| block | 256 samples that the processor computes together | `LOOP_BLOCK`, `add_samples` |
+| hard sample | a two-loop sample whose kernels lose too many digits in 32 bits, so that it needs 64 bits | `which_need_64_bits` |
+| active | an integral whose error is still above its allowed error, or, on the processor, whose value and error are both 0 so far | `integrate` |
+
+The GPU code uses three of these words in their sense of GPU programming:
+lane, block and grid ([The words of GPU programming](cuda/README.md#words)).
+
 ## From the equations to the functions <a name="map"></a>
 
-**Table 5.** Where the code computes each equation.
+**Table 6.** Where the code computes each equation.
 
 | Equations | What | Function | File |
 | --- | --- | --- | --- |
@@ -1202,7 +1237,7 @@ runs `integrate` for one triangle at a time.
 
 ## Source files <a name="files"></a>
 
-**Table 6.** The files of this folder.
+**Table 7.** The files of this folder.
 
 | File | What it holds |
 | --- | --- |
