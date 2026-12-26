@@ -99,7 +99,7 @@
 // - A point is a number i of the lattice, and a sample is point i of one
 //   replicate. It has one coordinate for each integration variable: on
 //   axis d, frac(shift_d + i alpha_d). Such points fill the cube more
-//   evenly than random numbers (cudeft_make_lattice, lattice_point;
+//   evenly than random numbers (cudeft_make_lattice, lattice_points;
 //   source/README.md, section The lattice rule).
 // - Importance sampling puts more samples where the integrand is large. The
 //   importance grid does this with cells of different widths on every axis
@@ -198,7 +198,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-
 // Samples that one call of add_samples handles together: a block. The
 // samples of a block go through the kernels together (fill_one_loop,
 // fill_two_loops_*), and then through the sums over the wavenumbers
@@ -264,7 +263,7 @@
 //
 // Why. A float holds about 7 significant digits. The kernels subtract terms
 // that grow with the ratios of the momenta, and the squared length of a sum
-// that nearly cancels has few digits left. needs_64_bits applies these
+// that nearly cancels has few digits left. which_need_64_bits applies these
 // bounds to each sample (source/README.md, section The mixed 32-bit and
 // 64-bit calculation).
 //
@@ -1124,7 +1123,8 @@ static int table_init(
 }
 
 // ---------------------------------------------------------------------------
-// Coordinate d of point i of replicate r, in (0, 1).
+// Coordinate d of the four points i ... i + 3 of replicate r, in (0, 1), one in
+// each lane.
 //
 // The bits. position = shift + i alpha (modulo 2^64) is the fraction in
 // units of 2^-64 (cudeft_lattice in structs.h). A double has 52 bits after
@@ -1139,99 +1139,131 @@ static int table_init(
 // Example. position = 0xC000000000000000 stands for 3/4. Its top 52 bits
 // are m = 0xC000000000000 = 3 x 2^50, and the point is 3/4 + 2^-53.
 //
+// The integer as a double. AVX2 has no instruction that converts a 64-bit
+// integer. As in log_v4d of kernel_types.h, the code writes m into the
+// fraction bits of the double 2^52 (OR), which gives the double 2^52 + m, and
+// subtracts 2^52. Both steps are exact.
+//
 // Side effects: none. Thread safety: any number of threads.
 //
 // Parameters:
 //   lattice - the lattice of the round
 //   r       - the replicate, 0 ... CUDEFT_NREP - 1
-//   i       - the number of the point
+//   i       - the number of the first point
 //   d       - the axis, 0 ... ndim - 1
 //
 // Returns:
-//   the coordinate, in (0, 1)
+//   the coordinates, in (0, 1); lane l holds point i + l
 // ---------------------------------------------------------------------------
-static inline double lattice_point(
+static inline v4d lattice_points(
     const cudeft_lattice* lattice,  // the lattice of the round
     const int r,                    // replicate
-    const uint64_t i,               // number of the point
+    const uint64_t i,               // number of the first point
     const int d                     // axis
   )
 {
-  const uint64_t position = lattice->shift[r][d] + i*lattice->alpha[d];
-  return ((double) (position >> 12) + 0.5)*(1.0/4503599627370496.0);  // 2^-52
+  const uint64_t alpha = lattice->alpha[d];
+  const uint64_t first = lattice->shift[r][d] + i*alpha;
+
+  // simde_mm256_set_epi64x puts four 64-bit integers into the lanes. Its
+  // first argument goes to the last lane, 3.
+  const simde__m256i position = simde_mm256_set_epi64x(
+    (int64_t) (first + 3*alpha), (int64_t) (first + 2*alpha),
+    (int64_t) (first + alpha), (int64_t) first);
+
+  // simde_mm256_srli_epi64(position, 12) is position >> 12 in each lane.
+  const v4d two52 = simde_mm256_set1_pd(4503599627370496.0);
+  const v4d sum   = simde_mm256_castsi256_pd(simde_mm256_or_si256(
+    simde_mm256_srli_epi64(position, 12), simde_mm256_castpd_si256(two52)));
+  return ((sum - two52) + 0.5)*(1.0/4503599627370496.0);
 }
 
 // ---------------------------------------------------------------------------
-// The variable of the point u through the importance grid of one axis
+// The variables of four points u through the importance grid of one axis
 //
-// The map. s = 64 u falls in the cell c = floor(s), and its part s - c
-// inside the cell maps linearly into [edge[c], edge[c+1]]. The Jacobian of
-// the map is 64 (edge[c+1] - edge[c]): a narrow cell gets as many points as
+// The map, in one lane. s = 64 u falls in the cell c = floor(s), and its part
+// s - c inside the cell maps linearly into [edge[c], edge[c+1]]. The Jacobian
+// of the map is 64 (edge[c+1] - edge[c]): a narrow cell gets as many points as
 // a wide one, so each of its points stands for a smaller volume. The clamp
-// of c to 63 is a guard; lattice_point never gives u = 1.
+// of c to 63 is a guard; lattice_points never gives u = 1.
 //
 // Example. u = 0.51 gives s = 32.64 and c = 32. With edge[32] = 0.4 and
 // edge[33] = 0.41, the variable is 0.4 + 0.64 x 0.01 = 0.4064, with the
 // Jacobian 64 x 0.01 = 0.64.
 //
-// Side effects: writes *cell and *jacobian. Thread safety: any number of
+// The two edges of a cell are neighbors in memory. simde_mm_loadu_pd reads
+// both with one load of 128 bits. The loads of the lanes 0 and 2 form the
+// vector ab, those of the lanes 1 and 3 the vector cd, and
+// simde_mm256_unpacklo_pd and _unpackhi_pd collect the lower and the upper
+// edges of all lanes, as in read_pairs_v4d of kernel_types.h.
+//
+// Side effects: writes cell and *jacobian. Thread safety: any number of
 // threads.
 //
 // Parameters:
 //   edge     - the edges of the axis [CUDEFT_GRID_NCELLS + 1]
-//   u        - the coordinate, in (0, 1)
-//   cell     - output: the cell c
-//   jacobian - output: the Jacobian of the map
+//   u        - the coordinate of each lane, in (0, 1)
+//   cell     - output: the cell c of each lane [NLANES]
+//   jacobian - output: the Jacobian of the map in each lane
 //
 // Returns:
-//   the variable, in [0, 1]
+//   the variables, in [0, 1]
 // ---------------------------------------------------------------------------
-static inline double map_axis(
+static inline v4d map_axis(
     const double edge[CUDEFT_GRID_NCELLS + 1],  // edges of the axis
-    const double u,                             // coordinate, in (0, 1)
-    int* cell,                                  // output: the cell
-    double* jacobian                            // output: the Jacobian
+    const v4d u,                                // coordinates, in (0, 1)
+    int cell[NLANES],                           // output: the cells
+    v4d* jacobian                               // output: the Jacobians
   )
 {
-  const double s = u*(double) CUDEFT_GRID_NCELLS;
-  int c = (int) s;
-  c = (c >= CUDEFT_GRID_NCELLS) ? CUDEFT_GRID_NCELLS - 1 : c;
-  const double width = edge[c + 1] - edge[c];
-  *cell     = c;
+  const v4d last = simde_mm256_set1_pd((double) (CUDEFT_GRID_NCELLS - 1));
+  const v4d s    = u*(double) CUDEFT_GRID_NCELLS;
+  const v4d c    = simde_mm256_min_pd(simde_mm256_floor_pd(s), last);
+  simde_mm_storeu_si128((simde__m128i*) cell, simde_mm256_cvttpd_epi32(c));
+
+  const v4d ab = simde_mm256_insertf128_pd(simde_mm256_castpd128_pd256(
+    simde_mm_loadu_pd(edge + cell[0])), simde_mm_loadu_pd(edge + cell[2]), 1);
+  const v4d cd = simde_mm256_insertf128_pd(simde_mm256_castpd128_pd256(
+    simde_mm_loadu_pd(edge + cell[1])), simde_mm_loadu_pd(edge + cell[3]), 1);
+  const v4d low   = simde_mm256_unpacklo_pd(ab, cd);
+  const v4d width = simde_mm256_unpackhi_pd(ab, cd) - low;
   *jacobian = width*(double) CUDEFT_GRID_NCELLS;
-  return fma(s - (double) c, width, edge[c]);
+  return madd_v4d(s - c, width, low);
 }
 
 // ---------------------------------------------------------------------------
-// All ndim variables of point i of replicate r through the grid, and the
-// product of the Jacobians of the axes.
+// All ndim variables of the four points i ... i + 3 of replicate r through the
+// grid, and the product of the Jacobians of the axes.
+//
+// Points after the last one of a block are valid points of the lattice too.
+// The callers leave their lanes out of the sums.
 //
 // Side effects: writes x and cell. Thread safety: any number of threads.
 //
 // Parameters:
 //   f    - the integrand: its lattice, grid and ndim
 //   r    - the replicate
-//   i    - the number of the point
-//   x    - output: the variables, in [0, 1] [ndim]
-//   cell - output: the cell on each axis [ndim]
+//   i    - the number of the first point
+//   x    - output: the variables, in [0, 1] [ndim]; lane l holds point i + l
+//   cell - output: the cells [ndim][NLANES]
 //
 // Returns:
-//   the Jacobian of the point, the product over the axes
+//   the Jacobian of each point, the product over the axes
 // ---------------------------------------------------------------------------
-static inline double map_point(
-    const integrand* f,             // lattice, grid and ndim
-    const int r,                    // replicate
-    const uint64_t i,               // number of the point
-    double x[CUDEFT_MAX_NDIM],      // output: the variables
-    int cell[CUDEFT_MAX_NDIM]       // output: the cell on each axis
+static inline v4d map_points(
+    const integrand* f,                 // lattice, grid and ndim
+    const int r,                        // replicate
+    const uint64_t i,                   // number of the first point
+    v4d x[CUDEFT_MAX_NDIM],             // output: the variables
+    int cell[CUDEFT_MAX_NDIM][NLANES]   // output: the cells on each axis
   )
 {
-  double jacobian = 1.0;
+  v4d jacobian = simde_mm256_set1_pd(1.0);
   for (int d=0; d<f->ndim; d++) {
-    double factor = 1.0;  // the Jacobian of axis d
-    x[d] = map_axis(f->grid->edge[d], lattice_point(f->lattice, r, i, d),
-                    &cell[d], &factor);
-    jacobian *= factor;
+    v4d factor;  // the Jacobian of axis d
+    x[d] = map_axis(f->grid->edge[d], lattice_points(f->lattice, r, i, d),
+                    cell[d], &factor);
+    jacobian = jacobian*factor;
   }
   return jacobian;
 }
@@ -1341,21 +1373,39 @@ static void fill_one_loop(
   double J_mu[2][LOOP_BLOCK];  // their Jacobians
 
   // --- 1. THE VARIABLES OF EACH SAMPLE ---
-  // One iteration maps sample i: ln r and its volume, and the two cosines.
-  for (int i=0; i<n; i++) {
-    const uint64_t point = begin + (uint64_t) i;
-    const double u = lattice_point(f->lattice, r, point, 1);
-    int mirror_cell = 0;  // not used: the weight goes to the cell of u
-    double J_r = 0.0;     // the Jacobian of the map of ln r
-    const double x = map_axis(f->grid->edge[0],
-                              lattice_point(f->lattice, r, point, 0),
-                              &cell[i][0], &J_r);
-    mu[0][i] = map_axis(f->grid->edge[1], u, &cell[i][1], &J_mu[0][i]);
-    mu[1][i] = map_axis(f->grid->edge[1], 1.0 - u, &mirror_cell, &J_mu[1][i]);
-    block->lnr1[i] = fma(f->bucket->L, x, f->bucket->lnr_lo);
-    block->lnr2[i] = block->lnr1[i];
-    q[i]           = exp(block->lnr1[i]);
-    block->J[i]    = front*f->bucket->L*J_r*(q[i]*q[i]*q[i]);
+  // One iteration maps the samples i ... i + 3, one in each lane: ln r and
+  // its volume, and the two cosines. LOOP_BLOCK is a multiple of NLANES, so
+  // the lanes after the last sample stay inside the arrays.
+  const v4d L  = simde_mm256_set1_pd(f->bucket->L);
+  const v4d lo = simde_mm256_set1_pd(f->bucket->lnr_lo);
+  for (int i=0; i<n; i+=NLANES) {
+    const uint64_t first = begin + (uint64_t) i;
+    int cells[2][NLANES];      // of ln r and of the cosine
+    int mirror_cells[NLANES];  // not used: the weight goes to the cell of u
+    v4d J_r;                   // the Jacobians of the three maps
+    v4d J_point;
+    v4d J_mirror;
+    const v4d u0        = lattice_points(f->lattice, r, first, 0);
+    const v4d u         = lattice_points(f->lattice, r, first, 1);
+    const v4d x         = map_axis(f->grid->edge[0], u0, cells[0], &J_r);
+    const v4d mu_point  = map_axis(f->grid->edge[1], u, cells[1], &J_point);
+    const v4d mu_mirror = map_axis(f->grid->edge[1], 1.0 - u, mirror_cells,
+                                   &J_mirror);
+    const v4d lnr1 = madd_v4d(L, x, lo);
+    const v4d r1   = exp_v4d(lnr1);
+    const v4d J    = front*f->bucket->L*J_r*(r1*r1*r1);
+    simde_mm256_storeu_pd(mu[0] + i, mu_point);
+    simde_mm256_storeu_pd(mu[1] + i, mu_mirror);
+    simde_mm256_storeu_pd(J_mu[0] + i, J_point);
+    simde_mm256_storeu_pd(J_mu[1] + i, J_mirror);
+    simde_mm256_storeu_pd(q + i, r1);
+    simde_mm256_storeu_pd(block->lnr1 + i, lnr1);
+    simde_mm256_storeu_pd(block->lnr2 + i, lnr1);
+    simde_mm256_storeu_pd(block->J + i, J);
+    for (int l=0; l<NLANES; l++) {
+      cell[i + l][0] = cells[0][l];
+      cell[i + l][1] = cells[1][l];
+    }
   }
   // The lanes after the last sample. The kernels are computed four samples
   // at a time, so the arrays continue to a multiple of NLANES with a
@@ -1400,40 +1450,8 @@ static void fill_one_loop(
 }
 
 // ---------------------------------------------------------------------------
-// The smaller and the larger of two numbers, for the loop over the samples
-//
-// Why not fmin and fmax of math.h. They must return the number if one
-// argument is NaN, so the compiler calls a library function for each of
-// them, millions of times in a round. A comparison is one instruction. The
-// arguments here are never NaN, and then both give the same bits.
-//
-// Side effects: none. Thread safety: any number of threads.
-//
-// Parameters:
-//   a, b - the two numbers, not NaN
-//
-// Returns:
-//   the smaller one, or the larger one
-// ---------------------------------------------------------------------------
-static inline double smaller(
-    const double a,  // the first number
-    const double b   // the second number
-  )
-{
-  return (a < b) ? a : b;
-}
-
-// The larger one: the family block above.
-static inline double larger(
-    const double a,  // the first number
-    const double b   // the second number
-  )
-{
-  return (a > b) ? a : b;
-}
-
-// ---------------------------------------------------------------------------
-// 1 if the 32-bit kernels lose too many digits
+// Which of four two-loop samples need 64 bits, because the 32-bit kernels lose
+// too many digits
 //
 // A two-loop sample is hard if one of these holds:
 //   - a momentum is far from k: r1 < MIN_R1_F32 or r2 > MAX_R2_F32;
@@ -1445,44 +1463,65 @@ static inline double larger(
 //
 // The ten lengths. pair takes the shorter of each pair of signs: |k - r1|^2
 // and |k + r1|^2 are 1 + r1^2 -+ 2 A, so the shorter is 1 + r1^2 - 2 |A|.
-// triple takes the shortest of the four signs of |k +- r1 +- r2|^2.
+// triple takes the shortest of the four signs of |k +- r1 +- r2|^2. |A| is the
+// larger one of A and -A.
+//
+// The answer as bits. Each comparison gives a mask, with all bits of a lane 1
+// if it holds there (if_larger_v4d of kernel_types.h). simde_mm256_or_pd joins
+// the masks, and simde_mm256_movemask_pd takes one bit of each lane: bit l of
+// the result is 1 if the sample in lane l is hard. Example: hard samples in
+// the lanes 0 and 2 give 0b0101 = 5.
 //
 // Side effects: none. Thread safety: any number of threads.
 //
 // Parameters:
-//   r1 - the shorter momentum, q1/k
+//   r1 - the shorter momentum of each sample, q1/k
 //   r2 - the longer momentum, q2/k
 //   A  - k.r1 in units of k^2
 //   B  - k.r2
 //   C  - r1.r2
 //
 // Returns:
-//   1 for a hard sample, else 0
+//   a number from 0 to 15: bit l is 1 for a hard sample in lane l
 // ---------------------------------------------------------------------------
-static inline int needs_64_bits(
-    const double r1, // q1/k, the shorter momentum
-    const double r2, // q2/k, the longer momentum
-    const double A,  // k.r1
-    const double B,  // k.r2
-    const double C   // r1.r2
+static inline int which_need_64_bits(
+    const v4d r1,  // q1/k, the shorter momentum
+    const v4d r2,  // q2/k, the longer momentum
+    const v4d A,   // k.r1
+    const v4d B,   // k.r2
+    const v4d C    // r1.r2
   )
 {
-  if (r1 < MIN_R1_F32 ||
-      r2 > MAX_R2_F32 ||
-      r2 > MAX_RATIO_F32*r1) {
-    return 1;
-  }
-  const double R1   = r1*r1;
-  const double R2   = r2*r2;
-  const double all  = 1.0 + R1 + R2;
-  const double pair = smaller(1.0 + R1 - 2.0*fabs(A),
-                      smaller(1.0 + R2 - 2.0*fabs(B),
-                              R1 + R2 - 2.0*fabs(C)));
-  const double triple = smaller(smaller(all - 2.0*A - 2.0*B + 2.0*C,
-                                        all + 2.0*A - 2.0*B - 2.0*C),
-                                smaller(all - 2.0*A + 2.0*B - 2.0*C,
-                                        all + 2.0*A + 2.0*B + 2.0*C));
-  return smaller(pair, triple) < MIN_SUM2_F32*larger(1.0, R2);
+  const v4d R1    = r1*r1;
+  const v4d R2    = r2*r2;
+  const v4d all   = 1.0 + R1 + R2;
+  const v4d least = MIN_SUM2_F32
+                    *simde_mm256_max_pd(simde_mm256_set1_pd(1.0), R2);
+
+  // The shortest squared length of the ten
+  const v4d pair_A = 1.0 + R1 - 2.0*simde_mm256_max_pd(A, -A);
+  const v4d pair_B = 1.0 + R2 - 2.0*simde_mm256_max_pd(B, -B);
+  const v4d pair_C = R1 + R2 - 2.0*simde_mm256_max_pd(C, -C);
+  const v4d pair   = simde_mm256_min_pd(pair_A,
+                                        simde_mm256_min_pd(pair_B, pair_C));
+  const v4d triple = simde_mm256_min_pd(
+    simde_mm256_min_pd(all - 2.0*A - 2.0*B + 2.0*C,
+                       all + 2.0*A - 2.0*B - 2.0*C),
+    simde_mm256_min_pd(all - 2.0*A + 2.0*B - 2.0*C,
+                       all + 2.0*A + 2.0*B + 2.0*C));
+  const v4d shortest = simde_mm256_min_pd(pair, triple);
+
+  // The four conditions, as masks
+  const v4d is_short  = simde_mm256_cmp_pd(simde_mm256_set1_pd(MIN_R1_F32), r1,
+                                           SIMDE_CMP_GT_OQ);
+  const v4d is_long   = simde_mm256_cmp_pd(r2, simde_mm256_set1_pd(MAX_R2_F32),
+                                           SIMDE_CMP_GT_OQ);
+  const v4d is_apart  = simde_mm256_cmp_pd(r2, MAX_RATIO_F32*r1,
+                                           SIMDE_CMP_GT_OQ);
+  const v4d is_cancel = simde_mm256_cmp_pd(least, shortest, SIMDE_CMP_GT_OQ);
+  return simde_mm256_movemask_pd(simde_mm256_or_pd(
+    simde_mm256_or_pd(is_short, is_long),
+    simde_mm256_or_pd(is_apart, is_cancel)));
 }
 
 // ---------------------------------------------------------------------------
@@ -1537,7 +1576,7 @@ static inline int needs_64_bits(
 // The precision of a sample (source/README.md, section The mixed 32-bit
 // and 64-bit calculation):
 //   - 64 bits only (J in m) if the mixed calculation is off or the sample
-//     is hard (needs_64_bits);
+//     is hard (which_need_64_bits);
 //   - 32 bits only (J in m_f32) for the other samples;
 //   - both for the samples whose number is a multiple of N = 64 and that
 //     are not hard: N J in m and (1 - N) J in m_f32.
@@ -1549,6 +1588,10 @@ static inline int needs_64_bits(
 // Samples out of range. A sample whose q1 is below q_min at the largest k
 // of the bucket, or whose q2 is above lambda at the smallest k, counts 0 at
 // every k, and goes to neither list.
+//
+// Four samples at a time. The lattice points, the maps, the square roots, the
+// exponentials and the cosine are computed for four samples at once, one in
+// each lane. Then a loop over the lanes appends each sample to its list.
 //
 // The names. Here r is the replicate, and r1, r2 (with lnr1, lnr2) are the
 // loop momenta in units of k.
@@ -1578,49 +1621,105 @@ static void place_two_loops(
   const cudeft_bucket* bucket = f->bucket;
   const double front = 0.5/(4.0*CUDEFT_PI*CUDEFT_PI*CUDEFT_PI*CUDEFT_PI);
   const double step  = (double) CORRECTION_STEP;
+  const double J_front = front*(bucket->L*bucket->L);  // constant part of J
+  const v4d L        = simde_mm256_set1_pd(bucket->L);
+  const v4d lnr_lo   = simde_mm256_set1_pd(bucket->lnr_lo);
+  const v4d log_qmin = simde_mm256_set1_pd(bucket->log_qmin);
+  const v4d zero     = simde_mm256_setzero_pd();
+  const v4d two      = simde_mm256_set1_pd(2.0);
+  const v4d minus1   = simde_mm256_set1_pd(-1.0);
   m->n     = 0;
   m_f32->n = 0;
-  // One iteration places sample i. Its cells go to the place m->n, that of
-  // the next sample of m; a sample that does not go to m leaves them for the
-  // next one.
-  for (int i=0; i<n; i++) {
-    const uint64_t point = begin + (uint64_t) i;
-    double x[CUDEFT_MAX_NDIM];  // the variables of the sample, in [0, 1]
-    const double jacobian = map_point(f, r, point, x, cell[m->n]);
-    const double lnr_a = fma(bucket->L, x[0], bucket->lnr_lo);
-    const double lnr_b = fma(bucket->L, x[1], bucket->lnr_lo);
-    const double lnr1  = (lnr_a < lnr_b) ? lnr_a : lnr_b;
-    const double lnr2  = (lnr_a < lnr_b) ? lnr_b : lnr_a;
-    if (bucket->logk[bucket->nk - 1] + lnr1 < bucket->log_qmin ||
-        bucket->logk[0] + lnr2 > bucket->log_cutoff) {
-      continue;  // out of range for every k
-    }
-    const double mu1  = x[2];
-    const double mu2  = fma(2.0, x[3], -1.0);
-    const double cphi = cos(CUDEFT_PI*x[4]);
-    // The sines; larger keeps 1 - mu^2 from rounding below 0.
-    const double s1   = sqrt(larger(1.0 - mu1*mu1, 0.0));
-    const double s2   = sqrt(larger(1.0 - mu2*mu2, 0.0));
-    const double r1   = exp(lnr1);
-    const double r2   = exp(lnr2);
-    const double C    = r1*r2*fma(s1*s2, cphi, mu1*mu2);
-    const double J    = front*(bucket->L*bucket->L)*jacobian
-                        *(r1*r1*r1)*(r2*r2*r2);
 
-    double J_64 = 0.0;  // volumes of the sample in 64 and in 32 bits
-    double J_32 = J;
-    if (0 == f->use_32_bits || needs_64_bits(r1, r2, r1*mu1, r2*mu2, C)) {
-      J_64 = J;
-      J_32 = 0.0;
-    } else if (0 == point % CORRECTION_STEP) {
-      J_64 = step*J;
-      J_32 = (1.0 - step)*J;
+  // One iteration: the samples i ... i + 3.
+  for (int i=0; i<n; i+=NLANES) {
+    // --- 1. THE LOOP MOMENTA ---
+    // The variables, and ln r of both momenta, sorted
+    const uint64_t first = begin + (uint64_t) i;
+    v4d x[CUDEFT_MAX_NDIM];
+    int cells[CUDEFT_MAX_NDIM][NLANES];
+    const v4d jacobian = map_points(f, r, first, x, cells);
+    const v4d lnr_a    = madd_v4d(L, x[0], lnr_lo);
+    const v4d lnr_b    = madd_v4d(L, x[1], lnr_lo);
+    const v4d lnr1     = simde_mm256_min_pd(lnr_a, lnr_b);
+    const v4d lnr2     = simde_mm256_max_pd(lnr_a, lnr_b);
+
+    // is_out: bit l is 1 if the sample in lane l is out of range for every k
+    // (movemask: which_need_64_bits). 15 = 0b1111 means all four.
+    const v4d is_low  = simde_mm256_cmp_pd(log_qmin,
+      bucket->logk[bucket->nk - 1] + lnr1, SIMDE_CMP_GT_OQ);
+    const v4d is_high = simde_mm256_cmp_pd(bucket->logk[0] + lnr2,
+      simde_mm256_set1_pd(bucket->log_cutoff), SIMDE_CMP_GT_OQ);
+    const int is_out  = simde_mm256_movemask_pd(
+                          simde_mm256_or_pd(is_low, is_high));
+    if (15 == is_out) {
+      continue;
     }
-    if (0.0 != J_64) {
-      append_v4d(m, J_64, lnr1, lnr2, r1, r2, r1*mu1, r2*mu2, C);
-    }
-    if (0.0 != J_32) {
-      append_v8f(m_f32, J_32, lnr1, lnr2, r1, r2, r1*mu1, r2*mu2, C);
+
+    // The angles, the dot products and the volume J, as in the header
+    const v4d mu1  = x[2];
+    const v4d mu2  = madd_v4d(two, x[3], minus1);
+    const v4d cphi = cos_pi_v4d(x[4]);
+    const v4d sin1 = simde_mm256_sqrt_pd(
+                       simde_mm256_max_pd(1.0 - mu1*mu1, zero));
+    const v4d sin2 = simde_mm256_sqrt_pd(
+                       simde_mm256_max_pd(1.0 - mu2*mu2, zero));
+    const v4d r1   = exp_v4d(lnr1);
+    const v4d r2   = exp_v4d(lnr2);
+    const v4d A    = r1*mu1;
+    const v4d B    = r2*mu2;
+    const v4d C    = r1*r2*madd_v4d(sin1*sin2, cphi, mu1*mu2);
+    const v4d J    = J_front*jacobian*(r1*r1*r1)*(r2*r2*r2);
+
+    // --- 2. THE LISTS ---
+    // is_hard: bit l is 1 if the sample in lane l needs 64 bits. Without the
+    // mixed calculation, all of them do. The numbers of each lane then go to
+    // arrays, one after the other.
+    const int is_hard = f->use_32_bits ? which_need_64_bits(r1, r2, A, B, C)
+                                       : 15;
+    double J_l[NLANES];
+    double lnr1_l[NLANES];
+    double lnr2_l[NLANES];
+    double r1_l[NLANES];
+    double r2_l[NLANES];
+    double A_l[NLANES];
+    double B_l[NLANES];
+    double C_l[NLANES];
+    simde_mm256_storeu_pd(J_l, J);
+    simde_mm256_storeu_pd(lnr1_l, lnr1);
+    simde_mm256_storeu_pd(lnr2_l, lnr2);
+    simde_mm256_storeu_pd(r1_l, r1);
+    simde_mm256_storeu_pd(r2_l, r2);
+    simde_mm256_storeu_pd(A_l, A);
+    simde_mm256_storeu_pd(B_l, B);
+    simde_mm256_storeu_pd(C_l, C);
+
+    // One iteration: the sample i + l. The lanes after the last sample of the
+    // block, and the samples out of range, go to no list.
+    for (int l=0; l<NLANES && i + l<n; l++) {
+      if ((is_out >> l) & 1) {
+        continue;
+      }
+      double J_64 = 0.0;  // volumes of the sample in 64 and in 32 bits
+      double J_32 = J_l[l];
+      if ((is_hard >> l) & 1) {
+        J_64 = J_l[l];
+        J_32 = 0.0;
+      } else if (0 == (first + (uint64_t) l) % CORRECTION_STEP) {
+        J_64 = step*J_l[l];
+        J_32 = (1.0 - step)*J_l[l];
+      }
+      if (0.0 != J_64) {
+        for (int d=0; d<f->ndim; d++) {
+          cell[m->n][d] = cells[d][l];
+        }
+        append_v4d(m, J_64, lnr1_l[l], lnr2_l[l], r1_l[l], r2_l[l], A_l[l],
+                   B_l[l], C_l[l]);
+      }
+      if (0.0 != J_32) {
+        append_v8f(m_f32, J_32, lnr1_l[l], lnr2_l[l], r1_l[l], r2_l[l], A_l[l],
+                   B_l[l], C_l[l]);
+      }
     }
   }
 }
@@ -1711,34 +1810,33 @@ static void add_bispectrum(
   // One iteration computes the samples start ... start + 3, one in each
   // lane, and adds their values to out->sum[0] in the order of the lanes.
   for (int start=0; start<n; start+=NLANES) {
-    // The variables of each lane. The lanes after the last sample keep
-    // J = 0 and q = 1, a harmless point with the value 0.
-    int cell[NLANES][CUDEFT_MAX_NDIM] = {{0}};
-    double J[NLANES]    = {0.0};  // 0 for the lanes after the last sample
-    double lnq[NLANES]  = {0.0};
-    double q[NLANES]    = {1.0, 1.0, 1.0, 1.0};
-    double mu[NLANES]   = {0.0};
-    double cphi[NLANES] = {0.0};
-    for (int l=0; l<NLANES && start + l<n; l++) {
-      double x[CUDEFT_MAX_NDIM];
-      J[l]    = map_point(f, r, begin + (uint64_t) (start + l), x, cell[l]);
-      lnq[l]  = fma(f->lnq_range, x[0], f->lnq_lo);
-      q[l]    = exp(lnq[l]);
-      mu[l]   = x[1];
-      cphi[l] = cos(CUDEFT_PI*x[2]);
+    // The variables of each lane. A lane after the last sample holds the next
+    // point of the lattice. Its Jacobian is set to 0, so it adds 0.
+    v4d x[CUDEFT_MAX_NDIM];
+    int cells[CUDEFT_MAX_NDIM][NLANES];
+    double J[NLANES];
+    const v4d jacobian = map_points(f, r, begin + (uint64_t) start, x, cells);
+    simde_mm256_storeu_pd(J, jacobian);
+    for (int l=0; l<NLANES; l++) {
+      if (start + l >= n) {
+        J[l] = 0.0;
+      }
     }
+    const v4d lnq  = madd_v4d(simde_mm256_set1_pd(f->lnq_range), x[0],
+                              simde_mm256_set1_pd(f->lnq_lo));
+    const v4d vq   = exp_v4d(lnq);
+    const v4d vmu  = x[1];
+    const v4d cphi = cos_pi_v4d(x[2]);
 
     // The vector q of each lane, in the frame of the triangle: k1 along z,
     // the sides in the x-z plane. q has the components qx = q s cos(phi)
     // and qz = q mu, with s = sqrt(1 - mu^2) the sine of the angle of q
     // with k1. Its y component enters no dot product, because every side
     // has y = 0.
-    const v4d vq  = simde_mm256_loadu_pd(q);
-    const v4d vmu = simde_mm256_loadu_pd(mu);
     const v4d q2  = vq*vq;
     const v4d s   = simde_mm256_sqrt_pd(
       simde_mm256_max_pd(one - vmu*vmu, zero));
-    const v4d qx  = vq*s*simde_mm256_loadu_pd(cphi);
+    const v4d qx  = vq*s*cphi;
     const v4d qz  = vq*vmu;
 
     // The point q: k_j.q, |k_j - q|^2, |k_j + q|^2 and their spectra. The
@@ -1746,7 +1844,7 @@ static void add_bispectrum(
     loop_point_v4d plus;
     plus.q2     = q2;
     plus.dot[0] = t->k1*qz;
-    plus.dot[1] = t->k2x*qx + t->k2z*qz;
+    plus.dot[1] = madd_v4d(simde_mm256_set1_pd(t->k2x), qx, t->k2z*qz);
     plus.dot[2] = -plus.dot[0] - plus.dot[1];
     // One iteration handles side j. if_larger_v4d(a, b, x, y) of
     // kernel_types.h gives x in the lanes where a > b, else y; log_v4d is
@@ -1773,7 +1871,7 @@ static void add_bispectrum(
     // spectrum. P(q) is the same for both.
     const loop_point_v4d minus = opposite_point_v4d(&plus);
     const v4d P_q = linear_spectrum_v4d(table,
-      (simde_mm256_loadu_pd(lnq) - table->logk0)*table->density);
+      (lnq - table->logk0)*table->density);
 
     // The integrand: the closed terms at q, and the open terms at q and -q.
     v4d inner = bispectrum_closed_v4d(&sides, &plus);
@@ -1788,7 +1886,11 @@ static void add_bispectrum(
     for (int l=0; l<NLANES; l++) {
       out->sum[0] += value[l];
       if (do_adapt) {
-        add_cells(f, cell[l], value[l]*value[l], out);
+        int cell[CUDEFT_MAX_NDIM];
+        for (int d=0; d<f->ndim; d++) {
+          cell[d] = cells[d][l];
+        }
+        add_cells(f, cell, value[l]*value[l], out);
       }
     }
   }

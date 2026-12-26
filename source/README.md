@@ -733,7 +733,7 @@ fractions, so the points never fall onto a few lines.
 **Integers.** The code stores $`o_d`$ and $`\alpha_d`$ in units of $`2^{-64}`$ as
 64-bit unsigned integers. An unsigned sum that passes $`2^{64}`$ wraps around,
 which is exactly the modulo 1 of equation (30), and it has no rounding error.
-`lattice_point` keeps the upper 52 bits and adds half a step:
+`lattice_points` keeps the upper 52 bits and adds half a step:
 $`u = (\lfloor p/2^{12}\rfloor + 0.5)\, 2^{-52}`$ for the integer position $`p`$.
 So a coordinate $`u`$ is never 0 or 1: its cell $`\lfloor 64 u\rfloor`$ of the
 importance grid stays below 64, and the mirror point $`1 - u`$ stays inside the
@@ -762,6 +762,10 @@ $`P_{24}`$. The code computes each squared length and its inverse once for each
 sample (`length`) from $`A`$, $`B`$ and $`C`$ of equation (26), and hands the
 group to every kernel that contains it. The divisions, the slowest of these
 operations, happen only there.
+
+A group also stores $`G/a^2`$, its kernel $`G`$ divided by its squared length
+(`g_over_norm2`). Every split needs $`G_a (1 + \mathbf{a}\cdot\mathbf{b}/a^2)`$, which
+is $`G_a + (\mathbf{a}\cdot\mathbf{b})\, G_a/a^2`$, and a group enters many splits.
 
 **Legs.** The struct `leg` holds one leg $`\mathbf{a}`$ of a kernel together with
 the groups it forms with a closed pair $`\mathbf{p}, -\mathbf{p}`$: the groups $`\mathbf{a}`$, $`\mathbf{a}+\mathbf{p}`$,
@@ -974,10 +978,25 @@ the instructions of the processor: AVX2 on x86, NEON on Apple Silicon.
 
 - in the kernels, one sample per lane: `kernels_two_loops_v4d` computes the
   kernels of four samples at once;
+- in the placement of the samples (`fill_one_loop`, `place_two_loops`,
+  `add_bispectrum`), one sample per lane: its point of the lattice, its loop
+  momenta and its angles. The code has its own exponential and cosine for four
+  numbers, `exp_v4d` and `cos_pi_v4d`, because those of the C library take one
+  number at a time;
 - in `add_block`, one wavenumber per lane: one sample is added to four (or
-  eight) wavenumbers of its bucket at once. The lanes after the last
-  wavenumber repeat it, with the volume 0, so that their table reads stay
-  inside the table and they add nothing.
+  eight) wavenumbers of its bucket at once;
+- in `add_last`, one sample per lane again. It adds the wavenumbers that do not
+  fill a vector of `add_block`. With a single wavenumber, `add_block` would use one
+  lane of eight.
+
+`add_block` and `add_last` make the same operations for each sample and wavenumber,
+and add the results in the order of the samples. So a value has the same bits,
+whichever of the two computes it.
+
+**Fused multiply-adds.** A fused multiply-add computes $`ab + c`$ with one rounding
+and one instruction. The code writes each of them: `MADD` in the shared kernel
+text, which stands for `madd_v4d`, `madd_v8f`, or `fma`. The compiler does not
+fuse on its own ([How the bits stay reproducible](#bits)).
 
 **One kernel text for every type.** [spt_kernels.h](spt_kernels.h) is written once
 with macros: `REAL` is the type of a number, `SPT(x)` the name of a function for
@@ -995,7 +1014,7 @@ scalar code compute the same formulas.
 | [cuda/cuda_batch.cu](cuda/cuda_batch.cu) | `double`, `float` | see [cuda/README.md](cuda/README.md) | the GPU |
 
 [batch_samples.h](batch_samples.h) is included the same way, once for `v4d` and
-once for `v8f`. It holds the blocks of samples and `add_block`.
+once for `v8f`. It holds the blocks of samples, `add_block` and `add_last`.
 
 ## The mixed 32-bit and 64-bit calculation <a name="mixed"></a>
 
@@ -1004,7 +1023,7 @@ two-loop kernels cost about half as much in 32 bits. But the kernels subtract
 large numbers that nearly cancel, and 32 bits carry only about seven digits.
 At some samples they lose all of them.
 
-**Hard samples.** `needs_64_bits` of [batch.c](batch.c) sends a sample to 64 bits
+**Hard samples.** `which_need_64_bits` of [batch.c](batch.c) sends a sample to 64 bits
 if one of these holds:
 
 - $`r_1 < 0.012`$ or $`r_2 > 12`$, or $`r_2 > 100\, r_1`$: lengths far from 1
@@ -1063,8 +1082,9 @@ and in any call. The tests check this with 1, 3 and 8 threads
 
 **The compiler.** CMake compiles without fast-math and with
 `-fno-associative-math`, so the compiler keeps every sum in the order of the
-source. `-ffp-contract=on` lets it fuse a multiplication and an addition into
-one rounding (an FMA), which does not depend on the threads.
+source. With `-ffp-contract=off` it never fuses a multiplication and an addition on
+its own. The fused multiply-adds are written in the code, so every compiler makes
+the same ones.
 
 **The GPU** adds its samples with atomic additions (`atomicAdd`: an addition to a
 place in memory that no other thread can interrupt), in an order that changes from
@@ -1171,10 +1191,10 @@ runs `integrate` for one triangle at a time.
 | (12), (13), (18) to (20) | triangle, tree level, counterterm shapes | `cudeft_make_triangle`, `cudeft_eval_bispec_tree` | [structs.c](structs.c) |
 | (14) to (17) | one-loop bispectrum | `bispectrum_closed`, `bispectrum_open`, `open_side` | [spt_kernels.h](spt_kernels.h) |
 | (23), (24) | one-loop samples | `fill_one_loop` | [batch.c](batch.c) |
-| (25) to (27) | two-loop samples | `place_two_loops`, `needs_64_bits` | [batch.c](batch.c) |
+| (25) to (27) | two-loop samples | `place_two_loops`, `which_need_64_bits` | [batch.c](batch.c) |
 | (28) | bispectrum samples | `add_bispectrum` | [batch.c](batch.c) |
 | (29) | buckets | `cudeft_make_buckets`, `cudeft_fill_bucket` | [batch.c](batch.c) |
-| (30) | lattice | `cudeft_make_lattice`, `lattice_point` | [batch.c](batch.c) |
+| (30) | lattice | `cudeft_make_lattice`, `lattice_points` | [batch.c](batch.c) |
 | (31) to (33) | replicates, errors | `add_round`, `cudeft_replicate_error`, `cudeft_allowed_error` | [batch.c](batch.c) |
 | (34) | importance grid | `map_axis`, `cudeft_refine_axis` | [batch.c](batch.c) |
 | (35) | linear spectrum | `cudeft_spectrum_logp`, `table_init`, `linear_spectrum` | [structs.c](structs.c), [batch.c](batch.c), [batch_samples.h](batch_samples.h) |
@@ -1190,7 +1210,7 @@ runs `integrate` for one triangle at a time.
 | [structs.c](structs.c) | the input spectrum, the checks of a request, the triangle and the bispectrum without an integral |
 | [batch.h](batch.h) | the entry points `cudeft_pmm_batch` and `cudeft_bispec_batch`, and the functions that the GPU code shares |
 | [batch.c](batch.c) | the whole calculation on the processor: buckets, lattice, importance grid, rounds, samples and errors |
-| [batch_samples.h](batch_samples.h) | the blocks of samples and `add_block`, included once for each vector type |
+| [batch_samples.h](batch_samples.h) | the blocks of samples, `add_block` and `add_last`, included once for each vector type |
 | [kernel_types.h](kernel_types.h) | the vector types `v4d` and `v8f`, their logarithm and exponential, and the macros for [spt_kernels.h](spt_kernels.h) |
 | [spt_kernels.h](spt_kernels.h) | the kernels $`F_n`$, $`G_n`$ and the integrands, written once for every type |
 | [batch_gpu.h](batch_gpu.h) | the interface between [batch.c](batch.c) and the GPU code; without the GPU code, functions that refuse the request |

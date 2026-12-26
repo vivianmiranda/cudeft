@@ -30,6 +30,7 @@
 //   - RC(x) turns a constant into a REAL, here the number itself;
 //   - IF_LARGER(a, b, x, y) is x if a > b, else y;
 //   - LOG is the natural logarithm;
+//   - MADD(a, b, c) is a*b + c with one rounding, fma of math.h;
 //   - KERNEL is the storage class of the kernels. static inline makes them
 //     local to this file, so that batch.c can have its own versions.
 #define REAL double
@@ -37,6 +38,7 @@
 #define RC(x) (x)
 #define IF_LARGER(a, b, x, y) (((a) > (b)) ? (x) : (y))
 #define LOG(x) log(x)
+#define MADD(a, b, c) fma(a, b, c)
 #define KERNEL static inline
 #include "spt_kernels.h"
 

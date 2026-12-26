@@ -22,6 +22,7 @@
 //   RC(x)                   the constant x as a REAL
 //   IF_LARGER(a, b, x, y)   x where a > b, else y
 //   LOG(x)                  the logarithm
+//   MADD(a, b, c)           a*b + c with one rounding (a fused multiply-add)
 //   KERNEL                  the storage class of a function
 //
 // The includers:
@@ -70,8 +71,8 @@
 // (kernels_two_loops).
 //
 // GROUPS AND LEGS
-// - A group (SPT(group)) stores its squared length, the inverse of that, and
-//   its kernels F and G.
+// - A group (SPT(group)) stores its squared length, the inverse of that, its
+//   kernels F and G, and G divided by the squared length.
 // - A leg (SPT(leg)) is a momentum a with a closed pair p, -p: the groups a,
 //   a + p, a - p and {a, p, -p}. The kernels of the closed terms, such as
 //   F_3(k, q, -q) and F_5(k, q1, -q1, q2, -q2), are built from legs.
@@ -84,6 +85,11 @@
 // handed to every group with that momentum (the argument sum). The
 // divisions happen only there (source/README.md, section The kernels as
 // groups of momenta).
+//
+// G over the squared length. In every split, G of a group appears as G_a and as
+// G_a/a^2: G_a (1 + a.b/a^2) = G_a + (a.b) G_a/a^2. A group enters many
+// splits, so it stores G_a/a^2 once (g_over_norm2). A split then needs 8
+// multiplications and additions, fused ones counted once, instead of 12.
 //
 // Zero lengths. A squared length at or below SPT_MIN_NORM2 counts as zero.
 // Its inverse is 0, and set_kernels gives its group F = G = 0, so the splits
@@ -115,8 +121,8 @@
 // it divides by 1 at or below the bound.
 //
 // 32 bits. The rounding is near 6e-8, and the 32-bit paths leave the samples
-// with short sums to 64 bits (needs_64_bits in batch.c, and the hard samples
-// of the GPU). The first inclusion defines the value.
+// with short sums to 64 bits (which_need_64_bits in batch.c, and the hard
+// samples of the GPU). The first inclusion defines the value.
 #ifndef SPT_MIN_NORM2
 #define SPT_MIN_NORM2 1.0e-12  // smaller squared lengths count as zero
 #endif
@@ -130,6 +136,7 @@ typedef struct
   REAL inverse;  // 1/norm2, or 0 if norm2 counts as zero
   REAL f;        // F_n, 0 if norm2 counts as zero
   REAL g;        // G_n, 0 if norm2 counts as zero
+  REAL g_over_norm2;  // G_n/norm2, 0 if norm2 counts as zero
 } SPT(group);
 
 // The sums over the splits of one group, before the factors that all splits
@@ -177,8 +184,8 @@ typedef struct
 //   norm2 - the squared length
 //
 // Returns:
-//   the group with norm2, 1/norm2 and F = G = 1; if norm2 counts as zero,
-//   the inverse, F and G are 0
+//   the group with norm2, 1/norm2, F = G = 1 and G/norm2 = 1/norm2; if norm2
+//   counts as zero, all but norm2 are 0
 // ---------------------------------------------------------------------------
 KERNEL SPT(group) SPT(length)(const REAL norm2)
 {
@@ -190,12 +197,13 @@ KERNEL SPT(group) SPT(length)(const REAL norm2)
   a.inverse = keep/IF_LARGER(norm2, least, norm2, one);
   a.f       = keep;
   a.g       = keep;
+  a.g_over_norm2 = a.inverse;
   return a;
 }
 
 // ---------------------------------------------------------------------------
-// The group of a sum with its kernels f and g, or with F = G = 0 if its
-// length counts as zero (sum.inverse = 0)
+// The group of a sum with its kernels f and g, and with g/norm2, or with
+// F = G = 0 if its length counts as zero (norm2 <= SPT_MIN_NORM2)
 //
 // Side effects: none. Thread safety: any number of threads may call it.
 //
@@ -213,9 +221,11 @@ KERNEL SPT(group) SPT(set_kernels)(
     const REAL g           // G_n of the group
   )
 {
+  const REAL least = RC(SPT_MIN_NORM2);
   SPT(group) a = sum;
-  a.f = IF_LARGER(sum.inverse, RC(0.0), f, RC(0.0));
-  a.g = IF_LARGER(sum.inverse, RC(0.0), g, RC(0.0));
+  a.f = IF_LARGER(sum.norm2, least, f, RC(0.0));
+  a.g = IF_LARGER(sum.norm2, least, g, RC(0.0));
+  a.g_over_norm2 = a.g*sum.inverse;
   return a;
 }
 
@@ -223,15 +233,20 @@ KERNEL SPT(group) SPT(set_kernels)(
 // add_split and add_single: add one split {a}{b} of a group to its sums
 //
 // What they add. alpha += w (G_a F_b (1 + a.b/a^2) + F_a G_b (1 + a.b/b^2))
-// and beta += w G_a G_b (a.b)/(a^2 b^2), with a.b/a^2 = dot a.inverse. The
-// factor |a+b|^2 of B is the same for every split of the group, and
-// finish_order3 or finish_order4 puts it in.
+// and beta += w G_a G_b (a.b)/(a^2 b^2). The factor |a+b|^2 of B is the same
+// for every split of the group, and finish_order3 or finish_order4 puts it in.
+//
+// How the code groups the factors. With G_a/a^2 stored in the group:
+//   - a_term = G_a (1 + a.b/a^2) = G_a + (a.b) G_a/a^2, and b_term likewise;
+//   - alpha += w (F_b a_term + F_a b_term);
+//   - beta  += w (a.b) (G_a/a^2) (G_b/b^2).
 //
 // add_split. The general split of two groups, with the weight w of the split
 // in units of the weight of the splits (1, n-1).
 //
 // add_single. The split of a single momentum a and the group b of the other
-// n - 1 legs, with F_a = G_a = 1 and w = 1. It does not read a.f and a.g, so
+// n - 1 legs, with F_a = G_a = 1 and w = 1. So a_term is 1 + a.b/a^2, and
+// G_a/a^2 is a.inverse. It does not read a.f and a.g, so
 // a must be a momentum that does not count as zero (the callers ensure it).
 //
 // Zero groups. A group whose length counts as zero has F = G = 0 and the
@@ -255,10 +270,10 @@ KERNEL void SPT(add_split)(
     const REAL dot       // a.b
   )
 {
-  const REAL a_term = a.g*b.f*(RC(1.0) + dot*a.inverse);
-  const REAL b_term = a.f*b.g*(RC(1.0) + dot*b.inverse);
-  splits->alpha += w*(a_term + b_term);
-  splits->beta  += w*(a.g*b.g*(dot*(a.inverse*b.inverse)));
+  const REAL a_term = MADD(dot, a.g_over_norm2, a.g);
+  const REAL b_term = MADD(dot, b.g_over_norm2, b.g);
+  splits->alpha = MADD(w, MADD(b.f, a_term, a.f*b_term), splits->alpha);
+  splits->beta  = MADD(w*dot, a.g_over_norm2*b.g_over_norm2, splits->beta);
 }
 
 // The split of a single momentum a, F_a = G_a = 1, with w = 1 (see the block
@@ -271,8 +286,9 @@ KERNEL void SPT(add_single)(
   )
 {
   const REAL one = RC(1.0);
-  splits->alpha += b.f*(one + dot*a.inverse) + b.g*(one + dot*b.inverse);
-  splits->beta  += b.g*(dot*(a.inverse*b.inverse));
+  splits->alpha += MADD(b.f, MADD(dot, a.inverse, one),
+                        MADD(dot, b.g_over_norm2, b.g));
+  splits->beta  = MADD(dot, a.inverse*b.g_over_norm2, splits->beta);
 }
 
 // ---------------------------------------------------------------------------
@@ -325,8 +341,8 @@ KERNEL SPT(group) SPT(finish_order3)(
 {
   const REAL beta = sum.norm2*splits.beta;
   return SPT(set_kernels)(sum,
-    RC(7.0/54.0)*splits.alpha + RC(2.0/54.0)*beta,
-    RC(3.0/54.0)*splits.alpha + RC(6.0/54.0)*beta);
+    MADD(RC(7.0/54.0), splits.alpha, RC(2.0/54.0)*beta),
+    MADD(RC(3.0/54.0), splits.alpha, RC(6.0/54.0)*beta));
 }
 
 // n = 4: see the block of finish_order3 and finish_order4 above.
@@ -337,8 +353,8 @@ KERNEL SPT(group) SPT(finish_order4)(
 {
   const REAL beta = sum.norm2*splits.beta;
   return SPT(set_kernels)(sum,
-    RC(9.0/132.0)*splits.alpha + RC(2.0/132.0)*beta,
-    RC(3.0/132.0)*splits.alpha + RC(8.0/132.0)*beta);
+    MADD(RC(9.0/132.0), splits.alpha, RC(2.0/132.0)*beta),
+    MADD(RC(3.0/132.0), splits.alpha, RC(8.0/132.0)*beta));
 }
 
 // ---------------------------------------------------------------------------
@@ -348,10 +364,13 @@ KERNEL SPT(group) SPT(finish_order4)(
 //   G_2 = 3/7 + (a.b/2)(1/a^2 + 1/b^2) + (4/7)(a.b)^2/(a^2 b^2)
 //
 // This is the recursion for n = 2, with the single split {a}{b} (the row
-// n = 2 of the table in the file header). shift is the middle term, and
-// cosine2 = (a.b)^2/(a^2 b^2). a and b can be any momenta that enter as
-// single legs, such as the open momentum k + r of P22. Both kernels are 0 if
-// a or b counts as zero (both = 0), or if a + b does (set_kernels).
+// n = 2 of the table in the file header). With x = a.b/a^2 and y = a.b/b^2,
+//
+//   F_2 = 5/7 + (x + y)/2 + (2/7) x y,   G_2 = F_2 - 2/7 + (2/7) x y.
+//
+// a and b can be any momenta that enter as single legs, such as the open
+// momentum k + r of P22. Both kernels are 0 if a or b counts as zero, or if
+// a + b does (set_kernels).
 //
 // Side effects: none. Thread safety: any number of threads may call it.
 //
@@ -371,12 +390,16 @@ KERNEL SPT(group) SPT(pair)(
     const REAL dot         // a.b
   )
 {
-  const REAL shift   = RC(0.5)*dot*(a.inverse + b.inverse);
-  const REAL cosine2 = (dot*dot)*(a.inverse*b.inverse);
-  const REAL both    = a.f*b.f;  // 0 if a or b counts as zero
+  const REAL least = RC(SPT_MIN_NORM2);
+  const REAL zero  = RC(0.0);
+  const REAL x     = dot*a.inverse;
+  const REAL y     = dot*b.inverse;
+  const REAL y27   = RC(2.0/7.0)*y;  // (2/7) y
+  const REAL f     = MADD(x, y27, MADD(RC(0.5), x + y, RC(5.0/7.0)));
+  const REAL g     = MADD(x, y27, f - RC(2.0/7.0));
   return SPT(set_kernels)(sum,
-    both*(RC(5.0/7.0) + shift + RC(2.0/7.0)*cosine2),
-    both*(RC(3.0/7.0) + shift + RC(4.0/7.0)*cosine2));
+    IF_LARGER(a.norm2, least, IF_LARGER(b.norm2, least, f, zero), zero),
+    IF_LARGER(a.norm2, least, IF_LARGER(b.norm2, least, g, zero), zero));
 }
 
 // ---------------------------------------------------------------------------
@@ -720,7 +743,7 @@ KERNEL SPT(one_loop) SPT(kernels_one_loop)(
 
   // The branch plus: F_2(k + r, -r), with (k + r).(-r) = -k.r - r^2
   const REAL dot        = r*mu;  // k.r
-  const SPT(group) plus = SPT(length)(one + two*dot + r2);
+  const SPT(group) plus = SPT(length)(MADD(two, dot, one) + r2);
   const REAL F2_plus    = SPT(pair)(k, plus, q, -dot - r2).f;
   kernel.ln_plus = RC(0.5)*LOG(plus.norm2);
   kernel.plus    = two*F2_plus;
@@ -729,7 +752,7 @@ KERNEL SPT(one_loop) SPT(kernels_one_loop)(
   // (k - r).r = k.r - r^2
   const REAL mu_max      = IF_LARGER(r, RC(0.5), RC(0.5)/r, one);
   const REAL dot_minus   = r*(mu*mu_max);
-  const SPT(group) minus = SPT(length)((one - two*dot_minus) + r2);
+  const SPT(group) minus = SPT(length)(MADD(-two, dot_minus, one) + r2);
   const REAL F2_minus    = SPT(pair)(k, minus, q, dot_minus - r2).f;
   kernel.ln_minus = RC(0.5)*LOG(minus.norm2);
   kernel.minus    = mu_max*(two*F2_minus);
@@ -738,7 +761,8 @@ KERNEL SPT(one_loop) SPT(kernels_one_loop)(
   // keeps one F_2 and has no closed term.
   kernel.closed = RC(0.0);
   if (0 == is_quad) {
-    const SPT(group) k_minus = SPT(length)(one - two*dot + r2);  // |k - r|^2
+    // the length of k - r, |k - r|^2 = 1 - 2 k.r + r^2
+    const SPT(group) k_minus = SPT(length)(MADD(-two, dot, one) + r2);
     kernel.plus   = kernel.plus*F2_plus;
     kernel.minus  = kernel.minus*F2_minus;
     kernel.closed = RC(6.0)*SPT(make_leg)(k, q, dot, plus, k_minus).closed.f;
@@ -951,10 +975,10 @@ KERNEL SPT(two_loops) SPT(kernels_two_loops)(
   const SPT(group) k_minus_b   = SPT(length)(k_b - two*B);
   const SPT(group) a_plus_b    = SPT(length)(a_b + two*C);
   const SPT(group) a_minus_b   = SPT(length)(a_b - two*C);
-  const SPT(group) plus_plus   = SPT(length)(all + two*(A + B + C));
-  const SPT(group) plus_minus  = SPT(length)(all + two*(A - B - C));
-  const SPT(group) minus_plus  = SPT(length)(all + two*(-A + B - C));
-  const SPT(group) minus_minus = SPT(length)(all + two*(-A - B + C));
+  const SPT(group) plus_plus   = SPT(length)(MADD(two, A + B + C, all));
+  const SPT(group) plus_minus  = SPT(length)(MADD(two, A - B - C, all));
+  const SPT(group) minus_plus  = SPT(length)(MADD(two, -A + B - C, all));
+  const SPT(group) minus_minus = SPT(length)(MADD(two, -A - B + C, all));
 
   // --- 2. GROUPS OF TWO AND THREE ---
   // The legs, each with F_2 of both signs and the closed F_3:
@@ -1036,9 +1060,9 @@ KERNEL SPT(two_loops) SPT(kernels_two_loops)(
   // as zero, so set_kernels is not needed, and G_5 is not either. The
   // closed factor is 60 F_5 + 18 F_3(k, a, -a) F_3(k, b, -b), twice the 30
   // and 9 of the terms (see the volume above).
-  const REAL F5 = RC(11.0/260.0)*splits.alpha
-                  + RC(2.0/260.0)*(k.norm2*splits.beta);
-  out.closed = RC(60.0)*F5 + RC(18.0)*k_1.closed.f*k_2.closed.f;
+  const REAL F5 = MADD(RC(11.0/260.0), splits.alpha,
+                       RC(2.0/260.0)*(k.norm2*splits.beta));
+  out.closed = MADD(RC(60.0), F5, RC(18.0)*k_1.closed.f*k_2.closed.f);
 
   // --- 4. P42 AND P33b ---
   // The signs of a and b give the four entries of each term.
@@ -1176,9 +1200,10 @@ KERNEL REAL SPT(bispectrum_closed)(
   (void) SPT(F2_F4)(s1, k2, k3, t->k2dk3, q, minus1, plus1, &F4_23);
   (void) SPT(F2_F4)(s2, k1, k3, t->k1dk3, q, minus2, plus2, &F4_13);
   (void) SPT(F2_F4)(s3, k1, k2, t->k1dk2, q, minus3, plus3, &F4_12);
-  REAL total = t->c1*k1.closed.f + t->c2*k2.closed.f + t->c3*k3.closed.f;
-  total += RC(24.0)*(t->P2P3*F4_23 + t->P1P3*F4_13 + t->P1P2*F4_12);
-  return total;
+  const REAL B321 = MADD(t->c1, k1.closed.f,
+                         MADD(t->c2, k2.closed.f, t->c3*k3.closed.f));
+  const REAL F4   = MADD(t->P2P3, F4_23, MADD(t->P1P3, F4_13, t->P1P2*F4_12));
+  return MADD(RC(24.0), F4, B321);
 }
 
 // ---------------------------------------------------------------------------
@@ -1254,7 +1279,8 @@ KERNEL REAL SPT(open_side)(
     SPT(pair)(l_plus, kl, q, ql), SPT(pair)(j_plus, kl, i_minus, il - ql),
     both).f;
   return IF_LARGER(i_minus.norm2, q.norm2,
-                   RC(12.0)*both.f*P_i*(F3_j*P_j + F3_l*P_l), RC(0.0));
+                   RC(12.0)*both.f*P_i*MADD(F3_j, P_j, F3_l*P_l),
+                   RC(0.0));
 }
 
 // ---------------------------------------------------------------------------
@@ -1357,10 +1383,15 @@ KERNEL REAL SPT(bispectrum_open)(
   const REAL F2_a  = SPT(pair)(k1, minus3, plus2, t->k2dk3 + d3 - d2 - q2).f;
   const REAL F2_b  = SPT(pair)(k2, plus1, minus3, t->k1dk3 - d1 + d3 - q2).f;
   const REAL F2_c  = SPT(pair)(k3, minus1, plus2, t->k1dk2 + d1 - d2 - q2).f;
-  total += region_a*(RC(8.0)*F2_m3*F2_p2*F2_a*x->P_minus[2]*x->P_plus[1]);
-  total += region_b*(RC(8.0)*F2_m3*F2_b*F2_p1*x->P_minus[2]*x->P_plus[0]);
-  total += region_c*(RC(8.0)*F2_c*F2_p2*F2_m1*x->P_minus[0]*x->P_plus[1]);
-  return total;
+
+  // a, b, c: the last kernel of each image, times its two open spectra. The
+  // factor 8 of B222 comes at the end.
+  const REAL a = F2_a*x->P_minus[2]*x->P_plus[1];
+  const REAL b = F2_b*x->P_minus[2]*x->P_plus[0];
+  const REAL c = F2_c*x->P_minus[0]*x->P_plus[1];
+  const REAL B222 = MADD(region_a*F2_m3*F2_p2, a,
+                         MADD(region_b*F2_m3*F2_p1, b, region_c*F2_p2*F2_m1*c));
+  return MADD(RC(8.0), B222, total);
 }
 
 // ---------------------------------------------------------------------------

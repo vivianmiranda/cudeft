@@ -29,7 +29,7 @@
 // ---------------------------------------------------------------------------
 
 // THE KERNELS OF ../spt_kernels.h
-// ../spt_kernels.h needs five macros (its header lists them):
+// ../spt_kernels.h needs these macros (its header lists them):
 //   - SPT(x) is STAGE(x), so the kernels are named group_double, ...,
 //     kernels_two_loops_float;
 //   - KERNEL is static __device__ __forceinline__. __device__ makes a
@@ -40,7 +40,9 @@
 //     float, and no operation of a kernel turns into a 64-bit one;
 //   - IF_LARGER(a, b, x, y) is a plain ?:. On the processor the lanes of a
 //     vector need a blend, but on the GPU each thread computes one sample;
-//   - LOG(x) is FAST(log): log in 64 bits, __logf in 32 bits.
+//   - LOG(x) is FAST(log): log in 64 bits, __logf in 32 bits;
+//   - MADD(a, b, c) is MATH(fma): fma in 64 bits, fmaf in 32 bits, one
+//     instruction for a*b + c.
 // The macros are removed after the inclusion, so that the second inclusion
 // can define them again for the other REAL.
 #define SPT(x) STAGE(x)
@@ -48,12 +50,14 @@
 #define RC(x) ((REAL) (x))
 #define IF_LARGER(a, b, x, y) (((a) > (b)) ? (x) : (y))
 #define LOG(x) FAST(log)(x)
+#define MADD(a, b, c) MATH(fma)(a, b, c)
 #include "../spt_kernels.h"
 #undef SPT
 #undef KERNEL
 #undef RC
 #undef IF_LARGER
 #undef LOG
+#undef MADD
 
 // ---------------------------------------------------------------------------
 // The loop momenta of a sample of two loops, in units of k: r1 <= r2

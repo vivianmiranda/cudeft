@@ -111,7 +111,7 @@
 //   block        LOOP_BLOCK = 256 samples that the processor computes
 //                together (batch.c, batch_samples.h)
 //   hard sample  a two-loop sample whose kernels lose too many digits in 32
-//                bits, so that it needs 64 bits (needs_64_bits in batch.c)
+//                bits, so that it needs 64 bits (which_need_64_bits in batch.c)
 //   active       an integral whose error is still above its allowed error,
 //                or, on the processor, whose value and error are both 0 so
 //                far (integrate in batch.c)
@@ -442,7 +442,7 @@ typedef struct
 //
 //   position = shift[r][d] + i alpha[d]   (modulo 2^64),
 //
-// which stands for frac(shift + i alpha). lattice_point in batch.c turns it
+// which stands for frac(shift + i alpha). lattice_points in batch.c turns it
 // into a double.
 //
 // Example. shift = 0x8000000000000000 stands for 1/2, and the first step of

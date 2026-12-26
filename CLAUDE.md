@@ -108,6 +108,25 @@ maps to it.
   data file that a test reads (`tests/data`), from a formula of the code, or is a documented fact of the
   hardware or of statistics, with its source. Quote times only from an idle machine.
 
+## SIMD: always SIMDe
+
+The rule of Cosmolike Core holds here too. SIMDe gives the same operations on every processor, from one text: AVX2 on
+x86 and NEON on ARM.
+
+- Write every vector calculation with SIMDe: the types `v4d` and `v8f` of `source/kernel_types.h` and the functions
+  `simde_mm256_*` and `simde_mm_*`. Never use the intrinsics of one processor (`_mm256_*`, `immintrin.h`,
+  `arm_neon.h`) or `#pragma omp simd`, and do not leave a hot loop to the vectorizer of the compiler.
+- The SIMDe code is compiled in every build. There is no switch to a scalar version. Scalar code stays only where the
+  calculation has one number at a time, such as the triangle of the tree level.
+- Write every fused multiply-add: `MADD(a, b, c)` in `spt_kernels.h` and `batch_samples.h`, `madd_v4d` and `madd_v8f`
+  elsewhere, and `fma` for a double. They compute `a*b + c` with one rounding. The compiler does not fuse on its own
+  (`-ffp-contract=off`), because compilers read `-ffp-contract=on` differently: GCC 13 fuses nothing with it, Clang
+  does. Do not call `simde_mm256_fmadd_pd` directly: on ARM it multiplies and adds with two roundings, and `madd_v4d`
+  uses the two-lane form that is fused there.
+- `a*b` and `a + b` on `v4d` and `v8f` are allowed: the kernel text also serves `double` and the GPU.
+- Look at the assembly before believing a gain: the number of fused operations, multiplications, additions, and loads
+  and stores on the stack.
+
 ## Optimization
 
 - Algorithms first, SIMD last. Profile before a change, measure after it, one change at a time. Judge timings
@@ -127,7 +146,7 @@ maps to it.
   (`add_round`).
 - 32-bit numbers only where source/README.md shows them safe (section The mixed 32-bit and 64-bit
   calculation, and source/cuda/README.md). The kernels cancel, and 32 bits can lose every digit there. Every
-  change of the thresholds of `needs_64_bits` or of the GPU limits of hard samples (`HARD_*` of
+  change of the thresholds of `which_need_64_bits` or of the GPU limits of hard samples (`HARD_*` of
   `cuda/structs_cuda.h`) needs the regression against `tests/data/reference.txt` and the comparison with the
   64-bit result.
 

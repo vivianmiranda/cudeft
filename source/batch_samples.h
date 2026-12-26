@@ -17,7 +17,8 @@
 //      loop: fill_one_loop of batch.c fills a sample_block_v4d directly.
 //   2. SPT(add_block) adds every sample of the block to the integral of
 //      every wavenumber of the bucket, with the linear spectrum from
-//      SPT(linear_spectrum).
+//      SPT(linear_spectrum). SPT(add_last) does this for the last few
+//      wavenumbers, which would not fill a vector.
 //
 // One sample, all wavenumbers. A sample stores its loop momenta in units of
 // k, r = q/k, and its kernels depend on nothing else. So the kernels of a
@@ -264,6 +265,140 @@ static void SPT(fill_two_loops)(
 }
 
 // ---------------------------------------------------------------------------
+// The same sums as add_block below, for a few wavenumbers, with LANES samples
+// at a time
+//
+// Why a second loop. add_block puts wavenumbers into the lanes. With one
+// wavenumber, 3 of 4 lanes (v4d) or 7 of 8 lanes (v8f) compute nothing of
+// use. This function takes the wavenumbers one by one, and here lane l holds
+// the sample i + l, so every lane works. add_block calls it for the
+// wavenumbers after its last full vector.
+//
+// Why not for all wavenumbers. add_block reads the spectrum only for the
+// entries of its sample that count. Here a vector of samples reads an entry
+// if it counts in one of its samples, which is nearly always the case. So
+// with a wavenumber in every lane, add_block needs fewer reads.
+//
+// The same bits. Each contribution comes from the same operations as in
+// add_block, only in another lane, and the loop at the end adds the
+// contributions to total one by one, in the order of the samples. An entry
+// that does not count in a lane has the kernel 0 there and adds 0. So the
+// result does not depend on which of the two loops computes it.
+//
+// The numbers of the samples first. The shifts are ln(s_e/k) density, as in
+// add_block. They serve every wavenumber, so the first part computes them
+// once, with 0 in the lanes after the last sample. There the kernels and the
+// volume are 0 as well.
+//
+// Side effects: adds to sum. Thread safety: one thread for each sum.
+//
+// Parameters:
+//   table    - the rows of the linear spectrum
+//   block    - the samples with their kernels
+//   position - the position of each wavenumber in the table [nlast]
+//   P_k      - P(k) of each wavenumber, in units of P_UNIT [nlast]
+//   volume   - k^3 or k^6 of each wavenumber [nlast]
+//   nlast    - the number of wavenumbers
+//   unit     - P_UNIT^2 at one loop, P_UNIT^3 at two loops
+//   low      - the position of q_min in the table
+//   high     - the position of lambda in the table
+//   sum      - input and output: the sum of each integral [nlast]
+// ---------------------------------------------------------------------------
+static void SPT(add_last)(
+    const spectrum_table* table,     // the rows of the linear spectrum
+    const SPT(sample_block)* block,  // the samples with their kernels
+    const LANE* position,   // of each wavenumber in the table [nlast]
+    const LANE* P_k,        // P(k) of each, in units of P_UNIT [nlast]
+    const double* volume,   // k^3 or k^6 of each [nlast]
+    const int nlast,        // number of wavenumbers
+    const double unit,      // P_UNIT^2 or P_UNIT^3
+    const REAL low,         // position of q_min
+    const REAL high,        // position of lambda
+    double* sum             // input and output: of each integral [nlast]
+  )
+{
+  // --- 1. THE NUMBERS OF THE SAMPLES ---
+  const double density = table->density;
+  const int n          = block->n;
+  const int nfull      = (n + LANES - 1)/LANES*LANES;  // with the last lanes
+  LANE shift1[LOOP_BLOCK];                // of q1 from k, in rows
+  LANE shift2[LOOP_BLOCK];                // of q2 from k
+  LANE closed[LOOP_BLOCK];                // the factor of P(k)
+  LANE shift[MAX_ENTRIES][LOOP_BLOCK];    // of s_e from k
+  LANE kernel[MAX_ENTRIES][LOOP_BLOCK];   // the factor of P(s_e)
+  double front[LOOP_BLOCK];               // J unit
+  for (int i=0; i<n; i++) {
+    shift1[i] = (LANE) (block->lnr1[i]*density);
+    shift2[i] = (LANE) (block->lnr2[i]*density);
+    closed[i] = block->closed[i];
+    front[i]  = block->J[i]*unit;
+  }
+  for (int i=n; i<nfull; i++) {
+    shift1[i] = (LANE) 0.0;
+    shift2[i] = (LANE) 0.0;
+    closed[i] = (LANE) 0.0;
+    front[i]  = 0.0;
+  }
+  for (int e=0; e<block->nentries; e++) {
+    for (int i=0; i<n; i++) {
+      shift[e][i]  = (LANE) (block->ln_s[e][i]*density);
+      kernel[e][i] = block->kernel[e][i];
+    }
+    for (int i=n; i<nfull; i++) {
+      shift[e][i]  = (LANE) 0.0;
+      kernel[e][i] = (LANE) 0.0;
+    }
+  }
+
+  // --- 2. THE SUM OF EACH WAVENUMBER ---
+  // One iteration of the loop over i: the samples i ... i + LANES - 1 at the
+  // wavenumber j. In one lane, with the positions of q1, q2 and s_e:
+  //   x = inside P(q1) [P(q2)] (closed P(k) + sum_e kernel_e P(s_e))
+  //   total += x J unit k^d
+  for (int j=0; j<nlast; j++) {
+    const REAL k   = RC(position[j]);
+    const REAL P   = RC(P_k[j]);
+    double total   = sum[j];
+    for (int i=0; i<n; i+=LANES) {
+      const REAL q1     = k + LOAD(shift1 + i);
+      const REAL q2     = k + LOAD(shift2 + i);
+      const REAL inside = IF_LARGER(low, q1, RC(0.0),
+                                    IF_LARGER(q2, high, RC(0.0), RC(1.0)));
+      if (0 == ANY_LARGER(inside, RC(0.0))) {
+        continue;
+      }
+      REAL P_loops = SPT(linear_spectrum)(table, q1);
+      if (2 == block->nloops) {
+        P_loops = P_loops*SPT(linear_spectrum)(table, q2);
+      }
+      REAL inner = LOAD(closed + i)*P;
+      for (int e=0; e<block->nentries; e++) {
+        // MAX(factor, -factor) is |factor|: an entry with the kernel 0 in all
+        // lanes is skipped.
+        const REAL factor = LOAD(kernel[e] + i);
+        if (0 != ANY_LARGER(MAX(factor, -factor), RC(0.0))) {
+          const REAL s = k + LOAD(shift[e] + i);
+          inner = MADD(factor, SPT(linear_spectrum)(table, s), inner);
+        }
+      }
+      // The contributions in 64 bits, then their sum in the order of the
+      // samples. The first loop has no sum, so the lanes do not wait for each
+      // other there.
+      LANE x[LANES];
+      double value[LANES];
+      STORE(x, inside*P_loops*inner);
+      for (int l=0; l<LANES; l++) {
+        value[l] = (double) x[l]*(front[i + l]*volume[j]);
+      }
+      for (int l=0; l<LANES; l++) {
+        total += value[l];
+      }
+    }
+    sum[j] = total;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Add the samples of a block to the integrals of every wavenumber of the
 // bucket, LANES wavenumbers at a time
 //
@@ -275,6 +410,12 @@ static void SPT(fill_two_loops)(
 // q2 = r2 k_j and s_e = (s_e/k) k_j. This is J f: the volume J_i k_j^d
 // times the integrand f. sum[j] gets the contributions of all samples, in
 // the order of the samples (SPT(sample_block)).
+//
+// The last wavenumbers. nk need not be a multiple of LANES. SPT(add_last) above
+// adds the wavenumbers that are left after the full vectors, with samples in
+// the lanes. Example: 10 wavenumbers in v8f are one vector of 8, and 2 for
+// SPT(add_last). Only in the adaptation rounds do they form one more vector
+// here, because these rounds also need the weight of each sample.
 //
 // Lanes are wavenumbers. Here lane l holds the wavenumber j + l of the
 // bucket. The numbers of the sample are the same in all lanes (RC). The
@@ -289,8 +430,8 @@ static void SPT(fill_two_loops)(
 // out of range for one k counts zero there. A vector of wavenumbers with no
 // lane inside is skipped.
 //
-// The lanes after the last wavenumber. nk need not be a multiple of LANES,
-// so the last vector can reach past the last wavenumber. position and P_k
+// The lanes after the last wavenumber. In an adaptation round, the last vector
+// can reach past the last wavenumber. position and P_k
 // repeat the last wavenumber there, and the bucket holds 0 for k^3, k^6 and
 // adapt_w (cudeft_fill_bucket of batch.c clears it). These lanes compute the
 // same finite numbers as the last wavenumber, inside the table and with its
@@ -342,13 +483,25 @@ static void SPT(add_block)(
   LANE position[CUDEFT_MAX_BATCH_K];  // of each k in the table
   LANE P_k[CUDEFT_MAX_BATCH_K];       // P(k) of each k, in units of P_UNIT
   // The lanes after the last wavenumber repeat it. Their volume is 0.
-  for (int j=0; j<CUDEFT_MAX_BATCH_K; j++) {
+  const int nfull = (bucket->nk + LANES - 1)/LANES*LANES;
+  for (int j=0; j<nfull; j++) {
     const int last = (j < bucket->nk) ? j : bucket->nk - 1;
     position[j] = (LANE) ((bucket->logk[last] - table->logk0)*density);
     P_k[j]      = (LANE) (bucket->P_k[last]/scale);
   }
 
-  // One iteration: the sample i at all wavenumbers. The kernels and shifts
+  // The wavenumbers after the full vectors, with samples in the lanes
+  const int nlast = (NULL == weight) ? bucket->nk % LANES : 0;
+  const int nk    = bucket->nk - nlast;  // the wavenumbers of the loop below
+  if (nlast > 0) {
+    SPT(add_last)(table, block, position + nk, P_k + nk, volume + nk, nlast,
+                  unit, low, high, sum + nk);
+  }
+  if (0 == nk) {
+    return;
+  }
+
+  // One iteration: the sample i at these nk wavenumbers. The kernels and shifts
   // of the sample are put into all lanes once, before the wavenumbers.
   for (int i=0; i<block->n; i++) {
     // The entries that count, and their distances from k in rows
@@ -371,7 +524,7 @@ static void SPT(add_block)(
     //   f = inside P(q1) [P(q2)] (closed P(k) + sum_e kernel_e P(s_e))
     //   sum[j + l] += f J unit k^d
     double size = 0.0;  // the weight of the sample
-    for (int j=0; j<bucket->nk; j+=LANES) {
+    for (int j=0; j<nk; j+=LANES) {
       const REAL k      = LOAD(position + j);
       const REAL q1     = k + shift1;
       const REAL q2     = k + shift2;
@@ -386,7 +539,8 @@ static void SPT(add_block)(
       }
       REAL inner = closed*LOAD(P_k + j);
       for (int e=0; e<nentries; e++) {
-        inner += kernel[e]*SPT(linear_spectrum)(table, k + shift[e]);
+        inner = MADD(kernel[e], SPT(linear_spectrum)(table, k + shift[e]),
+                     inner);
       }
       size += SPT(add_values)(inside*P_loops*inner, block->J[i]*unit,
                               volume + j, (NULL == weight) ? NULL

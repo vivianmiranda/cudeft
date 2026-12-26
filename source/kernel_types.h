@@ -36,8 +36,8 @@
 //   - for spt_kernels.h: REAL (the number type), SPT(x) (the name of x for
 //     this type: x_v4d or x_v8f), RC(x) (the constant x in every lane),
 //     IF_LARGER(a, b, x, y) (x in the lanes where a > b, else y), LOG(x)
-//     (the natural logarithm of each lane) and KERNEL (how the kernel
-//     functions are declared);
+//     (the natural logarithm of each lane), MADD(a, b, c) (a b + c with one
+//     rounding) and KERNEL (how the kernel functions are declared);
 //   - for batch_samples.h: LANE (double or float), LANES (4 or 8), LOAD
 //     and STORE (between LANES numbers in memory and a REAL), MIN, MAX and
 //     FLOOR (of each lane), ANY_LARGER(a, b) (1 if a > b in at least one
@@ -73,6 +73,11 @@ typedef double pair_of_floats __attribute__((may_alias, aligned(4)));
 // ln 2 and sqrt(2), to more digits than a double holds
 #define LN2 0.693147180559945309417
 #define SQRT2 1.41421356237309504880
+#define PI 3.14159265358979323846
+
+// ln 2 = LN2_HIGH + LN2_LOW. LN2_HIGH holds the first 32 bits (exp_v4d).
+#define LN2_HIGH 0.693147180369123816490
+#define LN2_LOW 1.90821492927058770002e-10
 
 // The largest exponent |u| for which exp_small (e^u) is accurate; this u is
 // not the lattice coordinate. table_init of batch.c
@@ -131,6 +136,75 @@ static inline v8f if_larger_v8f(
   )
 {
   return simde_mm256_blendv_ps(y, x, simde_mm256_cmp_ps(a, b, SIMDE_CMP_GT_OQ));
+}
+
+// ---------------------------------------------------------------------------
+// madd_v4d and madd_v8f: a b + c in each lane, with one rounding (a fused
+// multiply-add)
+//
+// Why a function. A product and a sum round twice, and a fused multiply-add
+// rounds only the sum. It is also one instruction instead of two. The build
+// does not let the compiler fuse on its own (-ffp-contract=off in
+// CMakeLists.txt), because compilers read that permission differently. So the
+// code says where it fuses, and every compiler makes the same operations.
+//
+// Two forms. On x86 processors with the instructions FMA, SIMDe turns
+// simde_mm256_fmadd_pd into one instruction. On ARM processors, a vector of
+// 256 bits is a pair of registers, and SIMDe multiplies and then adds. There
+// the function takes the two halves apart, and simde_mm_fmadd_pd fuses each
+// half:
+//   - simde_mm256_castpd256_pd128(a) is the low half of a, and
+//     simde_mm256_extractf128_pd(a, 1) the high half;
+//   - simde_mm256_set_m128d(high, low) joins two halves.
+// SIMDE_X86_FMA_NATIVE is a macro of SIMDe: it is defined if the processor of
+// the build has the instructions FMA.
+//
+// In spt_kernels.h and batch_samples.h, the macro MADD names the version of
+// the type.
+//
+// Side effects: none. Thread safety: any number of threads may call them.
+//
+// Parameters:
+//   a - the first factor
+//   b - the second factor
+//   c - the number to add
+//
+// Returns:
+//   a b + c in each lane
+// ---------------------------------------------------------------------------
+static inline v4d madd_v4d(
+    const v4d a,  // first factor
+    const v4d b,  // second factor
+    const v4d c   // addend
+  )
+{
+#ifdef SIMDE_X86_FMA_NATIVE
+  return simde_mm256_fmadd_pd(a, b, c);
+#else
+  const simde__m128d low = simde_mm_fmadd_pd(simde_mm256_castpd256_pd128(a),
+    simde_mm256_castpd256_pd128(b), simde_mm256_castpd256_pd128(c));
+  const simde__m128d high = simde_mm_fmadd_pd(simde_mm256_extractf128_pd(a, 1),
+    simde_mm256_extractf128_pd(b, 1), simde_mm256_extractf128_pd(c, 1));
+  return simde_mm256_set_m128d(high, low);
+#endif
+}
+
+// The v8f version: see the block of madd_v4d and madd_v8f above.
+static inline v8f madd_v8f(
+    const v8f a,  // first factor
+    const v8f b,  // second factor
+    const v8f c   // addend
+  )
+{
+#ifdef SIMDE_X86_FMA_NATIVE
+  return simde_mm256_fmadd_ps(a, b, c);
+#else
+  const simde__m128 low = simde_mm_fmadd_ps(simde_mm256_castps256_ps128(a),
+    simde_mm256_castps256_ps128(b), simde_mm256_castps256_ps128(c));
+  const simde__m128 high = simde_mm_fmadd_ps(simde_mm256_extractf128_ps(a, 1),
+    simde_mm256_extractf128_ps(b, 1), simde_mm256_extractf128_ps(c, 1));
+  return simde_mm256_set_m128(high, low);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -219,23 +293,23 @@ static inline v4d log_v4d(const v4d x)
   e = if_larger_v4d(m, root, e + 1.0, e);
   m = if_larger_v4d(m, root, 0.5*m, m);
 
-  // Step 4. simde_mm256_fmadd_pd(a, b, c) is a b + c in each lane, with one
+  // Step 4. madd_v4d(a, b, c) is a b + c in each lane, with one
   // rounding (a fused multiply-add). The series starts from its innermost
   // term, 1/21, and the last line adds e ln 2.
   const v4d f  = (m - 1.0)/(m + 1.0);
   const v4d f2 = f*f;
   v4d sum = simde_mm256_set1_pd(1.0/21.0);
-  sum = simde_mm256_fmadd_pd(sum, f2, simde_mm256_set1_pd(1.0/19.0));
-  sum = simde_mm256_fmadd_pd(sum, f2, simde_mm256_set1_pd(1.0/17.0));
-  sum = simde_mm256_fmadd_pd(sum, f2, simde_mm256_set1_pd(1.0/15.0));
-  sum = simde_mm256_fmadd_pd(sum, f2, simde_mm256_set1_pd(1.0/13.0));
-  sum = simde_mm256_fmadd_pd(sum, f2, simde_mm256_set1_pd(1.0/11.0));
-  sum = simde_mm256_fmadd_pd(sum, f2, simde_mm256_set1_pd(1.0/9.0));
-  sum = simde_mm256_fmadd_pd(sum, f2, simde_mm256_set1_pd(1.0/7.0));
-  sum = simde_mm256_fmadd_pd(sum, f2, simde_mm256_set1_pd(1.0/5.0));
-  sum = simde_mm256_fmadd_pd(sum, f2, simde_mm256_set1_pd(1.0/3.0));
-  sum = simde_mm256_fmadd_pd(sum, f2, simde_mm256_set1_pd(1.0));
-  return simde_mm256_fmadd_pd(e, simde_mm256_set1_pd(LN2), 2.0*f*sum);
+  sum = madd_v4d(sum, f2, simde_mm256_set1_pd(1.0/19.0));
+  sum = madd_v4d(sum, f2, simde_mm256_set1_pd(1.0/17.0));
+  sum = madd_v4d(sum, f2, simde_mm256_set1_pd(1.0/15.0));
+  sum = madd_v4d(sum, f2, simde_mm256_set1_pd(1.0/13.0));
+  sum = madd_v4d(sum, f2, simde_mm256_set1_pd(1.0/11.0));
+  sum = madd_v4d(sum, f2, simde_mm256_set1_pd(1.0/9.0));
+  sum = madd_v4d(sum, f2, simde_mm256_set1_pd(1.0/7.0));
+  sum = madd_v4d(sum, f2, simde_mm256_set1_pd(1.0/5.0));
+  sum = madd_v4d(sum, f2, simde_mm256_set1_pd(1.0/3.0));
+  sum = madd_v4d(sum, f2, simde_mm256_set1_pd(1.0));
+  return madd_v4d(e, simde_mm256_set1_pd(LN2), 2.0*f*sum);
 }
 
 // The v8f version: see the block of log_v4d and log_v8f above.
@@ -261,11 +335,11 @@ static inline v8f log_v8f(const v8f x)
   const v8f f  = (m - 1.0f)/(m + 1.0f);
   const v8f f2 = f*f;
   v8f sum = simde_mm256_set1_ps(1.0f/9.0f);
-  sum = simde_mm256_fmadd_ps(sum, f2, simde_mm256_set1_ps(1.0f/7.0f));
-  sum = simde_mm256_fmadd_ps(sum, f2, simde_mm256_set1_ps(1.0f/5.0f));
-  sum = simde_mm256_fmadd_ps(sum, f2, simde_mm256_set1_ps(1.0f/3.0f));
-  sum = simde_mm256_fmadd_ps(sum, f2, simde_mm256_set1_ps(1.0f));
-  return simde_mm256_fmadd_ps(e, simde_mm256_set1_ps((float) LN2), 2.0f*f*sum);
+  sum = madd_v8f(sum, f2, simde_mm256_set1_ps(1.0f/7.0f));
+  sum = madd_v8f(sum, f2, simde_mm256_set1_ps(1.0f/5.0f));
+  sum = madd_v8f(sum, f2, simde_mm256_set1_ps(1.0f/3.0f));
+  sum = madd_v8f(sum, f2, simde_mm256_set1_ps(1.0f));
+  return madd_v8f(e, simde_mm256_set1_ps((float) LN2), 2.0f*f*sum);
 }
 
 // ---------------------------------------------------------------------------
@@ -305,14 +379,14 @@ static inline v8f log_v8f(const v8f x)
 static inline v4d exp_small_v4d(const v4d u)
 {
   v4d e = simde_mm256_set1_pd(1.0/40320.0);
-  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0/5040.0));
-  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0/720.0));
-  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0/120.0));
-  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0/24.0));
-  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0/6.0));
-  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(0.5));
-  e = simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0));
-  return simde_mm256_fmadd_pd(u, e, simde_mm256_set1_pd(1.0));
+  e = madd_v4d(u, e, simde_mm256_set1_pd(1.0/5040.0));
+  e = madd_v4d(u, e, simde_mm256_set1_pd(1.0/720.0));
+  e = madd_v4d(u, e, simde_mm256_set1_pd(1.0/120.0));
+  e = madd_v4d(u, e, simde_mm256_set1_pd(1.0/24.0));
+  e = madd_v4d(u, e, simde_mm256_set1_pd(1.0/6.0));
+  e = madd_v4d(u, e, simde_mm256_set1_pd(0.5));
+  e = madd_v4d(u, e, simde_mm256_set1_pd(1.0));
+  return madd_v4d(u, e, simde_mm256_set1_pd(1.0));
 }
 
 // The v8f version, up to u^4/4!: see the block of exp_small_v4d and
@@ -320,10 +394,138 @@ static inline v4d exp_small_v4d(const v4d u)
 static inline v8f exp_small_v8f(const v8f u)
 {
   v8f e = simde_mm256_set1_ps(1.0f/24.0f);
-  e = simde_mm256_fmadd_ps(u, e, simde_mm256_set1_ps(1.0f/6.0f));
-  e = simde_mm256_fmadd_ps(u, e, simde_mm256_set1_ps(0.5f));
-  e = simde_mm256_fmadd_ps(u, e, simde_mm256_set1_ps(1.0f));
-  return simde_mm256_fmadd_ps(u, e, simde_mm256_set1_ps(1.0f));
+  e = madd_v8f(u, e, simde_mm256_set1_ps(1.0f/6.0f));
+  e = madd_v8f(u, e, simde_mm256_set1_ps(0.5f));
+  e = madd_v8f(u, e, simde_mm256_set1_ps(1.0f));
+  return madd_v8f(u, e, simde_mm256_set1_ps(1.0f));
+}
+
+// ---------------------------------------------------------------------------
+// exp_v4d: e^x in each lane, for |x| <= 700
+//
+// The placement of the samples needs r = exp(ln r) for every loop momentum
+// (batch.c). exp of math.h takes one number at a time; this function takes
+// four.
+//
+// The steps, in one lane:
+//   1. x = n ln 2 + u, with n the integer nearest to x/ln 2. So |u| is at most
+//      ln 2/2 = 0.347. ln 2 is the sum LN2_HIGH + LN2_LOW. LN2_HIGH has only 32
+//      significant bits, so n LN2_HIGH is exact, and the difference
+//      large = x - n LN2_HIGH loses nothing. small = -n LN2_LOW is the
+//      rest, and u = large + small.
+//   2. e^u by its Taylor series up to u^14/14!. The terms from u^2 on are
+//      u^2 (even(u^2) + u odd(u^2)), with
+//        even = 1/2! + u^2/4! + ... + u^12/14!,
+//        odd  = 1/3! + u^2/5! + ... + u^10/13!.
+//      The two sums do not need each other, so the processor computes them at
+//      the same time. small is added to the small terms first, and 1 last,
+//      which keeps the most digits.
+//   3. e^x = 2^n e^u. The bits of the double 2^n are (n + 1023) << 52, with 0
+//      in the fraction (log_v4d explains the bits). The sum 2^52 + n + 1023
+//      holds n + 1023 in its lowest bits, and simde_mm256_slli_epi64 shifts
+//      them to the place of the exponent.
+//
+// Worked example, x = 2: x/ln 2 = 2.885, so n = 3 and u = 2 - 3 ln 2 =
+// -0.0794. e^u = 0.92363, and 2^3 e^u = 7.38906 = e^2.
+//
+// Accuracy. The first term left out is u^15/15! < 1e-19, far below the
+// rounding of a double (1.1e-16). The error of the result is close to that
+// of exp of math.h, about one rounding.
+//
+// Limits. Beyond |x| = 700, 2^n leaves the range of the exponent, and the
+// result is wrong without a message. The callers pass |x| < 110: ln k and
+// ln lambda are at most 50 in size (structs.c).
+//
+// simde_mm256_round_pd with SIMDE_MM_FROUND_TO_NEAREST_INT rounds each lane
+// to the nearest integer.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   x - the exponent of each lane, |x| <= 700
+//
+// Returns:
+//   e^x in each lane
+// ---------------------------------------------------------------------------
+static inline v4d exp_v4d(const v4d x)
+{
+  // Step 1
+  const v4d n = simde_mm256_round_pd(x*(1.0/LN2),
+    SIMDE_MM_FROUND_TO_NEAREST_INT | SIMDE_MM_FROUND_NO_EXC);
+  const v4d large = x - n*LN2_HIGH;
+  const v4d small = -n*LN2_LOW;
+  const v4d u     = large + small;
+  const v4d u2    = u*u;
+
+  // Step 2, from the last term of each sum
+  v4d even = simde_mm256_set1_pd(1.0/87178291200.0);
+  even = madd_v4d(even, u2, simde_mm256_set1_pd(1.0/479001600.0));
+  even = madd_v4d(even, u2, simde_mm256_set1_pd(1.0/3628800.0));
+  even = madd_v4d(even, u2, simde_mm256_set1_pd(1.0/40320.0));
+  even = madd_v4d(even, u2, simde_mm256_set1_pd(1.0/720.0));
+  even = madd_v4d(even, u2, simde_mm256_set1_pd(1.0/24.0));
+  even = madd_v4d(even, u2, simde_mm256_set1_pd(1.0/2.0));
+  v4d odd = simde_mm256_set1_pd(1.0/6227020800.0);
+  odd = madd_v4d(odd, u2, simde_mm256_set1_pd(1.0/39916800.0));
+  odd = madd_v4d(odd, u2, simde_mm256_set1_pd(1.0/362880.0));
+  odd = madd_v4d(odd, u2, simde_mm256_set1_pd(1.0/5040.0));
+  odd = madd_v4d(odd, u2, simde_mm256_set1_pd(1.0/120.0));
+  odd = madd_v4d(odd, u2, simde_mm256_set1_pd(1.0/6.0));
+  const v4d rest = madd_v4d(madd_v4d(odd, u, even), u2, small);
+  const v4d e    = 1.0 + (large + rest);
+
+  // Step 3
+  const v4d two52 = simde_mm256_set1_pd(4503599627370496.0);
+  const simde__m256i bits = simde_mm256_castpd_si256(n + (two52 + 1023.0));
+  return e*simde_mm256_castsi256_pd(simde_mm256_slli_epi64(bits, 52));
+}
+
+// ---------------------------------------------------------------------------
+// cos_pi_v4d: cos(pi x) in each lane, for x in [0, 1]
+//
+// The angle of a sample is phi = pi x, with x its variable in [0, 1]
+// (place_two_loops and add_bispectrum of batch.c), and only cos(phi) enters.
+//
+// The method. cos(pi x) = sin(y) with y = pi (1/2 - x), and |y| <= pi/2. The
+// Taylor series of the sine,
+//
+//   sin(y) = y + y^3 (-1/3! + y^2/5! - y^4/7! + ... + y^18/21!),
+//
+// is split into two sums in y^4 that do not need each other, as in exp_v4d:
+// odd holds the negative terms -1/3!, -1/7!, ... and even the positive ones
+// 1/5!, 1/9!, ...
+//
+// Example: x = 1/3 gives y = pi/6 = 0.5236 and sin(y) = 0.5 = cos(pi/3).
+//
+// Accuracy. The first term left out is y^23/23! < 2e-18. The error is below
+// 3e-16, about that of cos(pi x) with cos of math.h, where the product pi x
+// rounds as well.
+//
+// Side effects: none. Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   x - the variable of each lane, in [0, 1]
+//
+// Returns:
+//   cos(pi x) in each lane
+// ---------------------------------------------------------------------------
+static inline v4d cos_pi_v4d(const v4d x)
+{
+  const v4d y  = PI*(0.5 - x);
+  const v4d y2 = y*y;
+  const v4d y4 = y2*y2;
+  v4d even = simde_mm256_set1_pd(1.0/51090942171709440000.0);
+  even = madd_v4d(even, y4, simde_mm256_set1_pd(1.0/355687428096000.0));
+  even = madd_v4d(even, y4, simde_mm256_set1_pd(1.0/6227020800.0));
+  even = madd_v4d(even, y4, simde_mm256_set1_pd(1.0/362880.0));
+  even = madd_v4d(even, y4, simde_mm256_set1_pd(1.0/120.0));
+  v4d odd = simde_mm256_set1_pd(-1.0/121645100408832000.0);
+  odd = madd_v4d(odd, y4, simde_mm256_set1_pd(-1.0/1307674368000.0));
+  odd = madd_v4d(odd, y4, simde_mm256_set1_pd(-1.0/39916800.0));
+  odd = madd_v4d(odd, y4, simde_mm256_set1_pd(-1.0/5040.0));
+  odd = madd_v4d(odd, y4, simde_mm256_set1_pd(-1.0/6.0));
+  const v4d sum = madd_v4d(even, y2, odd);  // of the terms after the first
+  return madd_v4d(y*y2, sum, y);
 }
 
 // ---------------------------------------------------------------------------
@@ -536,6 +738,7 @@ static inline double add_values_v8f(
 #undef RC
 #undef IF_LARGER
 #undef LOG
+#undef MADD
 #undef KERNEL
 #undef LANE
 #undef LANES
@@ -553,6 +756,7 @@ static inline double add_values_v8f(
   #define RC(x) simde_mm256_set1_ps((float) (x))
   #define IF_LARGER(a, b, x, y) if_larger_v8f(a, b, x, y)
   #define LOG(x) log_v8f(x)
+  #define MADD(a, b, c) madd_v8f(a, b, c)
   #define LANE float
   #define LANES NLANES_F32
   #define LOAD(p) simde_mm256_loadu_ps(p)
@@ -570,6 +774,7 @@ static inline double add_values_v8f(
   #define RC(x) simde_mm256_set1_pd(x)
   #define IF_LARGER(a, b, x, y) if_larger_v4d(a, b, x, y)
   #define LOG(x) log_v4d(x)
+  #define MADD(a, b, c) madd_v4d(a, b, c)
   #define LANE double
   #define LANES NLANES
   #define LOAD(p) simde_mm256_loadu_pd(p)

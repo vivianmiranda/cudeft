@@ -108,10 +108,14 @@ include(python/cmake/FindCudeftDeps.cmake)
 #                          command line, and the last one counts;
 #   -fno-associative-math  sums are added in the order of the code. (a + b) + c
 #                          and a + (b + c) round differently;
-#   -ffp-contract=on       a*b + c inside one expression may become one fused
-#                          multiply-add (FMA), with one rounding instead of
-#                          two. The compiler never fuses across statements.
-#                          Without the flag, the rule depends on the compiler.
+#   -ffp-contract=off      the compiler never turns a*b + c into a fused
+#                          multiply-add (FMA), which rounds once instead of
+#                          twice. The code writes its fused multiply-adds with
+#                          fma and with madd_v4d and madd_v8f of
+#                          source/kernel_types.h. So every compiler makes the
+#                          same operations. The other settings of the flag do
+#                          not give this: GCC 13, for example, fuses nothing
+#                          with -ffp-contract=on, and Clang does.
 #
 # Why no fast-math. The kernels F_n subtract large numbers that nearly cancel,
 # and the infrared parts of the open terms cancel sample by sample
@@ -126,7 +130,7 @@ include(python/cmake/FindCudeftDeps.cmake)
 # stops with "illegal instruction" on a processor without AVX2. On 64-bit ARM
 # processors, such as the Apple processors of a Mac, SIMDe uses the NEON
 # instructions, which every such processor has.
-set(arithmetic -fno-fast-math -fno-associative-math -ffp-contract=on)
+set(arithmetic -fno-fast-math -fno-associative-math -ffp-contract=off)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64")
   list(APPEND arithmetic -march=x86-64-v3)
 endif()
