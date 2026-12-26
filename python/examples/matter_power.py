@@ -120,7 +120,9 @@ LAMBDA_CUTOFF = 10.0              # cutoff Lambda: the largest loop
 EPSREL = 1.0e-3                   # 0.1% relative accuracy
 NCALLS_1LOOP = 100000             # "1" and "quad": below the least limit,
                                   # 16,777,216 samples, which then applies
-NCALLS_2LOOP = 1000000            # "2": at most 32 million samples
+NCALLS_2LOOP = 10000000           # "2": at most 320 million samples, so
+                                  # that all but the value at k = 0.5,
+                                  # near a zero of P_2loop, reach EPSREL
 OUTPUT_FOLDER = "matter_boost_tables"
 
 

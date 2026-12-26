@@ -150,7 +150,7 @@ LAMBDA_CUTOFF = 10.0              # UV cutoff Lambda [h/Mpc]
 EPSREL = 1.0e-3                   # 0.1% relative accuracy
 NCALLS_1LOOP = 100000             # "1" and "quad": below the least limit,
                                   # 16,777,216 samples, which then applies
-NCALLS_2LOOP = 1000000            # "2": at most 32 million samples
+NCALLS_2LOOP = 10000000           # "2": at most 320 million samples
 OUTPUT_FOLDER = "matter_boost_tables"
 ```
 
@@ -168,8 +168,11 @@ OUTPUT_FOLDER = "matter_boost_tables"
 - `n_calls` sets the cap of the number of samples. Summed over the 16
   replicates, it is the larger of $`64\, n_\mathrm{calls}`$ and 16,777,216 at
   one loop, and the larger of $`32\, n_\mathrm{calls}`$ and 1,048,576 at two
-  loops. An integral that reaches the limit returns its value without a
-  warning.
+  loops. An integral that reaches the limit returns the value it has, and one
+  line on the standard error stream counts such integrals. With
+  `NCALLS_2LOOP` = 10,000,000, only the two-loop value at $`k = 0.5`$ h/Mpc can
+  appear there: it lies near a zero of $`P_\mathrm{2loop}`$, where a relative
+  error of 0.1% is hard to reach.
 
 ## The wavenumbers <a name="wavenumbers"></a>
 
