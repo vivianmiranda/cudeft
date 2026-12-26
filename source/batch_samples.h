@@ -10,8 +10,14 @@
 //     rows or rows_f32;
 //   - P_UNIT(table): the unit of P in these rows, 1.0 or table->unit_f32.
 // The other macros, such as LOAD, STORE, MIN, MAX, FLOOR, ANY_LARGER,
-// STORE_INT, RC and MADD, come from kernel_types.h. Its file header and its
-// block THE MACROS OF ONE INCLUSION explain each one.
+// STORE_INT, RC and MADD, come from kernel_types.h. Its file header, and the
+// block on the macros of one inclusion at its end, explain each one.
+//
+// Names from the includer. The file also uses names that batch.c defines
+// before the inclusion: LOOP_BLOCK (samples of one block), MAX_ENTRIES (most
+// open momenta of a sample) and spectrum_table (the rows of the linear
+// spectrum, with logk0, density and last). cudeft_bucket and
+// CUDEFT_MAX_BATCH_K come from structs.h.
 //
 // The callers in batch.c. For the power spectrum, place_two_loops calls
 // append, and add_samples calls fill_two_loops and add_block, which calls
@@ -35,10 +41,13 @@
 // units of k and Buckets of wavenumbers).
 //
 // Positions. The table of the linear spectrum has evenly spaced rows in
-// ln k. The position of a momentum q is (ln q - logk0) density: its row
-// number with a fraction. For q = r k the position is the sum of the
-// position of k and the shift ln r density. So add_block computes the
-// position of each k once, and the shift of each momentum of a sample once.
+// ln k: logk0 is the ln k of the first row, and density the number of rows
+// for one unit of ln k (spectrum_table of batch.c). The position of a
+// momentum q is (ln q - logk0) density: its row number with a fraction.
+//
+// For q = r k the position is the sum of the position of k and the shift
+// ln r density. So add_block computes the position of each k once, and the
+// shift of each momentum of a sample once.
 //
 // Example: logk0 = ln 1e-4 and density = 100 rows for one unit of ln k.
 // k = 0.1 h/Mpc has the position 100 ln(1000) = 690.8, and r = 0.5 the shift
@@ -47,11 +56,15 @@
 // ---------------------------------------------------------------------------
 
 // The loop momenta of the two-loop samples of one block, in one precision, in
-// units of k. place_two_loops of batch.c appends a sample (SPT(append))
-// unless it is out of range at every k by one of two simple tests: q1 below
-// q_min at the largest k, or q2 above lambda at the smallest k. A sample
-// that passes can still be out of range at every k; the mask inside of
-// add_block then gives it 0.
+// units of k. place_two_loops of batch.c skips a sample whose q1 is below
+// q_min at the largest k, or whose q2 is above lambda at the smallest k, and
+// appends the others (SPT(append)). The range of ln r of the bucket
+// (cudeft_fill_bucket of batch.c) is built so that this test can skip a
+// sample only by rounding, at the ends of the range.
+//
+// A sample can still be out of range at every k, if no wavenumber of the
+// bucket has both q1 >= q_min and q2 <= lambda. The mask inside of
+// add_block then gives it 0 at every k.
 //
 // A sample goes to the v4d struct, to the v8f struct, or to both if it
 // corrects the 32-bit sum (source/README.md, section The mixed 32-bit and
@@ -118,8 +131,9 @@ static inline void SPT(append)(
   m->n        = i + 1;
 }
 
-// Samples with their kernels. A term is
-//   (closed P(k) + sum_e kernel[e] P(s_e)) P(q1) P(q2), one loop without q2.
+// Samples with their kernels. The integrand of a sample is
+//   (closed P(k) + sum_e kernel[e] P(s_e)) P(q1) P(q2),
+// without P(q2) at one loop.
 //
 // The contribution of a sample at the wavenumber k is this times J k^3
 // (one loop) or J k^6 (two loops), with q1 = r1 k, q2 = r2 k and s_e the
@@ -127,10 +141,10 @@ static inline void SPT(append)(
 // with its kernel:
 //   - one loop (fill_one_loop of batch.c), 4 entries: the branches minus and
 //     plus of the point and of its mirror point (u the lattice coordinate
-//     of the cosine, and the mirror point the map of 1 - u), in the order
-//     minus, plus, mirror minus, mirror plus. The kernels and closed
-//     contain the Jacobians of the two cosines; J holds the rest of the
-//     volume;
+//     on the axis of mu, and the mirror point the map of 1 - u), in the
+//     order minus, plus, mirror minus, mirror plus. The kernels and closed
+//     contain the Jacobians J_mu of the two values of mu (and the minus
+//     entries mu_max); J holds the rest of the volume;
 //   - two loops (SPT(fill_two_loops)), 8 entries: the 4 of P42, then the 4
 //     of P33b (SPT(two_loops) of spt_kernels.h).
 // The arrays [entry][sample] have the sample as the fast index, so that one
@@ -168,14 +182,17 @@ typedef struct
 // here, because the row is already a whole number and not negative.
 //
 // exp_small or exp. Inside the table |u| < MAX_SMALL_EXPONENT, because
-// table_init of batch.c spaces the rows so, and the short series exp_small
-// gives e^u for all lanes at once. If a lane lies outside the table, |u| can
-// be larger, and every lane of the vector takes exp of math.h, one by one.
-// The tables of the power spectrum contain every loop momentum and every
-// open momentum that counts (table_init). So the power spectrum can take exp
-// only in add_last, for a wavenumber below the first row (add_last explains
-// it). The bispectrum takes it where |k_i - q| or |k_i + q| is shorter than
-// the first row.
+// table_init of batch.c spaces the rows so. If |u| <= MAX_SMALL_EXPONENT in
+// every lane, the short series exp_small gives e^u for all lanes at once.
+// Otherwise every lane of the vector takes exp of math.h, one by one. This
+// can happen only at a position outside the table, once |u| has grown past
+// the bound there.
+//
+// Where it can happen. The tables of the power spectrum contain every loop
+// momentum and every open momentum that counts (table_init). So the power
+// spectrum can take exp only in add_last, for a wavenumber below the first
+// row (add_last explains it). The bispectrum can take it where |k_i - q| or
+// |k_i + q| is shorter than the first row.
 //
 // Example: position = 621.46 and slope = -0.02 give row = 621,
 // u = 0.46 x (-0.02) = -0.0092 and P = P_621 e^(-0.0092).
@@ -206,7 +223,8 @@ KERNEL REAL SPT(linear_spectrum)(
   if (0 == ANY_LARGER(MAX(u, -u), RC(MAX_SMALL_EXPONENT))) {
     return P*SPT(exp_small)(u);
   }
-  // A lane lies outside the table: e^u of every lane with exp of math.h
+  // A lane has |u| > MAX_SMALL_EXPONENT, so it lies outside the table: e^u
+  // of every lane with exp of math.h
   LANE lane[LANES];
   STORE(lane, u);
   for (int l=0; l<LANES; l++) {
@@ -312,8 +330,8 @@ static void SPT(fill_two_loops)(
 //
 // The numbers of the samples first. The shifts are ln(s_e/k) density, as in
 // add_block. They serve every wavenumber, so the first part computes them
-// once, with 0 in the lanes after the last sample. There the kernels and the
-// volume are 0 as well.
+// once, with 0 in the lanes after the last sample. There the kernels,
+// closed and front (J unit) are 0 as well.
 //
 // Side effects: adds to sum. Thread safety: one thread for each sum.
 //
@@ -440,11 +458,12 @@ static void SPT(add_last)(
 // times the integrand f. sum[j] gets the contributions of all samples, in
 // the order of the samples (SPT(sample_block)).
 //
-// The last wavenumbers. nk need not be a multiple of LANES. SPT(add_last) above
-// adds the wavenumbers that are left after the full vectors, with samples in
-// the lanes. Example: 10 wavenumbers in v8f are one vector of 8, and 2 for
-// SPT(add_last). Only in the adaptation rounds do they form one more vector
-// here, because these rounds also need the weight of each sample.
+// The last wavenumbers. nk need not be a multiple of LANES. SPT(add_last)
+// adds the wavenumbers that are left after the full vectors, with samples
+// in the lanes. Example: 10 wavenumbers in v8f are one vector of 8, and 2
+// for SPT(add_last). The adaptation rounds (64 bits only) also need the
+// weight of each sample, so there the last wavenumbers form one more
+// vector here instead.
 //
 // Lanes are wavenumbers. Here lane l holds the wavenumber j + l of the
 // bucket. The numbers of the sample are the same in all lanes (RC). The
@@ -459,17 +478,18 @@ static void SPT(add_last)(
 // out of range for one k counts zero there. A vector of wavenumbers with no
 // lane inside is skipped.
 //
-// The lanes after the last wavenumber. In an adaptation round, the last vector
-// can reach past the last wavenumber. position and P_k
-// repeat the last wavenumber there, and the bucket holds 0 for k^3, k^6 and
-// adapt_w (cudeft_fill_bucket of batch.c clears it). These lanes compute the
-// same finite numbers as the last wavenumber, inside the table and with its
-// mask. So they never make a vector look inside when it is not, and their
-// volume 0 makes them add 0.
+// The lanes after the last wavenumber. In an adaptation round, the last
+// vector can reach past the last wavenumber. position and P_k repeat the
+// last wavenumber there, and the bucket holds 0 for k^3, k^6 and adapt_w
+// (cudeft_fill_bucket of batch.c clears it).
 //
-// Units. In 32 bits the rows hold P/P_UNIT. The integrand f then has
-// nloops + 1 spectra in this unit: two at one loop, three at two loops.
-// unit = P_UNIT^2 or P_UNIT^3 puts the unit back. In 64 bits P_UNIT is 1.
+// These lanes compute the same finite numbers as the last wavenumber,
+// inside the table and with its mask. So they never make a vector look
+// inside when it is not, and their volume 0 makes them add 0.
+//
+// Units. In 32 bits (two loops only) the rows hold P/P_UNIT, and the
+// integrand f has three spectra in this unit; unit = P_UNIT^3 puts it
+// back. In 64 bits P_UNIT is 1, so unit is 1 at one and at two loops.
 //
 // Entries that do not count. An entry outside its region has the kernel 0
 // (entry_P42 and entry_P33 of spt_kernels.h). The first loop over e keeps

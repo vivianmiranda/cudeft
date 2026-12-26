@@ -8,10 +8,13 @@ repository:
 
 The first command builds the package again. On a computer with a GPU, put
 CUDEFT_GPU=ON in front of it: without it the new build has no GPU code, and
-pytest skips the GPU tests. pytest finds every function whose name starts
-with test_ and calls it. A test passes if its function returns, and fails at
-the first assert whose condition is false. tests/README.md explains every
-test, its limit and its data (section The tests, group by group).
+pytest skips the GPU tests.
+
+pytest finds every function whose name starts with test_ and calls it. A
+test passes if its function returns. It fails at the first assert whose
+condition is false, or at an exception that it does not expect.
+tests/README.md explains every test, its limit and its data (section The
+tests, group by group).
 
 How to read this file
 ---------------------
@@ -46,19 +49,40 @@ momenta, so the integral has a statistical error. The requested relative
 error epsrel bounds it. The tests therefore compare numbers in three ways
 (tests/README.md, section How the tests compare numbers):
 
-  - A loop integral and an independent value agree within a few requested
-    errors (assert_reference), or within a fraction of the size of the
-    integral (test_one_loop_against_the_textbook).
-  - A term without an integral, such as the tree level, and an independent
-    value agree up to rounding: 1e-9 of the value in assert_reference, and
-    1e-4 in test_bispectrum_at_tree_level, far above the rounding.
+  - A loop integral and a value of reference.txt, which cudeft computed
+    with a smaller requested error, agree within a few requested errors
+    (assert_reference). A loop integral and an independent quadrature
+    agree within a fraction of the size of the integral
+    (test_one_loop_against_the_textbook).
+  - A term without an integral, such as the tree level, agrees up to
+    rounding: within 1e-9 with its value of reference.txt
+    (assert_reference), and within 1e-4, far above the rounding, with the
+    formula of this file (test_bispectrum_at_tree_level).
   - Two calculations with the same samples give the same bits. The samples
     come from fixed seeds, so every run on the processor computes the same
-    numbers, and a test that passes once passes in every run on the same
-    installation.
+    numbers, and a test on the processor that passes once passes in every
+    run on the same installation.
 
 The linear spectrum of most tests is smooth_spectrum(): a formula, not a
 file, evaluated once on 512 rows evenly spaced in ln k (LOG_K and LOG_P).
+
+Words of the file
+-----------------
+  - epsabs: the allowed absolute error, with epsabs_scale=True (the
+    default) in units of P_lin(k) for p_mm and of |B_tree| for b_mmm. An
+    integral of p_mm is finished when its error is below the larger of
+    epsrel |I| and epsabs P_lin(k); epsabs = 0 leaves epsrel alone.
+  - n_calls: sets the largest number of samples, summed over the
+    replicates: 64 n_calls at one loop and for the bispectrum, 32 n_calls
+    at two loops, but never less than a least limit (source/README.md,
+    section FAQ: Why does n_calls not change a small request?).
+  - Replicate: one of 16 sets of samples. The scatter of their 16
+    estimates gives the error of an integral.
+  - Bucket: up to 64 wavenumbers, within a factor 4 in k, that share their
+    samples (source/README.md, section Buckets of wavenumbers).
+  - Lattice and importance grid: the samples are points of a lattice,
+    which the importance grid moves to where the integrand is large
+    (source/README.md, sections The lattice rule and The importance grid).
 """
 import inspect
 import os
@@ -75,8 +99,9 @@ K_MIN = 1.0e-4  # smallest loop momentum of the engine [h/Mpc]
 # The reference values: 21 values of p_mm and b_mmm, one in each row
 # (tests/README.md, section The reference values reference.txt).
 REFERENCE = os.path.join(os.path.dirname(__file__), "data", "reference.txt")
-# The values of 25 calls at a fixed number of samples (tests/README.md,
-# section The values of fixed samples fixed_samples.txt).
+# The values of 4 calls at a fixed number of samples, one in each of its 25
+# rows (tests/README.md, section The values of fixed samples
+# fixed_samples.txt).
 FIXED_SAMPLES = os.path.join(os.path.dirname(__file__), "data", "fixed_samples.txt")
 # The candidates of the default accuracy, with the chosen ones marked by 1 in
 # the last column (README.md, section How the default accuracy was chosen).
@@ -94,9 +119,14 @@ def smooth_spectrum(nrows=512):
     transfer function T of cold dark matter without baryons of ApJ 304, 15
     (1986). Its variable is q = k/(Gamma h/Mpc), with the shape parameter
     Gamma = 0.2. The spectrum has no baryon oscillations, so the quadrature
-    of one_loop converges fast. The rows run from 1e-5 to 100 h/Mpc, beyond
-    every momentum of the tests, evenly spaced in ln k: with 512 rows the
-    step is ln(1e7)/511 = 0.0315.
+    of one_loop converges fast.
+
+    The rows run from 1e-5 to 100 h/Mpc, evenly spaced in ln k: with 512
+    rows the step is ln(1e7)/511 = 0.0315. They reach beyond every momentum
+    that the checks of the code read in these tests, from 2.5e-5 to about
+    83 h/Mpc. The one-loop bispectrum also reads some open momenta below
+    1e-5 h/Mpc, where the first line of the table continues (the comment of
+    cudeft_check_bispec_request in source/structs.c).
 
     Arguments:
       nrows = number of rows (default 512).
@@ -162,10 +192,13 @@ def one_loop(k, power_of_F2, cutoff=CUTOFF):
 
     The variables are r = q/k and mu, the cosine of the angle between q and
     k. The angle around k gives 2 pi, so d^3q/(2 pi)^3 becomes
-    k^3 r^2 dr dmu/(4 pi^2). The integrand of P22 does not change under
+    k^3 r^2 dr dmu/(4 pi^2).
+
+    The doubling. The integrands of P22 and of quad do not change under
     q <-> k - q, so the region |k - q| > q counts twice. There
     1 - 2 r mu > 0, and mu runs from -1 to mu_max = min(1, 1/(2r)). The
-    factor 2.0*2.0 below is the 2 of P22 times this doubling.
+    factor 2.0*2.0 below is the 2 in front of both integrals times this
+    doubling.
 
     P13 uses the closed form of its angular integral (the review
     arXiv:astro-ph/0112551), where 2 artanh(min(r, 1/r)) is
@@ -174,9 +207,10 @@ def one_loop(k, power_of_F2, cutoff=CUTOFF):
     Quadrature. leggauss(n) returns n nodes in [-1, 1] and their weights. The
     integral over ln r runs from ln(K_MIN/k) to ln(cutoff/k), the momenta of
     the package, in five pieces split at r = 0.1, 0.5, 1 and 2, with 300 nodes
-    each. The splits put the kinks of the integrand at the ends of the
-    pieces: mu_max bends at r = 1/2, and the kernel of P13 has a logarithm at
-    r = 1. dr = r d(ln r) gives the factor r in wr. mu has 200 nodes.
+    each. dr = r d(ln r) gives the factor r in wr. mu has 200 nodes.
+
+    The splits put the kinks of the integrand at the ends of the pieces:
+    mu_max bends at r = 1/2, and the kernel of P13 has a logarithm at r = 1.
 
     Arguments:
       k           = the wavenumber [h/Mpc]. The splits above must lie
@@ -228,17 +262,26 @@ def test_one_loop_against_the_textbook(term, power_of_F2, k):
     The cases are the terms "1" and "quad" at k = 0.05, 0.1 and 0.2 h/Mpc.
     p_mm asks for the relative error 1e-4 on the processor. The limit is
     2e-3 of quad at the same k, for both terms, and quad has the size of
-    P22. P22 + P13 is a small difference of large terms (at k = 0.1 h/Mpc
-    it is about 4% of quad). one_loop computes P22 and P13 separately, so
-    the error of its quadrature follows their size, and a limit relative to
-    the sum would be smaller than that error. A wrong factor or kernel
-    moves the result by much more (tests/README.md, section Agreement
-    within the requested errors).
+    P22.
+
+    Why quad. P22 + P13 is a small difference of large terms (at
+    k = 0.1 h/Mpc it is about 4% of quad). one_loop computes P22 and P13
+    separately, so the error of its quadrature follows their size, and a
+    limit relative to the sum would be smaller than that error. A wrong
+    factor or kernel moves the result by much more (tests/README.md,
+    section Agreement within the requested errors).
+
+    Arguments:
+      term        = "1" or "quad".
+      power_of_F2 = 2 or 1, the matching argument of one_loop.
+      k           = the wavenumber [h/Mpc].
     """
     value = cudeft.p_mm(np.log([k]), LOG_P, LOG_K, CUTOFF, term, epsrel=1.0e-4, epsabs=0.0,
                         device="cpu")
     expected = one_loop(k, power_of_F2)
-    scale = one_loop(k, 1)  # P22 + P13 is a small difference of large terms
+    # The limit follows quad, because P22 + P13 is a small difference of
+    # large terms.
+    scale = one_loop(k, 1)
     assert abs(value[0] - expected) < 2.0e-3*scale
 
 
@@ -308,7 +351,8 @@ def reference_cases(path=REFERENCE):
         if line.startswith("#"):
             continue
         name, term, a, b, c, value, epsrel = line.split()
-        # setdefault creates the list of a new case and appends to it.
+        # setdefault returns the list of the case, after it stores an empty
+        # list for a new case; append adds the row to it.
         cases.setdefault((name, term), []).append((a, b, c, float(value), float(epsrel)))
     return cases
 
@@ -319,9 +363,11 @@ def assert_reference(name, term, rows, epsrel, device):
     The tolerance of an integral (reference epsrel above 0) is
     5 (epsrel + epsrel_ref) |expected|. When both calculations reach their
     allowed errors, the sum of the two bounds the standard error of the
-    difference, so 5 of these sums leave a wide margin. A term without an
-    integral (epsrel_ref 0) must agree within 1e-9 of its value, rounding
-    only.
+    difference, so 5 of these sums leave a wide margin.
+
+    A term without an integral (epsrel_ref 0) must agree within 1e-9 of its
+    value, rounding only. Every row of a case has the same epsrel_ref in
+    reference.txt, so the code reads it from the first row.
 
     Arguments:
       name   = "p_mm" or "b_mmm".
@@ -359,17 +405,24 @@ def test_reference_values(case):
 
     One case is one function and term, such as ("p_mm", "quad"). Its rows
     are computed in one call of p_mm or b_mmm on the processor, with the
-    relative error 2e-3 and epsabs = 0, so that epsrel decides. The
-    reference values were computed with requested errors 10 to 200 times
-    smaller (their column epsrel). assert_reference compares an integral
-    with 5 (epsrel + epsrel_ref) of the value, and a term without an
-    integral with 1e-9 of the value.
+    relative error 2e-3 and epsabs = 0, so that epsrel decides.
+
+    The reference values were computed with requested errors 10 to 200
+    times smaller (their column epsrel). assert_reference compares an
+    integral with 5 (epsrel + epsrel_ref) of the value, and a term without
+    an integral with 1e-9 of the value.
 
     cudeft itself computed the reference values, on the processor
     (tests/README.md, section Known values). So the test detects a change
     of the results, but not an error that was in the code when the values
-    were computed. The two-loop spectrum and the one-loop bispectrum have
-    no test against an independent calculation.
+    were computed.
+
+    The two-loop spectrum, the one-loop bispectrum and the shapes quad1,
+    quad2 and quad3 have no test against an independent calculation;
+    test_bispectrum_at_tree_level checks "0" and "soundspeed" only.
+
+    Arguments:
+      case = (function, term), a key of reference_cases().
     """
     assert_reference(*case, reference_cases()[case], 2.0e-3, "cpu")
 
@@ -387,24 +440,32 @@ def test_values_at_a_fixed_number_of_samples(case):
 
     The limit is 1e-9 of the value, and 1e-6 or 1e-5 at two loops, whose
     kernels lose more digits. The two-loop rows form two buckets
-    (source/README.md, section Buckets of wavenumbers):
-      - the five k up to 0.03 h/Mpc have a cutoff above 250 k
-        (MAX_CUTOFF_F32 of source/batch.c), so every sample is computed in
-        64 bits, with the limit 1e-6;
+    (source/README.md, section Buckets of wavenumbers). The engine chooses
+    the precision of a bucket at its largest k:
+      - the bucket of the five k up to 0.03 h/Mpc has lambda/k above 250
+        even at its largest k (MAX_CUTOFF_F32 of source/batch.c), so every
+        sample is computed in 64 bits, with the limit 1e-6. The test sets
+        the limit per k, which gives the same split here;
       - the nine k from 0.05 h/Mpc use the mixed sum of 32 and 64 bits. Its
         values depend on the rounding of the 32-bit numbers, so their limit
         is 1e-5 (source/README.md, section The mixed 32-bit and 64-bit
         calculation).
-    Five k fill one vector of four 64-bit numbers, and nine k one vector of
-    eight 32-bit numbers. One k is left in each bucket, so the rows test both
-    loops over the wavenumbers, add_block and add_last of
-    source/batch_samples.h.
+    Of the five k, four fill one vector of four 64-bit numbers, and of the
+    nine k, eight fill one vector of eight 32-bit numbers. One k is left in
+    each bucket, so the rows test both loops over the wavenumbers,
+    add_block and add_last of source/batch_samples.h.
 
     The rows of one loop and of the bispectrum have the n_calls 262,147 and
-    524,291, no multiples of 16. A replicate then ends at 4 n_calls points,
-    no multiple of 64, so its last round does not divide into 16 parts of
-    whole vectors of four samples (add_round of source/batch.c), and the
-    last vector of some parts is not full.
+    524,291: 3 above 262,144 and 524,288, the largest n_calls that keep the
+    least limit of samples, so n_calls sets their samples.
+
+    These n_calls are no multiples of 16. A replicate then ends at 4 n_calls
+    points, no multiple of 64, so its last round does not divide into 16
+    parts of whole vectors of four samples (add_round of source/batch.c),
+    and the last vector of some parts is not full.
+
+    Arguments:
+      case = (function, term), a key of reference_cases(FIXED_SAMPLES).
     """
     name, term = case
     rows = reference_cases(FIXED_SAMPLES)[case]
@@ -433,11 +494,20 @@ def test_values_at_a_fixed_number_of_samples(case):
 def test_reference_values_on_the_gpu(case):
     """The GPU reproduces the rows of the four integrals of reference.txt.
 
+    The 4 cases are the terms "1", "quad" and "2" of p_mm and "1" of b_mmm.
     The same calls and limits as test_reference_values, with device="gpu".
     The other terms of b_mmm have no integral and always run on the
-    processor. The GPU adds its sums in an order that changes from run to
-    run, so its last digits change as well, far below the limit. The mark
-    needs_gpu skips the test unless cudeft.has_gpu() is True.
+    processor. The mark needs_gpu skips the test unless cudeft.has_gpu() is
+    True.
+
+    The GPU adds its sums in an order that changes from run to run. The
+    edges of its importance grid then change in their last bits, which can
+    move a sample into another cell, so its results change by more than
+    rounding, but far below the limit (source/cuda/README.md, section
+    Reproducibility).
+
+    Arguments:
+      case = (function, term), one of the four integrals.
     """
     assert_reference(*case, reference_cases()[case], 2.0e-3, "gpu")
 
@@ -456,10 +526,14 @@ def test_reference_values_on_the_gpu(case):
 # buckets of 14, 14 and 3 wavenumbers, and a one-loop b_mmm of two
 # triangles. The request in between, the term "1", has a table of 64 rows,
 # 3 wavenumbers and the cutoff 5 h/Mpc: memory or a value kept from it
-# would change the second A. The program imports this file as a module
-# (PYTHONPATH in run_program) for the table and the cutoff. A crash at the
-# exit of Python gives a return code other than 0, which run_program
-# reports.
+# would change the second A.
+#
+# The program imports this file as a module (PYTHONPATH in run_program) for
+# the table and the cutoff. The import runs the top-level code of this file:
+# it computes LOG_K and LOG_P, reads the data files for the parametrize
+# lines and calls cudeft.has_gpu(), so the process needs pytest as well. A
+# crash at the exit of Python gives a return code other than 0, which
+# run_program reports.
 PROGRAM = """
 import sys
 import numpy as np
@@ -512,8 +586,11 @@ def test_threads_and_repeated_calls(tmp_path):
     of parts and adds the parts in a fixed order (source/README.md, section
     How the bits stay reproducible). In every run, A after the other request
     must equal the first A, and every run must equal the run on one thread.
-    np.array_equal compares every element exactly. tmp_path is a temporary
-    folder that pytest fills in.
+    np.array_equal compares every element exactly.
+
+    Arguments:
+      tmp_path = a temporary folder (pathlib.Path) that pytest makes for
+                 the test.
     """
     runs = [run_program(str(tmp_path/f"{threads}.npz"), threads) for threads in (1, 3, 8)]
     for run in runs:
@@ -529,10 +606,11 @@ def test_order_and_types_of_the_inputs():
     the wavenumbers sorted, ln k of the results and ln P as Python lists,
     and the table of ln k as a new float64 array (astype). p_mm sorts the
     wavenumbers into buckets itself, so the same wavenumbers in another
-    order meet the same samples. Lists and arrays become the same float64
-    copies (_as_1d_f64). The result must own its memory (flags.owndata): it
-    is a copy, not an array of the compiled module. An empty logk_eval
-    gives an empty result.
+    order meet the same samples.
+
+    Lists and arrays become the same float64 copies (_as_1d_f64). The
+    result must own its memory (flags.owndata): it is a copy, not an array
+    of the compiled module. An empty logk_eval gives an empty result.
     """
     k = [0.3, 0.02, 0.1, 0.05]
     value = cudeft.p_mm(np.log(k), LOG_P, LOG_K, CUTOFF, "quad", device="cpu")
@@ -547,10 +625,12 @@ def test_order_and_types_of_the_inputs():
 def test_more_wavenumbers_than_one_bucket_holds():
     """The wavenumbers of the second bucket have the values of their own call.
 
-    A bucket holds at most 64 wavenumbers (CUDEFT_MAX_BATCH_K). The 100
-    wavenumbers here lie within a factor of 2, so the first 64 make one
-    bucket and the last 36 another one. A call with these 36 alone makes the
-    same bucket, with the same samples, so every digit must agree.
+    A bucket holds at most 64 wavenumbers (CUDEFT_MAX_BATCH_K), within a
+    factor 4 in k (BUCKET_DLNK of source/batch.c). The 100 wavenumbers here
+    lie within a factor of 2, so only the limit of 64 splits them: the
+    first 64 make one bucket and the last 36 another one. A call with these
+    36 alone makes the same bucket, with the same samples, so every digit
+    must agree.
     """
     logk = np.log(np.geomspace(0.1, 0.2, 100))
     together = cudeft.p_mm(logk, LOG_P, LOG_K, CUTOFF, "quad", device="cpu")
@@ -561,9 +641,11 @@ def test_more_wavenumbers_than_one_bucket_holds():
 # A program for a new Python process. It imports the packages in the order of
 # its arguments. Then it prints, for each copy of libgomp, the OpenMP library
 # of GCC, that the process has loaded, the number of places that it can use:
-# cores, with OMP_PLACES=cores. /proc/self/maps is the list of the files that
-# Linux has loaded for the process, one in the sixth column of each line.
-# ctypes.CDLL of a loaded file gives access to its functions, and
+# cores, with OMP_PLACES=cores.
+#
+# /proc/self/maps of Linux lists the memory regions of the process, one in
+# each line; the sixth column, where a line has one, is the file of the
+# region. ctypes.CDLL of a loaded file gives access to its functions, and
 # omp_get_num_places is a function of the OpenMP standard.
 PLACES = """
 import ctypes, importlib, sys
@@ -590,9 +672,17 @@ def test_bound_threads_next_to_camb(order):
     OMP_PLACES=cores and OMP_PROC_BIND=close (README.md, section FAQ: How
     does cudeft share the cores with CAMB?). The set of the numbers that
     PLACES prints must equal the set of cudeft alone, so every copy of
-    libgomp must see all cores. pytest skips the test without CAMB, and
-    where os.sched_getaffinity is missing, as on a Mac, which does not bind
-    threads.
+    libgomp must see all cores.
+
+    The test assumes that cudeft uses libgomp, the OpenMP library of GCC,
+    because PLACES reports copies of libgomp only. With another OpenMP
+    library, cudeft alone prints nothing while the libgomp of CAMB still
+    prints its number, so the test fails even if both see every core.
+    pytest skips the test without CAMB, and where os.sched_getaffinity is
+    missing, as on a Mac, which does not bind threads.
+
+    Arguments:
+      order = the names of the packages, in the order of the imports.
     """
     pytest.importorskip("camb")
 
@@ -644,11 +734,19 @@ def test_bound_threads_next_to_camb(order):
 def test_wrong_arguments(changes, message, capfd):
     """A wrong argument gives a ValueError, and its text names the argument.
 
-    Each case changes one or two arguments of a valid call. pytest.raises
-    fails if no ValueError comes. The text must be in the message of the
-    error (Python) or on stderr (C). capfd is an argument that pytest fills
-    in: it collects what the process writes to stdout and stderr, also from
-    C code, which writes there directly and not through Python.
+    Each case changes one or two arguments of a valid call: changes is the
+    dictionary of the new arguments, and message the text that must come.
+    pytest.raises fails if no ValueError comes. The text must be in the
+    message of the error (Python) or on stderr (C).
+
+    capfd is an argument that pytest fills in: it collects what the process
+    writes to stdout and stderr, also from C code, which writes there
+    directly and not through Python.
+
+    Arguments:
+      changes = the arguments that replace those of the valid call.
+      message = the text that the error or stderr must contain.
+      capfd   = the fixture of pytest that collects stdout and stderr.
     """
     arguments = dict(logk_eval=[-2.0], log_plin=LOG_P, log_klin=LOG_K, lambda_=CUTOFF,
                      term="1", device="cpu")
@@ -709,11 +807,16 @@ def test_spectrum_that_climbs_beyond_its_rows(capfd):
     Outside the rows, the straight lines of ln P against ln k continue. The
     table "falls" drops by 100 from ln k = 0 to 1, so its first line gives
     ln P = 971 at the smallest loop momentum, 1e-4 h/Mpc, where P is
-    infinite for a 64-bit number. The table "rises" does the same at large
-    k. Without the check (check_continuation of source/structs.c), the calls
-    return infinite numbers or NaN. Every loop term, and the tree level at
-    sides outside the rows, must raise a ValueError, and stderr must name
-    the first or the last two rows.
+    infinite for a 64-bit number.
+
+    The table "rises" climbs by 50 for each unit of ln k past its last row:
+    ln P = 515 at the cutoff 10 h/Mpc. P is finite there, but a product of
+    two spectra is not. Without the check (check_continuation of
+    source/structs.c), the calls return infinite numbers or NaN.
+
+    Every loop term, and the tree level at sides outside the rows, must
+    raise a ValueError, and stderr must name the first or the last two
+    rows.
 
     The tree level reads the spectrum at the three sides only. The
     equilateral triangle of sides 1.2 h/Mpc lies inside the rows of "falls"
@@ -725,10 +828,15 @@ def test_spectrum_that_climbs_beyond_its_rows(capfd):
     The lowest momentum that the check reads is a quarter of the smallest
     loop momentum, 2.5e-5 h/Mpc (LN_REACH of source/structs.c). There the
     line gives ln P = 49, so the table is valid, and its two-loop term must
-    be finite. The finer table of the code (table_init of source/batch.c)
-    must start just below this momentum: a whole interval lower, at
-    ln k = -50, the line gives ln P = 776, and P is infinite for a 64-bit
-    number.
+    be finite.
+
+    The finer table of the code (table_init of source/batch.c) must start
+    just below this momentum: a whole interval lower, at ln k = -50, the
+    line gives ln P = 776, and P is infinite for a 64-bit number.
+
+    Arguments:
+      capfd = the fixture of pytest that collects stdout and stderr
+              (test_wrong_arguments explains it).
     """
     falls = dict(log_klin=[0.0, 1.0], log_plin=[50.0, -50.0])
     rises = dict(log_klin=[-9.0, -8.0], log_plin=[-50.0, 0.0])
@@ -758,11 +866,12 @@ def test_compiled_module_checks_the_lengths():
 
     p_mm and b_mmm check the lengths in Python. A program that calls the
     compiled module directly passes them by, and the C code would read past
-    the end of a short array. The calls repeat those of p_mm and b_mmm, with
-    log_plin and logk2_eval too short, and the message must give the length
-    (check_length of source/loops_wrapper.cpp). term=1 is the number of the
-    term "1" in the C code (_PMM_TERMS and _BISPEC_TERMS of
-    python/cudeft/__init__.py).
+    the end of a short array.
+
+    The calls repeat those of p_mm and b_mmm, with log_plin and logk2_eval
+    too short, and the message must give the length (check_length of
+    source/loops_wrapper.cpp). term=1 is the number of the term "1" in the
+    C code (_PMM_TERMS and _BISPEC_TERMS of python/cudeft/__init__.py).
     """
     options = dict(log_klin=LOG_K, lambda_=CUTOFF, term=1, epsrel=1.0e-3, epsabs=0.0,
                    epsabs_scale=False, n_calls=100000, device="cpu")
@@ -780,9 +889,15 @@ def test_warning_above_the_allowed_error(capfd):
 
     The first call asks for the relative error 1e-9, which the largest
     number of samples cannot reach, at two wavenumbers of two buckets. Its
-    line names the n_calls of the request, 300000, which is above the least
-    limit of samples of one loop (262144). The second call asks for 1e-3 and
-    must stay silent.
+    line names the n_calls of the request, 300000. An n_calls of 262,144 or
+    less gives the smallest limit of samples at one loop, and the line
+    would name 262144 instead (cudeft_make_rounds of source/batch.c).
+
+    The second call asks for 1e-3 and must stay silent.
+
+    Arguments:
+      capfd = the fixture of pytest that collects stdout and stderr
+              (test_wrong_arguments explains it).
     """
     k = np.log([0.05, 0.4])
     cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, "1", epsrel=1.0e-9, epsabs=0.0, n_calls=300000,
@@ -795,29 +910,39 @@ def test_warning_above_the_allowed_error(capfd):
 
 
 def test_default_number_of_samples():
-    """A call without n_calls uses the default limit of samples of its term.
+    """A call without n_calls uses the default n_calls of its term.
 
-    The defaults are 20,000,000 for the term "2" of p_mm, and 100,000 for
-    "1", "quad" and b_mmm. Each call sets epsabs = 0, so the relative error
-    alone decides when an integral is finished, and asks for an error that
-    the limit of samples decides. A call without n_calls must give the bits
-    of the call with the default, and other bits than a call with another
-    limit:
+    The defaults are n_calls = 20,000,000 for the term "2" of p_mm, a limit
+    of 640 million samples, and 100,000 for "1", "quad" and b_mmm, whose
+    limits are then the least ones (16.8 and 33.6 million samples).
+
+    Each call sets epsabs = 0, so the relative error alone decides when an
+    integral is finished. A call without n_calls must give the bits of the
+    call with the default, and other bits than a call with another n_calls:
       - "2" at k = 0.3 h/Mpc with epsrel = 1e-3: the bits of
         n_calls = 20,000,000, and other bits than n_calls = 1,000,000,
         which stops the integral before its error;
       - "1" and "quad" at k = 0.1 h/Mpc with epsrel = 1e-6, and the
         equilateral triangle of sides 0.1 h/Mpc with epsrel = 1e-5: these
         integrals stop at the limit before their error. They must give the
-        bits of n_calls = 100,000, and other bits than 300,000 and 600,000.
+        bits of n_calls = 100,000, and other bits than 300,000 (one loop)
+        and 600,000 (the triangle).
 
     The least limit. n_calls changes the limit of samples only above
     262,144 at one loop and 524,288 for the bispectrum (source/README.md,
     section FAQ: Why does n_calls not change a small request?). So 300,000
     and 600,000 raise the limit, but every n_calls up to these bounds gives
     the bits of 100,000, and the test cannot tell 100,000 from them.
-    test_defaults_are_the_chosen_settings checks the 100,000 of b_mmm
-    exactly; no test checks the 100,000 of "1" and "quad" exactly.
+
+    The term "2". The goals of the rounds do not depend on n_calls below
+    the limit (cudeft_next_goal of source/batch.c). If "2" reaches its
+    error before the limit of n_calls = 20,000,000, every n_calls that lets
+    it finish gives the same bits, and the test cannot tell 20,000,000 from
+    them either.
+
+    test_defaults_are_the_chosen_settings checks _N_CALLS_2LOOP and the
+    100,000 of b_mmm exactly; no test checks the 100,000 of "1" and "quad"
+    exactly.
     """
     k = np.log([0.3])
 
@@ -886,9 +1011,10 @@ def test_defaults_are_the_chosen_settings():
     That program tests candidates on many cosmologies and writes its choice
     to candidates.txt, the rows whose last column is 1. In a row of p_mm or
     b_mmm, the columns 2 to 4 are epsrel, epsabs and n_calls. The defaults
-    of p_mm and b_mmm must be the numbers of these rows. inspect.signature
-    reads the defaults of a signature. The signature of p_mm has
-    n_calls=None, so the test compares _N_CALLS_2LOOP of
+    of p_mm and b_mmm must be the numbers of these rows.
+
+    inspect.signature reads the defaults of a signature. The signature of
+    p_mm has n_calls=None, so the test compares _N_CALLS_2LOOP of
     python/cudeft/__init__.py, the default of the term "2". The test fails
     if a default changes without a new run of the program. It does not
     check the chosen settings of CAMB.
@@ -915,11 +1041,17 @@ def test_default_accuracy_at_a_zero(capfd):
     The two-loop term of smooth_spectrum() crosses zero near K_ZERO. There a
     relative error is out of reach, and the default epsabs decides. The call
     of the default term "2" on the processor, with the default accuracy and
-    n_calls, must write nothing on stderr, and its value must be
-    small, below 0.01 P_lin(K_ZERO). A second call with epsabs = 1e-12,
-    which leaves only the relative error, must warn about its integral. It
-    also sets n_calls = 1,000,000, so it stops at 32 million samples in
-    place of the 640 million of the default.
+    n_calls, must write nothing on stderr, and its value must be small,
+    below 0.01 P_lin(K_ZERO).
+
+    A second call with epsabs = 1e-12, which leaves only the relative
+    error, must warn about its integral. It also sets n_calls = 1,000,000,
+    so it stops at 32 million samples in place of the 640 million of the
+    default.
+
+    Arguments:
+      capfd = the fixture of pytest that collects stdout and stderr
+              (test_wrong_arguments explains it).
     """
     k = np.log([K_ZERO])
     value = cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, device="cpu")
@@ -934,14 +1066,26 @@ def test_default_accuracy_at_a_zero(capfd):
 def test_squeezed_triangle_on_the_gpu():
     """The GPU agrees with the processor for a triangle with a short side.
 
-    The triangle has k1 = 0.1 and k2 = 1e-3 h/Mpc at the angle 2 rad. With
-    k2 100 times shorter than k1, most samples are hard: the kernels with
-    the short side cancel to a tiny rest, and 32 bits lose all their digits
-    there (source/cuda/README.md, section The hard samples and their list).
-    b_mmm of the term "1", with epsabs = 0 and the other defaults, must
-    agree on both devices within 2e-3 relative. The test fails if the GPU
-    computes the hard samples in 32 bits, which moves the value of this
-    triangle by more than the limit (tests/README.md, section The GPU).
+    The triangle has k1 = 0.1 and k2 = 1e-3 h/Mpc at the angle 2 rad. b_mmm
+    of the term "1", with epsabs = 0 and the other defaults, must agree on
+    both devices within 2e-3 relative.
+
+    The hard samples (source/cuda/README.md, section The hard samples and
+    their list). A GPU that is slow in 64 bits computes the main rounds of
+    the one-loop bispectrum in 32 bits, except the hard samples and the
+    points of the 64-bit correction, which go to 64 bits.
+
+    With k_min and k_max the shortest and the longest side, a sample q is
+    hard if q < 0.015 k_min or q > 45 k_max (HARD_MIN_Q, HARD_MAX_Q),
+    q > 200 k_min (HARD_MAX_Q_SHORT), or a squared length |k_i +- q|^2 lies
+    below 5e-5 max(q^2, k_max^2) (HARD_MIN_SIDE2 of
+    source/cuda/structs_cuda.h). Here k_min = 1e-3 h/Mpc, so every sample
+    with q > 0.2 h/Mpc is hard.
+
+    A change of these limits that moves this triangle by more than 2e-3
+    fails the test; a smaller bias passes unseen. On a GPU that is fast in
+    64 bits, every sample is computed in 64 bits, and the limits play no
+    part.
 
     The two devices use the same points of the lattice, but not the same
     bits: the importance grid of the GPU changes in its last bits from run

@@ -3,8 +3,9 @@
 How to read this module
 -----------------------
 A Cobaya theory block is a class derived from cobaya.theory.Theory. Cobaya
-sets each option of the YAML file, under theory: cudeft_bispectrum, as the
-class attribute of the same name. It then calls the methods of the block:
+sets each option of the YAML file, under theory: cudeft_bispectrum, as an
+attribute of the instance with the same name. It hides the default that
+the class attribute gives. Cobaya then calls the methods of the block:
 
   initialize        once: check the options, build the axes and the
                     producer;
@@ -13,8 +14,9 @@ class attribute of the same name. It then calls the methods of the block:
                     spectrum;
   get_can_provide   when Cobaya builds the model: name the products of
                     this block;
-  calculate         at each point of parameter space: read the provider,
-                    compute the products and store them in the state.
+  calculate         at each new point of parameter space: read the
+                    provider, compute the products and store them in the
+                    state.
 
 The provider is the object through which a block reads the products of
 other blocks. A likelihood reads the table with
@@ -25,9 +27,13 @@ reads the provider, converts the units and calls the producer. The page
 python/cudeft/theory/README.md, called the README below, explains the
 table (sections The tree-level formula and four-dimensional table, and How
 the table is filled) and the products (section Products and CosmoLike 3PCF
-handoff). The products and the table have the names and the layout of the
-block bihalofit of CosmoLike Core, so a likelihood that reads this table
-can take either block.
+handoff).
+
+The products and the table have the names and the layout of the block
+bihalofit of CosmoLike Core with baseline_mode: table. The default of
+bihalofit, baseline_mode: fit, puts fit curves into native in place of
+log_bispectrum. The 3PCF code of CosmoLike evaluates either form, so a
+likelihood that requests matter_bispectrum can take either block.
 
 Units. The provider gives k in 1/Mpc and P in Mpc^3. cudeft works in h/Mpc
 and (Mpc/h)^3, with h = H0/(100 km/s/Mpc). calculate converts once, when
@@ -38,8 +44,9 @@ from one of two routes, the option use_emulator:
   - 0 (CAMB): the sum of Omega_b(z), Omega_cdm(z) and Omega_nu_massive(z)
     of the provider, on the background redshifts.
   - 2 (EMUL2, emulators in place of CAMB): Omega_m(z) = omegam (1 + z)^3
-    (H(0)/H(z))^2, with omegam and H(z) of the provider. The block also
-    reads H0, for h, and omegab and mnu, which it checks but does not use
+    (H(0)/H(z))^2, with omegam and H(z) of the provider. This counts all
+    of omegam as matter that dilutes as (1 + z)^3. The block also reads H0,
+    for h, and omegab and mnu, which it checks but does not use
     (README, FAQ: How do the blocks work with EMUL2 instead of CAMB?).
 
 The growth factor of the mode "factorized" is
@@ -47,9 +54,10 @@ D(z) = sqrt(P_lin(z, k_g)/P_lin(0, k_g)) at k_g = growth_k, so D(0) = 1,
 as in the block bihalofit.
 
 Imports. This module imports its neighbor with `from .model import ...`
-and has no other relative import. It therefore also loads through the link
-cobaya/cobaya/theories/cudeft_bispectrum of Cocoa (README, section Using
-the theory blocks in Cobaya and Cocoa).
+and has no other relative import. It therefore also loads through the
+link cobaya/cobaya/theories/cudeft_bispectrum, which the user adds to
+Cocoa with the command of the README (section Using the theory blocks in
+Cobaya and Cocoa).
 """
 
 from __future__ import annotations
@@ -82,8 +90,8 @@ from .model import (
 # ---------------------------------------------------------------------------
 
 # The rows of P_lin(k, 0) run from 1e-5 to 1e3 h/Mpc. The provider computes
-# P_lin up to kmax_boltzmann, and its interpolator continues it as a power
-# law above.
+# P_lin up to kmax_boltzmann. Its interpolator continues it about as a power
+# law above, and below the first k it computed.
 DEFAULT_BACKGROUND_NZ = 125       # background redshifts, 0 to the last z
 DEFAULT_POWER_NK = 256            # rows of P_lin(k, 0), evenly in ln k
 DEFAULT_POWER_LOG10K_MIN = -5.0   # log10 of the first row, k in h/Mpc
@@ -98,11 +106,13 @@ class cudeft_bispectrum(Theory):
     """Cobaya theory block of the tree-level matter bispectrum.
 
     Each class attribute below is an option of the YAML file, under
-    theory: cudeft_bispectrum (README, the table of the options in the
-    section The tree-level bispectrum block, cudeft_bispectrum). The four
-    axes default to the evenly spaced (49, 193, 97, 33) points of the
-    block bihalofit of CosmoLike Core: z on [0, 3.1], ln r on [-18, 12],
-    ln u on [-24, 0] and v on [0, 1]. An explicit axis, such as
+    theory: cudeft_bispectrum (README, the table of the section
+    Configuration options of The tree-level bispectrum block,
+    cudeft_bispectrum).
+
+    The four axes default to the evenly spaced (49, 193, 97, 33) points of
+    the block bihalofit of CosmoLike Core: z on [0, 3.1], ln r on
+    [-18, 12], ln u on [-24, 0] and v on [0, 1]. An explicit axis, such as
     baseline_z, must be evenly spaced and replaces the count and the range
     of that axis.
     """
@@ -158,10 +168,13 @@ class cudeft_bispectrum(Theory):
              from 0 to 1. Each count must be at least 4.
           3. Build the producer, which checks the four axes.
           4. The background redshifts: background_nz points from 0 to the
-             last z of the table, or background_z. They must start at 0 and
-             reach the last z of the table, and need not be evenly spaced.
+             last z of the table, or background_z. They must start at 0,
+             reach the last z of the table and have at least 4 points
+             (MIN_AXIS_NODES); the interpolator of Cobaya also needs at
+             least four redshifts. They need not be evenly spaced.
           5. The rows of P_lin: power_nk points evenly spaced in log10 k
-             from 1e-5 to 1e3 h/Mpc, or power_k, positive and increasing.
+             from 1e-5 to 1e3 h/Mpc, or power_k, positive, increasing and
+             of at least 4 points.
 
         Side effects: sets baseline_z, baseline_logk, baseline_logu and
         baseline_v to arrays where they were None, and use_emulator,
@@ -363,7 +376,8 @@ class cudeft_bispectrum(Theory):
 
         A likelihood that requests one of these names makes Cobaya run this
         block before the likelihood. get_result(name) of Cobaya then returns
-        state[name] of the last calculate.
+        state[name] of the current state, the one that Cobaya last computed
+        or reused.
 
         Returns:
           list of the two product names.
@@ -378,8 +392,10 @@ class cudeft_bispectrum(Theory):
     ) -> bool:
         """Compute the table of ln B_tree at one point of parameter space.
 
-        Cobaya calls this method at each point whose inputs it has not
-        computed before. The steps, marked in the code:
+        Cobaya calls this method when the inputs of a point match none of
+        the few states that it keeps (check_cache_and_compute of
+        cobaya/theory.py, 3 states by default). The steps, marked in the
+        code:
           1. h, from H(z = 0) of the provider (CAMB) or from the parameter
              H0 (EMUL2), and H(z) on the background redshifts for EMUL2.
           2. P_lin(k, 0) on the rows power_k, and P_lin(k, z) on the
@@ -408,6 +424,10 @@ class cudeft_bispectrum(Theory):
           ValueError if a product of the provider is not finite, not
           positive or of a wrong shape, if growth_k lies outside the range
           of k of the interpolator, or if the producer refuses an input.
+          check_cache_and_compute of cobaya/theory.py catches this error:
+          Cobaya then gives the point a likelihood of zero, goes on, and
+          writes the message only at the level debug. With the option
+          stop_at_error: True of the block, Cobaya stops with the error.
         """
         # --- 1. h, AND H(z) FOR EMUL2 ---
         # get_Hubble returns H(z) in km/s/Mpc; little_h = H(0)/100.
@@ -450,9 +470,10 @@ class cudeft_bispectrum(Theory):
         # P_h = h^3 P_phys [(Mpc/h)^3]. get_Pk_interpolator of Cobaya returns
         # an interpolator of P(z, k) in 1/Mpc and Mpc^3, valid from
         # extrap_kmin to extrap_kmax. Beyond the k that the provider
-        # computed, it continues ln P linearly in ln k, a power law. Its
-        # method P(z, k) gives [nk] for one z, and [len(z), len(k)] for an
-        # array of z.
+        # computed, at both ends, it continues ln P about linearly in ln k, a
+        # power law: its cubic spline passes through two extra points on the
+        # line of the two outer computed points. Its method P(z, k) gives
+        # [nk] for one z, and [len(z), len(k)] for an array of z.
         physical_k = little_h * self._power_k
         extrap_kmin = float(physical_k[0])
         extrap_kmax = max(

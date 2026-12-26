@@ -19,8 +19,9 @@
 // samples in 32 bits. Its 32-bit stages read 32-bit copies of the bucket,
 // the triangle, the grid and the spectrum (gpu_bucket, triangle_float,
 // grid_float, spectrum_float). The processor makes these copies
-// (complete_bucket, make_triangle_float, make_grid_float, open_state), so no
-// thread of the GPU converts an input number.
+// (complete_bucket, make_triangle_float, make_grid_float, and
+// make_spectrum_rows with open_state for the spectrum), so no thread of the
+// GPU converts an input number.
 //
 // THE STRUCTS
 //
@@ -59,8 +60,9 @@
 // A mask has one bit for each lane: bit l stands for lane l, the thread l of
 // a warp. On the GPU a lane is a thread of a warp, numbered 0 ... 31; on the
 // processor (structs.h) it is one number of a vector. The functions of
-// CUDA that end in _sync, such as __shfl_down_sync, exchange numbers among
-// the lanes of their mask, and every lane of the mask must call them.
+// CUDA that end in _sync, such as __shfl_down_sync, exchange or combine
+// numbers among the lanes of their mask, and every lane of the mask must
+// call them.
 // WHOLE_WARP names all 32 lanes.
 #define THREADS_PER_BLOCK 128          // threads of every block
 #define WARP 32                        // threads of a warp, which execute one
@@ -74,24 +76,26 @@
 // and 512 triangles give 512 x 16 = 8192 rows.
 //
 // The same number sizes the arrays of a group of triangles (triangle_arrays,
-// integral_set). It also keeps the chunks of add_bispectrum_mixed whole:
-// MAX_LISTED/(512 x 16) = 256 points of each slot, a multiple of
-// CORRECTION_STEP.
+// integral_set). It also leaves each chunk of add_bispectrum_mixed (the
+// pieces of a round that fit the list, MAX_LISTED below) at least
+// CORRECTION_STEP points of each slot: MAX_LISTED/(512 x 16) = 256, a
+// multiple of CORRECTION_STEP.
 #define MAX_TRIANGLES 512              // triangles in one launch, which has a
                                        // row of blocks for each slot
 
 // The list of samples for 64 bits. The 32-bit stages append one item of 64
 // bits to the list listed for each sample that needs a 64-bit value:
 //   - a hard sample, whose 32-bit value loses too many digits;
-//   - a correction point, an easy sample whose number is a multiple of
-//     CORRECTION_STEP.
+//   - a correction point, an easy sample (one that is not hard) whose
+//     number is a multiple of CORRECTION_STEP.
 //
 // The list holds every sample of a chunk, even if all of them are hard.
 // add_two_loops_mixed and add_bispectrum_mixed therefore cut a round into
 // chunks of at most MAX_LISTED/(number of replicates or slots) points,
 // rounded down to a multiple of CORRECTION_STEP. Example: at two loops, a
-// chunk has at most 2^21/16 = 131072 points of each replicate. The list
-// takes 2^21 x 8 = 16,777,216 bytes of GPU memory: 16.8 MB with
+// chunk has at most 2^21/16 = 131072 points of each replicate.
+//
+// The list takes 2^21 x 8 = 16,777,216 bytes of GPU memory: 16.8 MB with
 // 1 MB = 10^6 bytes, or exactly 16 MiB with 1 MiB = 2^20 bytes.
 #define MAX_LISTED 2097152u            // length of the list, 2^21
 
@@ -120,26 +124,31 @@
 // Slow in 64 bits. open_state of cuda_batch.cu asks CUDA for the attribute
 // cudaDevAttrSingleToDoublePrecisionPerfRatio: the number of 32-bit
 // operations that the GPU does in the time of one 64-bit operation. A GPU
-// with a ratio of SLOW_DOUBLE_RATIO = 8 or more is slow in 64 bits. It
-// computes the main rounds of two loops and of the bispectrum in the mixed
-// calculation: most samples in 32 bits, the hard samples and a correction in
-// 64 bits. A GPU with a smaller ratio uses 64 bits everywhere.
+// with a ratio of SLOW_DOUBLE_RATIO = 8 or more is slow in 64 bits.
 //
-// The correction. Every CORRECTION_STEP-th point that is easy, computed in
-// both precisions, gives CORRECTION_STEP times its 64-bit minus its 32-bit
-// value. A hard point is listed with its 64-bit value only. This removes the
-// bias of the 32-bit sum (source/README.md, section The mixed 32-bit and
-// 64-bit calculation). The header of cuda_batch.cu (PRECISION) says why the
-// 32-bit sum has a bias, and which stage adds which part.
+// Such a GPU computes the main rounds of two loops and of the bispectrum in
+// the mixed calculation: most samples in 32 bits, the hard samples and a
+// correction in 64 bits. A GPU with a smaller ratio uses 64 bits everywhere.
+//
+// The correction. An easy point whose number is a multiple of
+// CORRECTION_STEP is computed in both precisions. Besides its 32-bit value,
+// it adds CORRECTION_STEP times its 64-bit minus its 32-bit value. A hard
+// point is listed with its 64-bit value only. This removes the bias of the
+// 32-bit sum (source/README.md, section The mixed 32-bit and 64-bit
+// calculation).
+//
+// The header of cuda_batch.cu (PRECISION) says why the 32-bit sum has a
+// bias, and which stage adds which part.
 //
 // When the mixed sum does not pay. A bucket of two loops uses it only if
 // ln(lambda/k_max) <= MAX_LN_CUTOFF_MIXED = ln 250, with lambda the cutoff
 // and k_max the largest k of the bucket. A larger cutoff gives more samples
-// with a loop momentum beyond HARD_MAX_R2 k, which are hard. A bucket also
-// returns to 64 bits for its later rounds if more than MAX_LISTED_PERCENT = 55
-// percent of the samples of its first main round are on the list
-// (integrate_bucket). The bispectrum has neither test: a GPU that is slow in
-// 64 bits mixes in every main round (integrate_triangles).
+// with a loop momentum beyond HARD_MAX_R2 k, which are hard.
+//
+// A bucket also returns to 64 bits for its later rounds if more than
+// MAX_LISTED_PERCENT = 55 percent of the samples of its first main round are
+// on the list (integrate_bucket). The bispectrum has neither test: a GPU
+// that is slow in 64 bits mixes in every main round (integrate_triangles).
 #define SLOW_DOUBLE_RATIO 8            // a GPU with at least this ratio of
                                        // 32-bit to 64-bit speed mixes them
 #define CORRECTION_STEP 64             // one sample in 64 corrects the 32-bit
@@ -149,9 +158,11 @@
 #define MAX_LISTED_PERCENT 55ULL       // largest percentage of listed samples
                                        // in the first round for the mixed sum
 
-// The types of a sample in 32 bits, which make_sample_float and
-// bispectrum_value_float return
-#define SAMPLE_OUTSIDE 0               // no active integral uses the sample
+// The types of a sample in 32 bits. make_sample_float returns all three,
+// bispectrum_value_float only SAMPLE_HARD and SAMPLE_EASY. A thread past the
+// points of the round keeps SAMPLE_OUTSIDE (sum_two_loops_32bit and
+// sum_bispectrum_32bit).
+#define SAMPLE_OUTSIDE 0               // no sample: out of range, or no point
 #define SAMPLE_HARD 1                  // it needs 64 bits
 #define SAMPLE_EASY 2                  // 32 bits are enough
 
@@ -164,9 +175,10 @@
 // value counts CORRECTION_STEP times, and 0 for a hard sample.
 //
 // Example: point idx = 1000 of replicate 3 at two loops is the item
-// (3 << 56) | 1000 = 0x03000000000003E8. Slot 37 (triangle 2, replicate 5)
-// gives (37 << 40) | 1000. A point number must stay below 2^56 or 2^40, and
-// a slot below 2^23: MAX_TRIANGLES x 16 = 8192 slots take 13 bits.
+// (3 << 56) | 1000 = 0x03000000000003E8. Slot 37 = 2 x 16 + 5, replicate 5
+// of active triangle 2 (the triangle active[2]), gives (37 << 40) | 1000. A
+// point number must stay below 2^56 or 2^40, and a slot below 2^23:
+// MAX_TRIANGLES x 16 = 8192 slots take 13 bits.
 #define ITEM_R_SHIFT 56                // first bit of the replicate, two loops
 #define ITEM_SLOT_SHIFT 40             // first bit of the slot, bispectrum
 #define IS_CORRECTION (1ULL << 63)     // the bit of a correction point
@@ -205,17 +217,20 @@
 // terms, such as F_3(k_i, q, -q): a sum of terms of order 1 that cancel to
 // order (k_i/q)^2. At q = 200 k_i that is 2.5e-5, and a 32-bit number, exact
 // to 6e-8, keeps 2 to 3 digits of it. The terms of a short side are small
-// next to those of the other sides, so this is enough. Without this limit,
-// a triangle with a very short side has samples without any correct digit
-// in these terms, and its error falls very slowly.
+// next to those of the other sides, so this is enough.
+//
+// Without this limit, a triangle with a very short side has samples without
+// any correct digit in these terms, and its error falls very slowly.
 #define HARD_MIN_Q 0.015f              // smaller q/(shortest side)
 #define HARD_MAX_Q 45.0f               // larger q/(longest side)
 #define HARD_MAX_Q_SHORT 200.0f        // larger q/(shortest side)
 #define HARD_MIN_SIDE2 5e-5f           // a smaller |k_i +- q|^2, in units of
                                        // max(q^2, longest side^2)
 
-// The rules between these numbers that the stages rely on. static_assert
-// stops the compiler if a change breaks one of them.
+// Three of the rules between these numbers that the stages rely on.
+// static_assert stops the compiler if a change breaks one of them. The rule
+// CUDEFT_MAX_BATCH_K <= THREADS_PER_BLOCK of add_block (structs.h) has no
+// static_assert here.
 static_assert(4 == WARPS_PER_BLOCK, "add_block adds the sums of 4 warps");
 static_assert(MAX_TRIANGLES*CUDEFT_NREP <= 65535,
               "a launch has at most 65535 rows of blocks");
@@ -237,23 +252,34 @@ static_assert(MAX_LISTED/(MAX_TRIANGLES*CUDEFT_NREP) >= CORRECTION_STEP,
 // polynomial and exp. So the two constants need not be equal.
 //
 // The margin of the range. make_sample_float drops a sample of two loops
-// only if its ln q lies outside the range by more than RANGE_MARGIN = 1e-4.
-// A dropped sample enters neither the 32-bit sum, nor the list, nor the
-// correction, so the margin must exceed the difference of the 32-bit and
-// the 64-bit ln q = ln k + ln r of one point. Three parts make it:
-//   - the lattice coordinate u. map_point_float keeps the upper 24 bits of
-//     the position, so u differs by up to 2^-25 = 3e-8 below u = 1/2, and by
-//     up to 2^-24 = 6e-8 above, where upper + 0.5 rounds to an integer;
-//   - the stretch. The grid multiplies this by dx/du = 64 x (cell width),
-//     at most 64 for a cell as wide as the axis. The map ln r = lnr_lo + L x
-//     multiplies it by L = ln(lambda/q_min) + ln(k_max/k_min), at most 12.9
-//     for lambda = 10 h/Mpc. Together at most 12.9 x 64 x 6e-8 = 4.9e-5;
-//   - the roundings of the other 32-bit numbers and operations (ln k,
-//     lnr_lo, L, ln q_min, the edges of the grid): about ten, each below
-//     2e-6, together below 1e-5.
-// So at lambda = 10 h/Mpc the margin is about twice the largest difference,
-// and a sample that 64 bits would keep is never dropped in 32 bits. L grows
-// only with ln lambda: lambda = 100 h/Mpc gives L up to 15.2 and 5.8e-5.
+// only if q1 at the largest k of the bucket lies below q_min, or q2 at the
+// smallest k above lambda, by more than RANGE_MARGIN = 1e-4 in ln q. A
+// dropped sample enters neither the 32-bit sum, nor the list, nor the
+// correction. So the 32-bit test must not drop a sample that the 64-bit
+// test of make_sample_double keeps.
+//
+// In exact numbers neither test fires. The bucket has
+// lnr_lo = ln q_min - ln k_max and lnr_lo + L = ln lambda - ln k_min
+// (cudeft_fill_bucket), and x lies in [0, 1]. Only rounding can make a test
+// fire, at x near 0 or 1. The 64-bit test, which has no margin, can fire
+// there; the 32-bit test cannot, as follows.
+//
+// In 32 bits. map_point_float keeps x in [0, 1], and rounding is monotonic:
+// a larger exact result never rounds to a smaller float. So the 32-bit ln q1
+// of a point is never below the 32-bit ln q1 at x = 0, and its ln q2 never
+// above the 32-bit ln q2 at x = 1.
+//
+// At these ends at most seven roundings enter: ln k, lnr_lo, L, fmaf, the
+// sum, ln q_min or ln lambda, and the margin (at x = 0, L and fmaf drop out).
+// Each is at most 2^-24 = 6e-8 of a number of size at most 100, because the
+// checks bound |ln k| and ln lambda by 50: 4.2e-5 in all, below the margin
+// for every request that the checks accept.
+//
+// Why the ends. At an inner point the 32-bit and the 64-bit ln q differ by
+// about 3.8e-6 L (u by up to 2^-24, stretched by dx/du <= 64 and by L): up
+// to 2.3e-4 for the largest L, 60.6, more than the margin. This difference
+// matters only for the test at each k of sample_value_float, which has no
+// margin.
 #define PI_FLOAT 3.14159265358979323846f  // pi as a float
 #define MAX_HORNER 0.10                // |u| up to which exp(u) is a polynomial
 #define RANGE_MARGIN 1e-4f             // margin of ln q in 32 bits
@@ -349,14 +375,18 @@ typedef cudeft_triangle triangle_double;  // its name in batch_stages.h, where
 // multiplied by one number. The 32-bit stages therefore measure all
 // momenta in units of the side k1, so that k1 = 1 and the squares stay near
 // 1. Only the spectra and the volume need the momenta in h/Mpc: inv_k1
-// converts q to q/k1, and lnk1 converts ln(q/k1) back to ln q.
+// converts q to q/k1, and lnk1 converts the logarithm of an open momentum
+// in units of k1 back to h/Mpc.
 //
 // Spectra times scale. Each term of the integrand has two spectra besides
-// P(q): of the sides (P1 P2) or of the open momenta (P(|k_i - q|) P3, or
-// P(|k3 - q|) P(|k2 + q|) in B222). Their products can leave the range of a
-// float, which ends near 3.4e38. The 32-bit stages therefore multiply each
-// of these spectra by scale = 1/max(1, P1 + P2 + P3), and the sum of the
-// terms by inv_scale2 = 1/scale^2 at the end.
+// P(q): two sides (P_i P_j in B321b and B411), an open momentum and a side
+// (P(|k_i - q|) P_j in B321a, with j another side), or two open momenta
+// (such as P(|k3 - q|) P(|k2 + q|) in B222).
+//
+// Their products can leave the range of a float, which ends near 3.4e38.
+// The 32-bit stages therefore multiply each of these spectra by
+// scale = 1/max(1, P1 + P2 + P3), and the sum of the terms by
+// inv_scale2 = 1/scale^2 at the end.
 //
 // make_triangle_float of cuda_batch.cu fills the struct from a
 // cudeft_triangle. The members with the names of cudeft_triangle have its

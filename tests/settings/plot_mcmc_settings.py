@@ -5,12 +5,13 @@ points.txt into the folder where it starts. This program reads the two files
 in its own folder, tests/settings (region.FOLDER), and draws, in that
 folder,
 
-  mcmc_region.png    the 95% region: the forecast of LSST Y1 alone and with
-                     the priors of Planck and BBN, and the 100 cosmologies;
+  mcmc_region.png    the planes of the five parameters: the 68% and 95%
+                     contours of LSST Y1 alone and with the priors of
+                     Planck and BBN, and the 100 cosmologies;
   mcmc_choice.png    the largest error and the time of each candidate of
                      p_mm;
-  mcmc_accuracy.png  the largest error of the chosen settings at each
-                     cosmology.
+  mcmc_accuracy.png  the largest error of p_mm with the chosen settings at
+                     each cosmology.
 
 README.md shows the three figures (section How the default accuracy was
 chosen). The program reads the files of its own folder wherever it starts,
@@ -37,9 +38,13 @@ from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 # sys.path when it runs the program.
 import region
 
-# The style of every figure: STIX fonts, and ticks and grid of one kind. The
-# grid lines have the width 0, so none shows. savefig.format applies to a
-# file name without an extension only; the names below end in .png.
+# The style of every figure: STIX fonts for the text and the mathematics.
+# The three lines mathtext.rm, .it and .bf act only with mathtext.fontset
+# 'custom', so here they change nothing. Ticks stand on the bottom and the
+# left only. The grid lines have the width 0, so none shows.
+#
+# savefig.format applies to a file name without an extension only; the
+# names below end in .png.
 matplotlib.rcParams['mathtext.fontset'] = 'stix'
 matplotlib.rcParams['font.family'] = 'STIXGeneral'
 matplotlib.rcParams['mathtext.rm'] = 'Bitstream Vera Sans'
@@ -186,8 +191,9 @@ def draw_region(points):
 
     A grid of 4 x 4 panels, of which the 10 on and below the diagonal show
     a pair: the panel (row, column) has AXES[column] on the horizontal axis
-    and AXES[row + 1] on the vertical one. The other panels are hidden. Each
-    panel shows the 68% and 95% contours of the plane (PLANE_68 and
+    and AXES[row + 1] on the vertical one. The other panels are hidden.
+
+    Each panel shows the 68% and 95% contours of the plane (PLANE_68 and
     PLANE_95) of the forecast alone as gray areas, those of the posterior
     with the priors as blue lines, and the cosmologies of the 95% region as
     orange triangles. The broad cosmologies are not drawn.
@@ -266,13 +272,15 @@ def draw_choice(points):
     """mcmc_choice.png: error and time of each candidate of p_mm.
 
     One tick for each candidate, in the order of candidates.txt, and a gray
-    band at the chosen one. Top: the largest error of each cosmology
-    (error<i> of points.txt), triangles for the 95% region and circles for
-    the broad cosmologies, with the limit TOLERANCE (dashed); above each
-    candidate, the number of cosmologies of the 95% region with a missed
-    integral. Bottom: the time of the three terms of p_mm for one cosmology
-    of the 95% region (ms<i>), the median as a square and the range as a
-    line.
+    band at the chosen one.
+
+    Top: the largest error of each cosmology (error<i> of points.txt),
+    triangles for the 95% region and circles for the broad cosmologies,
+    with the limit TOLERANCE (dashed); above each candidate, the number of
+    cosmologies of the 95% region with a missed integral.
+
+    Bottom: the time of the three terms of p_mm for one cosmology of the 95%
+    region (ms<i>), the median as a square and the range as a line.
 
     Arguments:
       points = the dictionary of read_points.

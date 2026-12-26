@@ -1,14 +1,16 @@
 """Roman cosmic shear: one- and two-loop EFT fits, scale cuts and S_8.
 
-The script repeats the Roman forecast of Saraivanov, Rubira, Miranda &
-Eifler, arXiv:2603.13031, "Towards the Two-Loop EFTofLSS in Galaxy Lensing
-Surveys". cudeft computes the loop integrals of the matter power spectrum:
-the one-loop term, the two-loop term and the shape of the counterterm
-c_quad. The pip package cosmolike-core computes the shear correlation
-functions, their covariance and the baryon tables; the script needs neither
-Cobaya nor Cocoa. python/examples/roman_eft/README.md explains the method
-and the results; roman_eft_common.py defines the terms of the survey and of
-the Fisher matrix.
+The script repeats the Roman forecast of arXiv:2603.13031, "Towards the
+Two-Loop EFTofLSS in Galaxy Lensing Surveys". cudeft computes the loop
+integrals of the matter power spectrum: the one-loop term, the two-loop term
+and the shape of the counterterm c_quad. The pip package cosmolike-core
+computes the shear correlation functions, their covariance and the baryon
+tables. The script runs on its own, without a sampler framework or a
+likelihood file.
+
+python/examples/roman_eft/README.md explains the method and the results.
+The Terms of roman_eft_common.py define the survey, the Fisher matrix,
+Limber, FKEM, HMCode2020, LCDM and the native model of cosmolike-core.
 
 Terms
 -----
@@ -166,13 +168,19 @@ def _extend_linear_table(k_in: np.ndarray, p_in: np.ndarray, k_hi: float = 150.0
 
     cudeft.p_mm needs a table whose rows are evenly spaced in ln k and that
     covers every momentum of its integrals: from 1e-4 h/Mpc up to
-    k + 2 Lambda at two loops. The CAMB table ends earlier. The new table
-    runs from 1e-4 h/Mpc to the larger of k_hi and k_in[-1], with n_rows
-    rows:
+    k + 2 Lambda at two loops. The new table runs from 1e-4 h/Mpc to the
+    larger of k_hi and k_in[-1], with n_rows rows:
       - inside the input range, ln P is interpolated linearly in ln k;
       - outside, ln P continues as a straight line in ln k with the slope
         of the first (or the last) two input points: P continues as a power
         law.
+
+    The default CAMB grid of cosmolike-core spans 10^-4.99 to 100 1/Mpc,
+    that is 10^-4.99/h to 100/h h/Mpc: 1.5e-5 to 151 h/Mpc at h = 0.662.
+    With k_hi = 150 h/Mpc (Lambda = 50 h/Mpc) at the cosmologies of this
+    script, all at h = 0.662, the table therefore ends at k_in[-1], and the
+    function only resamples the input. The power law serves a narrower
+    input or a larger k_hi.
 
     Arguments:
       k_in   = increasing wavenumbers of the input [nk] [h/Mpc].
@@ -237,16 +245,16 @@ def _compute_sigma8_from_pk(k_h: np.ndarray, p_lin0_h: np.ndarray) -> float:
 
 
 def compute_cosmo_eft_bundle(
-    cosmo: dict,
-    camb_settings_obj,
-    ee2_emu,
-    lambda_cutoff: float = 50.0,
-    use_ir_resummation: bool = True,
-    device: str = "auto",
-    cudeft_epsrel: float = 1.0e-3,
-    cudeft_epsabs: float = 5.0e-4,
-    cudeft_ncalls_2l: int = 20_000_000,
-    precomputed_base: dict | None = None,
+    cosmo: dict,                           # cosmology dictionary
+    camb_settings_obj,                     # CambSettings of CAMB
+    ee2_emu,                               # EE2 emulator, or None
+    lambda_cutoff: float = 50.0,           # cutoff Lambda [h/Mpc]
+    use_ir_resummation: bool = True,       # False: no IR resummation
+    device: str = "auto",                  # "auto", "cpu" or "gpu"
+    cudeft_epsrel: float = 1.0e-3,         # relative error of a loop
+    cudeft_epsabs: float = 5.0e-4,         # absolute error of a loop
+    cudeft_ncalls_2l: int = 20_000_000,    # n_calls of the two-loop term
+    precomputed_base: dict | None = None,  # fiducial bundle for A_s points
 ) -> dict:
     """Prepare every spectrum of one cosmology that the forecast needs.
 
@@ -286,8 +294,9 @@ def compute_cosmo_eft_bundle(
                            instead of six.
       device             = "auto", "cpu" or "gpu", for cudeft.p_mm.
       cudeft_epsrel      = allowed relative error of each loop integral.
-      cudeft_epsabs      = allowed absolute error, in units of P_L(k)
-                           (epsabs_scale=True).
+      cudeft_epsabs      = allowed absolute error, in units of the input
+                           spectrum at k (epsabs_scale=True): P_L(k) for
+                           the full loops, P_nw(k) for the no-wiggle loops.
       cudeft_ncalls_2l   = n_calls of the two-loop term. The one-loop and
                            quad terms use 100,000. With the defaults of
                            epsrel, epsabs and n_calls, the accuracy is the
@@ -356,8 +365,8 @@ def compute_cosmo_eft_bundle(
     d_g = (g_raw / (1.0 + z_g)) / (g_raw[0] / (1.0 + z_g[0]))
     d_z = np.interp(z_2d, z_g, d_g)
 
-    # 2. The DMO reference [nz, nk].
-    # Nonlinear reference spectrum: EuclidEmulator2 (or HMCode2020 if ee2_emu is None).
+    # 2. The DMO reference [nz, nk]: EuclidEmulator2, or HMCode2020 if
+    # ee2_emu is None.
     if ee2_emu is not None:
         boost_ee2 = compute_ee2_boost(cosmo, k_2d, z_2d, emulator=ee2_emu)
         p_ee2_zk = p_lin_zk * boost_ee2
@@ -374,7 +383,11 @@ def compute_cosmo_eft_bundle(
     # from 1e-3 to 6 h/Mpc. _interp_loop below carries them onto k_2d. The
     # upper end lies above k_UV/D(z) for every k_UV of the grid at the source
     # redshifts, z <= 4; above k_UV/D(z) the UV completion replaces the EFT
-    # spectrum.
+    # spectrum. The background fit reads the loops up to k_fit(0)/D(z) at
+    # every redshift of the tables, so at high redshift above 6 h/Mpc, where
+    # _interp_loop holds the ratio constant. The fit ties each redshift to
+    # the one below it only, so these redshifts do not change c_EE2 at the
+    # sources.
     k_loop = np.geomspace(1.0e-3, 6.0, 96)
     lnk_loop = np.log(k_loop)
     lnk_2d = np.log(k_2d)
@@ -408,14 +421,18 @@ def compute_cosmo_eft_bundle(
         sigma2_0 = ir_damping_sigma2(k_2d, p_nw0) if use_ir_resummation else 0.0
         # The tables of P_L and P_nw for p_mm. The two-loop integrand reads
         # P_L up to k + 2 Lambda; 2.5 Lambda gives a margin, and 150 h/Mpc is
-        # the least. With Lambda = 50 h/Mpc the table ends at 150 h/Mpc.
+        # the least. With Lambda = 50 h/Mpc, k_table_hi = 150 h/Mpc lies
+        # below the end of the CAMB grid, 100 1/Mpc = 151 h/Mpc at
+        # h = 0.662, so the table ends there and needs no extension. Above
+        # the kmax of CAMB (15 1/Mpc for the setting fisher) the rows hold
+        # the extrapolation of P(k) by CAMB.
         k_table_hi = max(150.0, float(k_loop[-1]) + 2.5 * float(lambda_cutoff))
         log_klin, log_plin_full = _extend_linear_table(k_2d, p_lin0, k_hi=k_table_hi, n_rows=1024)
         _, log_plin_nw = _extend_linear_table(k_2d, p_nw0, k_hi=k_table_hi, n_rows=1024)
 
         # One iteration: one term, from P_L and, with IR resummation, from
         # P_nw. nc is the n_calls of p_mm; epsabs_scale=True measures epsabs
-        # in units of P_L(k).
+        # in units of the spectrum of the table, P_L(k) or P_nw(k).
         loop_full = {}
         loop_nw = {}
         for term in ("1", "quad", "2"):
@@ -456,9 +473,9 @@ def compute_cosmo_eft_bundle(
         linearly in ln P against ln k. A cubic spline in ln k interpolates
         the ratio X/P_L, which is then multiplied by P_L of the tables.
         Outside k_loop:
-          - below 1e-3 h/Mpc, the ratio continues as
-            ratio(k_loop[0]) (k/k_loop[0])^2 for every term, so the loops
-            vanish smoothly as k -> 0;
+          - below 1e-3 h/Mpc, the code continues the ratio as
+            ratio(k_loop[0]) (k/k_loop[0])^2, the same power for every
+            term, so the loops vanish smoothly as k -> 0;
           - above 6 h/Mpc, the ratio keeps its last value.
 
         Arguments:
@@ -472,8 +489,8 @@ def compute_cosmo_eft_bundle(
         ratio_loop = arr_loop / p_lin_on_loop
         in_rng = (k_2d >= k_loop[0]) & (k_2d <= k_loop[-1])
         out[in_rng] = CubicSpline(lnk_loop, ratio_loop)(lnk_2d[in_rng]) * p_lin0[in_rng]
-        # Low-k tail: below k_loop[0] the ratio X/P_L falls as k^2, with the
-        # same power for every term. High-k tail: the last ratio.
+        # Low-k tail: below k_loop[0] the code continues the ratio X/P_L as
+        # k^2, the same power for every term. High-k tail: the last ratio.
         low = k_2d < k_loop[0]
         if np.any(low):
             out[low] = ratio_loop[0] * ((k_2d[low] / k_loop[0]) ** 2) * p_lin0[low]
@@ -489,12 +506,14 @@ def compute_cosmo_eft_bundle(
     p2_f0 = _interp_loop(loop_full["2"])
     p2_n0 = _interp_loop(loop_nw["2"])
 
-    # Redshift-evolved IR-resummed pieces [nz, nk].
-    # 5. Each loop term scales as D(z)^4 (one loop, quad) or D(z)^6 (two
-    # loops), P_nw as D(z)^2, and the damping scale as
-    # Sigma^2(z) = D(z)^2 Sigma^2(0): the Einstein-de Sitter scalings of the
-    # paper. ir_resum_piece then gives each piece X of loop order L in a
-    # model of loop order N the form
+    # 5. The redshift-evolved IR-resummed pieces [nz, nk]. Each loop term
+    # scales as D(z)^4 (one loop, quad) or D(z)^6 (two loops), the
+    # Einstein-de Sitter approximation of the paper. P_nw scales as D(z)^2
+    # and the damping scale as Sigma^2(z) = D(z)^2 Sigma^2(0), as in linear
+    # theory.
+    #
+    # ir_resum_piece then gives each piece X of loop order L in a model of
+    # loop order N the form
     #   X_IR = X_nw + (X - X_nw) e^{-S} sum_{m=0}^{N-L} S^m/m!,
     # with S = k^2 Sigma^2(z) (section IR resummation of
     # python/cudeft/theory/README.md). One-loop model (N = 1): P_L (L = 0)
@@ -590,10 +609,10 @@ def compute_cosmo_eft_bundle(
 
 
 def build_eft_lnp_kz(
-    bundle: dict,
-    loop_order: int,
-    k_uv: float,
-    delta_c_zk: np.ndarray | None = None,
+    bundle: dict,                          # compute_cosmo_eft_bundle
+    loop_order: int,                       # 1 or 2
+    k_uv: float,                           # the cut at z = 0 [h/Mpc]
+    delta_c_zk: np.ndarray | None = None,  # deviation [nz, n_ct], or None
 ) -> np.ndarray:
     """Assemble ln P(k, z) of one EFT model, in the layout of CosmoLike.
 
@@ -659,10 +678,10 @@ def build_eft_lnp_kz(
 
 
 def fit_hydro_spline_shifts(
-    fid_bundle: dict,
-    hydro_ratios: dict[str, np.ndarray],
-    loop_order: int,
-    n_b: int = DEFAULT_SPLINE_NB,
+    fid_bundle: dict,                     # bundle of the fiducial model
+    hydro_ratios: dict[str, np.ndarray],  # {name: S [nz, nk]}
+    loop_order: int,                      # 1 or 2
+    n_b: int = DEFAULT_SPLINE_NB,         # B-splines per counterterm
 ) -> np.ndarray:
     """Fit the counterterm shift of each simulation on the spline coefficients.
 
@@ -736,7 +755,8 @@ def fit_hydro_spline_shifts(
                 k_nl=DEFAULT_K_NL,
             )
         dc_z = c_sim - c_bg  # (nz, n_ct)
-        # Interpolate dc(z) onto the 9 spline nodes and solve B_nodes @ c_B = dc_nodes.
+        # Interpolate dc(z) onto the n_b spline nodes and solve
+        # B_nodes @ c_B = dc_nodes.
         # One iteration: counterterm a; its coefficients fill the slots
         # a n_b to (a + 1) n_b - 1 of c_b_flat.
         c_b_flat = np.zeros(n_ct * n_b, dtype=np.float64)
@@ -771,6 +791,9 @@ def plot_scalecuts_fig5(sc_res: dict, out_path: Path):
       sc_res   = dictionary of compute_uv_ir_scalecuts, with the keys 0.01
                  and 0.05 in theta_uv_plus.
       out_path = file of the figure.
+
+    Returns:
+      None.
     """
     import matplotlib.pyplot as plt
 
@@ -782,6 +805,8 @@ def plot_scalecuts_fig5(sc_res: dict, out_path: Path):
     colors = [cmap(x) for x in np.linspace(0.05, 0.78, ROMAN_NSOURCE)]
     linestyles = ["-", "--", ":", "-.", (0, (5, 2)), (0, (3, 1, 1, 1)), (0, (1, 1)), (0, (3, 2, 1, 2))]
 
+    # One iteration: one panel, one alpha; the inner loop draws one curve
+    # per source bin i, theta_UV of the pair (i, i).
     fig, axes = plt.subplots(2, 1, figsize=(6.5, 5.2), sharex=True, sharey=True)
     for ax, alpha, label in zip(axes, (0.01, 0.05), (r"$\alpha_{0.01}$", r"$\alpha_{0.05}$")):
         th_p = sc_res["theta_uv_plus"][alpha]
@@ -826,6 +851,9 @@ def plot_chi2_fig7(chi2_table: dict, k_uv_grid: np.ndarray, out_path: Path):
                    "2loop_pc5" and "0.50".
       k_uv_grid  = the cuts k_UV [nk_uv] [h/Mpc].
       out_path   = file of the figure.
+
+    Returns:
+      None.
     """
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
@@ -843,6 +871,8 @@ def plot_chi2_fig7(chi2_table: dict, k_uv_grid: np.ndarray, out_path: Path):
     col_2l = "#FF7F0E"
     npc_ls = {0: "--", 1: ":", 5: "-"}
 
+    # One iteration of the two loops: one panel, row alpha and column data
+    # vector; it draws EE2, Linear, and the EFT models with each N_PC.
     for r_idx, (alpha, ylabel, ymax) in enumerate(alphas):
         akey = f"{alpha:.2f}"
         for c_idx, (dkey, dtitle) in enumerate(datasets):
@@ -857,6 +887,9 @@ def plot_chi2_fig7(chi2_table: dict, k_uv_grid: np.ndarray, out_path: Path):
                   color       = line color.
                   ls          = line style.
                   lw          = line width.
+
+                Returns:
+                  None.
                 """
                 xs, ys = [], []
                 for k_uv in k_uv_grid:
@@ -922,6 +955,9 @@ def plot_counterterms_fig2(fid_bundle: dict, out_path: Path):
     Arguments:
       fid_bundle = bundle of the fiducial model (compute_cosmo_eft_bundle).
       out_path   = file of the figure.
+
+    Returns:
+      None.
     """
     import matplotlib.pyplot as plt
 
@@ -942,6 +978,8 @@ def plot_counterterms_fig2(fid_bundle: dict, out_path: Path):
         (r"$\bar{c}_4$", "#8856A7", "-."),
         (r"$\bar{c}_{\rm stoch}$", "#17BECF", (0, (3, 1, 1, 1))),
     )
+    # One iteration: one of the five two-loop coefficients, column idx of
+    # c_bg_2l.
     for idx, (lab, col, ls) in enumerate(styles):
         axes[1].plot(z[mask], fid_bundle["c_bg_2l"][mask, idx], color=col, ls=ls, lw=1.8, label=lab)
     axes[1].set_ylabel(r"$\vec{c}_{\mathrm{EE2}}$", fontsize=13)
@@ -963,6 +1001,9 @@ def main():
     Side effects: writes into --out-dir (and the covariance cache), and
     prints the progress, the counts of the scale cuts, one line per k_UV
     and the noise tests.
+
+    Returns:
+      None.
     """
     # The options:
     #   --device            = where cudeft computes: "auto", "cpu" or "gpu";
@@ -971,7 +1012,9 @@ def main():
     #   --adopt-limber-ss   = 1: Limber shear, as the paper; 0: FKEM below
     #                         lmax_nonlimber;
     #   --lambda-cutoff     = cutoff Lambda of the loops [h/Mpc];
-    #   --no-ir-resummation = no IR resummation;
+    #   --no-ir-resummation = keep the BAO wiggles of every piece undamped
+    #                         (Sigma^2 = 0); a cosmology that calls cudeft
+    #                         then calls it three times instead of six;
     #   --allsims-hdf5      = an HDF5 file with the tables of S, read in
     #                         place of the tables of cosmolike-core;
     #   --cov-cache         = the covariance cache. A relative path is read
@@ -1018,8 +1061,9 @@ def main():
 
     # --- STAGE 2. THE SPECTRA OF THE FIDUCIAL MODEL AND OF THE STENCILS ---
     # The DMO reference: EE2 if euclidemu2 is installed, else the HMCode2020
-    # spectrum of CAMB (ee2_emu = None). camb_cfg is the CAMB part of the
-    # named setting.
+    # spectrum of CAMB (ee2_emu = None). A euclidemu2 without get_boost2
+    # passes the test and then stops the script with AttributeError
+    # (has_euclidemu2). camb_cfg is the CAMB part of the named setting.
     ee2_emu = None
     if has_euclidemu2():
         import euclidemu2 as ee2
@@ -1097,9 +1141,10 @@ def main():
     )
 
     # --- STAGE 3. THE UV-IR SCALE CUTS ---
-    # The cuts come from the EE2 spectrum of the fiducial model, in the
-    # layout [nk, nz] of CosmoLike. The loop prints the number of kept
-    # entries at each k_UV (the lines "Unmasked entries alpha=...").
+    # The cuts come from the EE2 spectrum of the fiducial model (HMCode2020
+    # without euclidemu2), in the layout [nk, nz] of CosmoLike. The loop
+    # prints the number of kept entries at each k_UV (the lines "Unmasked
+    # entries alpha=...").
     print("Computing UV-IR scale cuts (Fig. 5)...", flush=True)
     ln_p_ee2_fid_kz = np.ascontiguousarray(np.log(fid_bundle["p_ee2_zk"]).T, dtype=np.float64)
     sc_res = compute_uv_ir_scalecuts(
@@ -1139,7 +1184,8 @@ def main():
         adopt_limber_ss=args.adopt_limber_ss,
     )
 
-    # Synthetic noiseless data vectors at fiducial cosmology (1080 entries each).
+    # Synthetic noiseless data vectors at fiducial cosmology (1080 entries
+    # each).
     # Dark Matter: P_EE2. BAHAMAS and OWLS-AGN: P_EE2 times S of BAHAMAS-1
     # and of owls_AGN-1. All three at the fiducial nuisance parameters, the
     # defaults of evaluate_xi.
@@ -1192,8 +1238,10 @@ def main():
           - a_1, eta_1 and Delta z_i: five-point stencils at the fiducial
             cosmology, where only the nuisance parameters change;
           - A_s and Omega_m: five-point stencils over stencil_bundles, each
-            point with its own CAMB tables, EE2 spectrum, loops and
-            background counterterms.
+            point with its own CAMB tables, EE2 spectrum and background
+            counterterms. The Omega_m points call cudeft; the A_s points
+            scale the fiducial loops, so cudeft adds no noise to the A_s
+            column.
         The fourth differences of the stencil columns feed the noise test
         of the figure of merit; the m_i columns of d4_mat stay 0.
 
@@ -1217,7 +1265,8 @@ def main():
         # Analytic shear calibration columns.
         jac[:, n_base - ROMAN_NSOURCE:] = shear_calibration_jacobian(m0)
 
-        # IA & photo-z stencils at fixed cosmology.
+        # The stencils of a_1, eta_1 and Delta z_i, at the fiducial
+        # cosmology.
         # One iteration: one nuisance parameter. The four evaluations move
         # it by -2, -1, +1 and +2 steps; the fiducial m0 is the fifth point
         # of the fourth difference.
@@ -1273,10 +1322,14 @@ def main():
         coefficient of B_j(z) in the deviation of counterterm a. The function
         moves each coefficient by +-step_ct, so the counterterm changes by
         +-step_ct B_j(z) on the redshifts of the tables, and takes the
-        central difference at the fiducial model. P_EFT and its UV
-        completion are linear in the coefficients, and so is xi, up to the
-        interpolation of ln P (not P) between the rows of the table of
-        CosmoLike. Two points therefore suffice.
+        central difference at the fiducial model.
+
+        P_EFT and its UV completion are linear in the coefficients, and so
+        is xi, up to the interpolation of ln P (not P) between the rows of
+        the table of CosmoLike. Two points therefore suffice.
+
+        Side effects: installs tables into the engine of main. At the end
+        the engine holds the minus point of the last coefficient.
 
         Arguments:
           loop_order = 1 (one counterterm) or 2 (five counterterms).
@@ -1288,7 +1341,8 @@ def main():
         n_ct = 1 if 1 == loop_order else 5
         n_spl = n_ct * DEFAULT_SPLINE_NB
         jac_ct = np.zeros((1080, n_spl), dtype=np.float64)
-        # The change of each coefficient, a pure number.
+        # The change of each coefficient, a pure number and a choice of this
+        # script.
         step_ct = 1.0e-3
         # One iteration: one coefficient (a, j); dc [nz, n_ct] is its change
         # on the redshifts of the tables.
@@ -1338,7 +1392,9 @@ def main():
 
     # One iteration: one k_UV of the grid. The scan skips k_UV below
     # 0.15 h/Mpc (0.149 lies safely below the grid value 0.15) and a k_UV
-    # where both alphas keep fewer than 12 entries.
+    # where both alphas keep fewer than 12 entries. "Eq. (86)" in the
+    # printed line names the noise test of eq86_fom_diagnostic (its
+    # docstring explains the label).
     print("Scanning k_UV for 1-loop and 2-loop EFT PCA, Eq. (86) check, and Fig. 7 chi^2...", flush=True)
     for ik, k_uv in enumerate(DEFAULT_K_UV_GRID):
         if float(k_uv) < 0.149:
@@ -1350,7 +1406,7 @@ def main():
             continue
 
         t_k = time.perf_counter()
-        # Base cosmology + nuisance Jacobians for 1-loop and 2-loop at this k_UV.
+        # The base Jacobians of the one- and two-loop models at this k_UV.
         # The UV completion depends on k_UV, so the EFT Jacobians are
         # computed again at each one: the 20 base columns and the spline
         # columns J_ct. The default ku=float(k_uv) binds the k_UV of this
@@ -1366,7 +1422,8 @@ def main():
 
         # One iteration: one scale cut (alpha, k_UV). mask [1080] marks the
         # kept entries; cov_cut is their covariance and chol_cut its lower
-        # Cholesky factor. A cut with fewer than 12 kept entries is skipped.
+        # Cholesky factor. A cut with fewer than 12 kept entries is skipped,
+        # a choice of this script.
         for alpha in (0.01, 0.05):
             mask = sc_res["masks"][alpha][ik]
             n_keep = int(np.count_nonzero(mask))
@@ -1389,10 +1446,11 @@ def main():
                 priors are centered on the fiducial values, so they add no
                 term to it. chi^2 is that of the likelihood alone, without
                 the priors. g is the gradient of S_8, nonzero for A_s and
-                Omega_m only (columns 0 and 1). The README section The fit
-                of each model to each data vector gives the formulas. The
-                function reads mask and chol_cut of the current scale cut
-                from the enclosing loop.
+                Omega_m only (columns 0 and 1).
+
+                The README section The fit of each model to each data
+                vector gives the formulas. The function reads mask and
+                chol_cut of the current scale cut from the enclosing loop.
 
                 Arguments:
                   m0_full        = model at the fiducial point [1080].
@@ -1426,10 +1484,10 @@ def main():
 
             # EE2 and Linear models.
             # Each has the 20 base parameters. At k_UV = 0.50 h/Mpc the noise
-            # test of the FoM of (Omega_m, A_s) runs for EE2, once, in the
-            # iteration of the Dark Matter vector: F_like does not depend on
-            # the data. sig_hat is the whitened noise of each stencil column,
-            # 0 for the analytic m_i.
+            # test of the FoM of (Omega_m, A_s) runs for EE2, once per alpha,
+            # in the iteration of the Dark Matter vector: F_like does not
+            # depend on the data. sig_hat is the whitened noise of each
+            # stencil column, 0 for the analytic m_i.
             for mtag, m0_m, jac_m, d4_m in (
                 ("ee2", m0_ee2, jac_ee2, d4_ee2),
                 ("linear", m0_lin, jac_lin, d4_lin),
@@ -1453,7 +1511,8 @@ def main():
                             f_like, base_prior_diag, sig_hat, base_eps, base_names, ("omegam", "As_1e9"),
                         )
 
-            # 1-loop and 2-loop EFT models with PCA counterterms & 5x hydro-sim priors.
+            # The one- and two-loop EFT models, with PC amplitudes and their
+            # priors from the simulations.
             for loop_order, m0_l, jac_b, d4_l, jac_ct, h_shifts in (
                 (1, m0_1l, jac_1l_base, d4_1l, jac_1l_ct, hydro_shifts_1l),
                 (2, m0_2l, jac_2l_base, d4_2l, jac_2l_ct, hydro_shifts_2l),
@@ -1471,15 +1530,18 @@ def main():
                 f_ct = 0.5 * (f_ct + f_ct.T)
                 evals, evecs = np.linalg.eigh(f_ct)
                 order = np.argsort(evals)[::-1]
-                u_pca = evecs[:, order]  # (n_spl, n_spl), descending Fisher eigenvalues
+                # u_pca [n_spl, n_spl]: columns in descending eigenvalue.
+                u_pca = evecs[:, order]
 
-                # Project hydro shifts onto PC basis -> diagonal zero-mean prior with 5x variance.
-                # Row s of gamma_sims is gamma_s = U^T dc^B_s of simulation
-                # s. The prior variance of amplitude i is 5 times the mean of
-                # gamma_{s,i}^2 over the 11 simulations: mean 0, and no
-                # correlations. The floor 1e-12 keeps the precision 1/var
-                # finite if every simulation gives 0. The Jacobian column of
-                # amplitude gamma_i is J_ct u_i.
+                # The prior: the shifts of the simulations on the PCs, a
+                # Gaussian of mean 0, no correlations and five times their
+                # variance. Row s of gamma_sims is gamma_s = U^T dc^B_s of
+                # simulation s, and the prior variance of amplitude i is 5
+                # times the mean of gamma_{s,i}^2 over the 11 simulations.
+                #
+                # The floor 1e-12 keeps the precision 1/var finite if every
+                # simulation gives 0. The Jacobian column of amplitude
+                # gamma_i is J_ct u_i.
                 gamma_sims = h_shifts @ u_pca  # (n_sims, n_spl)
                 var_gamma = np.mean(gamma_sims ** 2, axis=0)
                 prior_var_gamma = np.maximum(5.0 * var_gamma, 1.0e-12)
@@ -1487,8 +1549,10 @@ def main():
 
                 # One iteration: one N_PC. With N_PC = 0 the model has the 20
                 # base parameters; otherwise the first N_PC amplitudes join
-                # them, with their Gaussian priors and step 0 (their columns
-                # are linear, so no stencil noise).
+                # them, with their Gaussian priors and step 0. Step 0 makes
+                # the noise test set a_j = 0 without a measurement: the two
+                # points of a column share the tables, the EE2 spectrum and
+                # the loops, and the model is linear in the coefficients.
                 for npc in NPC_LIST:
                     mtag = f"{loop_order}loop_pc{npc}"
                     if 0 == npc:
@@ -1538,7 +1602,9 @@ def main():
         )
 
     # --- STAGE 7. THE RESULTS ---
-    # The noise tests of the figure of merit at k_UV = 0.50 h/Mpc.
+    # The noise tests of the figure of merit at k_UV = 0.50 h/Mpc. "Eq. (86)"
+    # and "Table 16" in the printed title name the noise test of
+    # eq86_fom_diagnostic (its docstring explains the labels).
     print("\n=== Eq. (86) / Table 16 FoM Convergence at k_UV = 0.50 h/Mpc ===", flush=True)
     for tag, diag in eq86_out.items():
         print(

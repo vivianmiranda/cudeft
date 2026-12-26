@@ -16,21 +16,37 @@
 //   - an argument: CARMA first makes the Python object an array of 64-bit
 //     numbers, which copies a list or an array of another type. It then
 //     lends the memory of this array to the Armadillo vector, without a
-//     copy, if the array owns its memory, can be written and is aligned.
-//     Any other array is copied once more;
-//   - a result: CARMA gives the memory of the Armadillo vector to a new NumPy
-//     array of the shape [n, 1], a column, without a copy. Armadillo keeps a
-//     vector of at most 16 numbers inside the object itself, and such a
-//     small vector is copied.
+//     copy, if the array is aligned and contiguous. CARMA tests the Fortran
+//     order, which for one axis is the same as the C order. CARMA 0.7.0
+//     copies another array only if the array owns its memory and can be
+//     written, and then puts the copy into that array object, which is the
+//     array of the caller if it held 64-bit numbers already. It refuses any
+//     other array, such as the strided view x[::2], with a RuntimeError
+//     (swap_copy_array of CARMA);
+//   - a result: CARMA moves the Armadillo vector to a new vector on the
+//     heap, and makes a NumPy array of the shape [n, 1], a column, that
+//     shows the memory of this vector without a copy. Armadillo keeps a
+//     vector of at most 16 numbers inside the object itself, so the move
+//     copies such a small vector.
 //
-// python/cudeft/__init__.py passes fresh 64-bit copies that own their memory
-// (_as_1d_f64), so CARMA lends every argument.
+// python/cudeft/__init__.py passes fresh 64-bit copies (_as_1d_f64), which
+// are contiguous, aligned and own their memory. CARMA therefore lends every
+// argument of more than 16 numbers, and never refuses or changes one. A
+// shorter argument is copied into the vector itself: CARMA moves the vector
+// that it made into the argument of the call, and Armadillo copies a vector
+// of at most 16 numbers when it moves it.
 //
-// One allocator for both. The memory of a result passes from Armadillo to
-// NumPy, so both libraries must allocate and free it with the same
-// functions. carma.h tells Armadillo to use the functions of NumPy. It must
+// One allocator for both. carma.h tells Armadillo to allocate and free its
+// memory with the functions of NumPy (cnalloc.h of CARMA), so that an
+// Armadillo object can also free memory that NumPy allocated. It must
 // therefore come before the first #include <armadillo> of a file. CARMA
 // stops the compilation with an error if the order is wrong.
+//
+// Who frees a result. The NumPy array of a result does not own its memory.
+// It holds a capsule: a small Python object with the address of the
+// Armadillo vector and a function that deletes it. When the array is
+// freed, the capsule deletes the vector, and Armadillo frees the memory
+// with the free function of NumPy.
 //
 // Results at the exit of Python. While Python exits, the NumPy functions
 // that free this memory are no longer there. A result of more than 16
@@ -59,12 +75,14 @@ namespace cudeft_interface
 // calls the C function of batch.h, and returns the vector of the results.
 // The C code checks the numbers (cudeft_check_pmm_request and
 // cudeft_check_bispec_request of structs.c). These functions check that the
-// vectors that belong together have equal lengths, and Python also checks
-// the names of the terms (python/cudeft/__init__.py).
+// vectors that belong together have equal lengths. Python checks the same
+// lengths before, and also the names of the terms and the shapes of the
+// arrays (python/cudeft/__init__.py).
 //
 // Borrowed inputs. The vectors borrow the memory of the NumPy arrays of
-// p_mm and b_mmm, which are fresh copies of the arrays of the user. The C
-// code only reads them.
+// p_mm and b_mmm, which are fresh copies of the arrays of the user. A
+// vector of at most 16 numbers holds its own copy instead. The C code only
+// reads them.
 //
 // Each vector arrives as a const reference, const arma::Col<double>&. The
 // function reads the vector that pybind11 made for the call, without a
@@ -91,6 +109,8 @@ namespace cudeft_interface
 //     loops_wrapper.cpp);
 //   - the C code refuses the request or fails. It has then written the
 //     reason to stderr, in one line (check_status of loops_wrapper.cpp).
+// Each function can also throw std::bad_alloc if Armadillo has no memory
+// for the vector of the results; pybind11 raises it as a MemoryError.
 //
 // Thread safety: each function releases the Python interpreter lock during
 // the calculation (loops_wrapper.cpp), so other Python threads can run
@@ -107,13 +127,14 @@ namespace cudeft_interface
 //   - CUDEFT_PMM_1LOOP (1): P22 + P13;
 //   - CUDEFT_PMM_2LOOP (2): P15 + P24 + P33a + P33b, which the code names
 //     P51, P42, P33a and P33b;
-//   - CUDEFT_PMM_QUAD (3): P22 with one F_2 replaced by 1, the shape of a
-//     counterterm.
+//   - CUDEFT_PMM_QUAD (3): P22 with one F_2 replaced by 1. Times k^2 and a
+//     free coefficient, it is a counterterm of two loops.
 //
 // Side effects: debug messages with spdlog, shown only after
 // set_log_level_debug (interface.cpp). On stderr, the line of the C code
-// for an error, or one warning line for integrals above their allowed
-// error (cudeft_warn_missed).
+// for an error, and one warning line if integrals are above their allowed
+// error (cudeft_warn_missed). On the GPU, GPU 0 is the current GPU of the
+// calling thread afterwards (cudaSetDevice; batch_gpu.h).
 // Thread safety: see the block above.
 //
 // Parameters:
@@ -156,7 +177,8 @@ arma::Col<double> p_mm_cpp(
 // the two vectors, not the inner angle of the triangle: an equilateral
 // triangle has k2_theta = 2 pi/3.
 //
-// The terms (structs.h; source/README.md, section The bispectrum):
+// The terms (structs.h; source/README.md, sections The bispectrum and
+// Counterterm shapes of the bispectrum):
 //   - CUDEFT_BISPEC_1LOOP (1): the one-loop bispectrum, an integral over one
 //     loop momentum q. The options apply to this term only;
 //   - CUDEFT_BISPEC_0LOOP (0), the tree level, and the counterterm shapes
@@ -167,8 +189,10 @@ arma::Col<double> p_mm_cpp(
 //
 // Side effects: debug messages with spdlog, shown only after
 // set_log_level_debug (interface.cpp). On stderr, the line of the C code
-// for an error, or one warning line for integrals above their allowed
-// error (cudeft_warn_missed).
+// for an error, and one warning line if integrals are above their allowed
+// error (cudeft_warn_missed). On the GPU (the one-loop term only), GPU 0 is
+// the current GPU of the calling thread afterwards (cudaSetDevice;
+// batch_gpu.h).
 // Thread safety: see the block above.
 //
 // Parameters:

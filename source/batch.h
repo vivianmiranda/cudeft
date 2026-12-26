@@ -1,20 +1,20 @@
 // ---------------------------------------------------------------------------
 // batch.h: the functions of batch.c that other files call
 //
-//   cudeft_pmm_batch      the calculations; loops_wrapper.cpp calls them for
-//   cudeft_bispec_batch   Python
+//   cudeft_pmm_batch      the power spectrum, for Python (loops_wrapper.cpp)
+//   cudeft_bispec_batch   the bispectrum, for Python (loops_wrapper.cpp)
 //   cudeft_has_batch_gpu  1 if the GPU can be used
 //
 // The other functions are the parts of the calculation that the GPU code
 // (cuda/cuda_batch.cu) shares with the processor: the lattice, the
-// importance grid, the buckets, the numbers of points of the rounds, and
-// the errors. Both devices therefore take the same lattice and follow the
-// same rules:
+// importance grid, the buckets, the numbers of points of the rounds, the
+// errors, and the warning about missed errors. Both devices therefore take
+// the same lattice and follow the same rules:
 //
 //   cudeft_make_lattice, cudeft_make_uniform_grid, cudeft_refine_axis,
 //   cudeft_make_buckets, cudeft_fill_bucket, cudeft_make_rounds,
-//   cudeft_next_goal, cudeft_replicate_error, cudeft_allowed_error and
-//   cudeft_adapt_weight.
+//   cudeft_next_goal, cudeft_replicate_error, cudeft_allowed_error,
+//   cudeft_adapt_weight and cudeft_warn_missed.
 //
 // structs.h defines the structs and the words, and source/README.md explains
 // the method with equations. Its section The path of one call follows a
@@ -47,7 +47,9 @@ extern "C" {
 // 1 if this build has the GPU code and CUDA finds a GPU, else 0.
 // interface.cpp gives it to Python as has_batch_gpu.
 //
-// Side effects: none. Thread safety: any number of threads.
+// Side effects: in a build with the GPU code, the first call starts CUDA in
+// the process, so a copy made later with fork cannot use the GPU
+// (batch_gpu.h). Thread safety: any number of threads.
 //
 // Parameters: none
 //
@@ -61,9 +63,10 @@ int cudeft_has_batch_gpu(void);  // 1 if a GPU can be used, else 0
 //
 // What it computes. The term "1" (P22 + P13), "quad" (P22 with one F_2
 // replaced by 1) or "2" (P51 + P42 + P33a + P33b) of standard perturbation
-// theory, with every loop momentum at most lambda (source/README.md,
-// sections The power spectrum at one loop and The power spectrum at two
-// loops). The results contain every factor, the volume k^3 or k^6 included.
+// theory, with every loop momentum between q_min = 1e-4 h/Mpc and lambda
+// (source/README.md, sections The power spectrum at one loop and The power
+// spectrum at two loops). The results contain every factor, the volume k^3
+// or k^6 included.
 //
 // The device. "cpu" computes on the processor, with all OpenMP threads.
 // "gpu" computes on the GPU, and fails if there is none. "auto" or NULL
@@ -71,16 +74,23 @@ int cudeft_has_batch_gpu(void);  // 1 if a GPU can be used, else 0
 // number of threads; the GPU does not (batch_gpu.h).
 //
 // The accuracy. Each result stops when its error is allowed, or at the
-// largest number of points (cudeft_options). The function returns no
-// errors. One line on stderr counts the results that did not reach their
-// allowed error (cudeft_warn_missed).
+// largest number of points (cudeft_options). The function does not return
+// the error estimates. One line on stderr counts the results that did not
+// reach their allowed error (cudeft_warn_missed).
 //
 // An empty list. nk = 0 returns CUDEFT_OK after the checks of the request
 // and of the device string, and results is not touched.
 //
-// Side effects: writes results. Nothing is remembered between calls.
+// Side effects: writes results, and one line on stderr if results missed
+// their allowed error (cudeft_warn_missed). The library keeps nothing
+// between calls. The process keeps the OpenMP threads. In a build with the
+// GPU code, a device other than "cpu" starts the CUDA runtime (with nk > 0),
+// and a GPU call leaves GPU 0 as the current GPU of the calling thread. A
+// copy of the process made later with fork can then hang, or cannot use
+// the GPU (README.md, FAQ: What are the known limits?).
+//
 // Thread safety: several threads of the caller may call it at the same
-// time, because the calls share no memory. It starts its own OpenMP threads
+// time, because the calls share no buffers. It starts its own OpenMP threads
 // (add_round in batch.c): do not call it from inside an OpenMP parallel
 // region, where it would run on one thread.
 //
@@ -93,7 +103,8 @@ int cudeft_has_batch_gpu(void);  // 1 if a GPU can be used, else 0
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr for a refused
-//   request, a missing GPU, a failed CUDA call or no memory
+//   request, a missing GPU, a failed CUDA call, no memory, or a table of
+//   the spectrum that would need more than 4e6 rows (processor)
 // ---------------------------------------------------------------------------
 int cudeft_pmm_batch(
     const cudeft_pmm_request* request,  // what to compute
@@ -116,7 +127,10 @@ int cudeft_pmm_batch(
 // terms without an integral accept every valid device string and run on the
 // processor.
 //
-// Side effects: writes results. Nothing is remembered between calls.
+// Side effects: as cudeft_pmm_batch: results, the line of
+// cudeft_warn_missed, and the threads and the CUDA runtime that the
+// process keeps. Only the one-loop term chooses a device, so only it can
+// start the CUDA runtime.
 // Thread safety: as cudeft_pmm_batch. On the GPU the one-loop term runs on
 // the calling thread and starts no OpenMP threads.
 //
@@ -129,7 +143,8 @@ int cudeft_pmm_batch(
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr for a refused
-//   request, a missing GPU, a failed CUDA call or no memory
+//   request, a missing GPU, a failed CUDA call, no memory, or a table of
+//   the spectrum that would need more than 4e6 rows (processor)
 // ---------------------------------------------------------------------------
 int cudeft_bispec_batch(
     const cudeft_bispec_request* request,  // what to compute
@@ -170,7 +185,7 @@ void cudeft_make_lattice(
 
 // ---------------------------------------------------------------------------
 // An importance grid of equal cells on every axis: edge c of every axis is
-// c/64, so each sample keeps its coordinate and has the volume 1.
+// c/64, so each coordinate maps to itself, with the Jacobian dx/du = 1.
 //
 // Side effects: writes grid. Thread safety: any number of threads, each
 // with its own grid.
@@ -258,9 +273,8 @@ int cudeft_make_buckets(            // number of buckets, or -1
 //
 // Parameters:
 //   bucket     - output: the bucket
-//   logk       - ln k of all wavenumbers of the bucket, active or not [the
-//                wavenumbers of the bucket, at least the largest position
-//                in active + 1]
+//   logk       - ln k of all wavenumbers of the bucket, active or not [at
+//                least 1 + the largest number in active]
 //   P_k        - P(k) of the same wavenumbers [(Mpc/h)^3] [as logk]
 //   active     - the positions in logk of the active wavenumbers, in
 //                increasing k [nactive]
@@ -286,12 +300,13 @@ void cudeft_fill_bucket(
 // structs.h; source/README.md, section Rounds).
 //
 // The values, for 2, 3 and 5 variables (one loop, bispectrum, two loops):
-//   - adaptation rounds:          3, 4, 4, of 2048 points each;
-//   - points after the first round: 4096, 8192, 16384;
-//   - largest number of points:   max(n_calls*factor/16, least cap), with
-//                                 factor 64, 64, 32 and least cap 1048576,
-//                                 2097152, 65536;
-//   - seed:                       20261224, 20261225, 20261224.
+//   - adaptation rounds:           3, 4, 4, of 2048 points each;
+//   - points after the first main
+//     round:                       4096, 8192, 16384;
+//   - largest number of points:    max(n_calls*factor/16, least cap), with
+//                                  factor 64, 64, 32 and least cap 1048576,
+//                                  2097152, 65536;
+//   - seed:                        20261224, 20261225, 20261224.
 // All numbers count the points of one replicate.
 //
 // Side effects: none. Thread safety: any number of threads.

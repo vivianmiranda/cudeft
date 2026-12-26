@@ -4,18 +4,22 @@ The package holds two names:
 
   - TreeBispectrumProducer (model.py) computes the table of ln B_tree on
     the triangle coordinates (z, ln r, ln u, v), without Cobaya. It calls
-    cudeft.b_mmm(..., term="0") for most triangles, and a form of the same
-    formula without cancellations for squeezed triangles and extreme
-    wavenumbers (python/cudeft/theory/README.md, section How the table is
-    filled).
+    cudeft.b_mmm(..., term="0") for the triangles that b_mmm computes
+    accurately. A form of the same formula without cancellations computes
+    all others: the squeezed triangles and those with extreme sides
+    (python/cudeft/theory/README.md, section How the table is filled).
+    With the default axes, this second form computes at least three
+    quarters of the table.
   - cudeft_bispectrum (cudeft_bispectrum.py) is the Cobaya theory block.
     The package imports it, and so Cobaya, only when a program first asks
     for the name (__getattr__ below). A program without Cobaya can
     therefore use the producer.
 
-The imports are relative to this folder. The package therefore also loads
-as cobaya.theories.cudeft_bispectrum, through a link in Cocoa's Cobaya
-(README, section Using the theory blocks in Cobaya and Cocoa).
+This file imports its neighbors with relative imports (.model and
+.cudeft_bispectrum). The package therefore also loads as
+cobaya.theories.cudeft_bispectrum, through a link that the user adds to
+Cocoa's Cobaya (python/cudeft/theory/README.md, section Using the theory
+blocks in Cobaya and Cocoa).
 """
 
 from __future__ import annotations
@@ -45,6 +49,12 @@ def __getattr__(name: str):
     module, because Python binds every imported submodule in its parent.
     The line with globals() puts the class in its place. Later lookups find
     the class at once and do not call this function.
+
+    One exception. A program that first imports the submodule by its full
+    name, cudeft.theory.cudeft_bispectrum.cudeft_bispectrum, binds the name
+    to the module before any lookup. This function then never runs, and
+    the attribute stays the module. Cobaya still finds the class, because
+    get_component_class looks for the class inside a module it finds.
 
     Arguments:
       name = the name of the attribute.

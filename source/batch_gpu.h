@@ -16,9 +16,17 @@
 // Bits. The GPU adds the samples with atomicAdd. atomicAdd lets many GPU
 // threads add to one number without losing an addition, but the order of
 // the additions follows the timing of the threads and changes from run to
-// run. A GPU result therefore changes from run to run, by more than
-// rounding, because the sums also move the importance grid, but by much less
-// than the requested error. The processor gives the same bits every time
+// run.
+//
+// The grid. The weights of the cells of the importance grid are added with
+// atomicAdd as well, first in shared memory and then in GPU memory, and
+// they move the edges of the grid. For the power spectrum the sums of the
+// adaptation rounds also set the weight of each wavenumber in the next
+// round; for the bispectrum they are not read.
+//
+// A GPU result therefore changes from run to run, by more than rounding,
+// because the edges and with them the samples differ, but by much less than
+// the requested error. The processor gives the same bits every time
 // (source/README.md, section How the bits stay reproducible).
 //
 // Streams. A stream is the queue in which the GPU executes copies and
@@ -33,9 +41,11 @@
 // Threads. The library keeps no global state, and each call has its own
 // memory and its own stream on the GPU. So several threads of the caller
 // may call these functions at the same time; the calls share the time and
-// the memory of the GPU. Every call uses GPU 0, the first one that CUDA shows
-// to the program (the environment variable CUDA_VISIBLE_DEVICES chooses it).
-// The CUDA call cudaSetDevice makes GPU 0 the current GPU of the calling
+// the memory of the GPU.
+//
+// One GPU. Every call uses GPU 0, the first one that CUDA shows to the
+// program (the environment variable CUDA_VISIBLE_DEVICES chooses it). The
+// CUDA call cudaSetDevice makes GPU 0 the current GPU of the calling
 // thread: the GPU of its later CUDA calls.
 // ---------------------------------------------------------------------------
 #ifndef CUDEFT_BATCH_GPU_H
@@ -56,7 +66,10 @@ extern "C" {
 // 1 if the CUDA runtime finds at least one GPU, else 0. An error of CUDA
 // counts as no GPU.
 //
-// Side effects: none. Thread safety: any number of threads.
+// Side effects: the first call starts the CUDA runtime in the process. A
+// copy of the process made later with fork cannot use the GPU
+// (source/cuda/README.md, section Limits).
+// Thread safety: any number of threads.
 //
 // Parameters: none
 //
@@ -70,11 +83,13 @@ int cudeft_gpu_available(void);  // 1 if CUDA finds a GPU, else 0
 // GPU: the same term, buckets and rules as cudeft_pmm_batch on the
 // processor.
 //
-// Side effects: writes results. The GPU memory and stream exist only during
-// the call, and nothing is kept between calls. GPU 0 is the current GPU of
-// the calling thread afterwards (cudaSetDevice).
+// Side effects: writes results, and one line on stderr if an integral
+// missed its allowed error (cudeft_warn_missed). The GPU memory and stream
+// exist only during the call, and the library keeps nothing between calls.
+// The CUDA runtime stays started (cudeft_gpu_available), and GPU 0 is the
+// current GPU of the calling thread afterwards (cudaSetDevice).
 // Thread safety: several threads of the caller may call it at the same
-// time, because the calls share no memory.
+// time, because the calls share no buffers.
 //
 // Parameters:
 //   request - what to compute, already checked, with nk >= 1; only read
@@ -97,11 +112,13 @@ int cudeft_gpu_pmm_batch(        // CUDEFT_OK or CUDEFT_ERROR
 // the GPU: the same integral and rules as on the processor. The terms
 // without an integral never come here.
 //
-// Side effects: writes results. The GPU memory and stream exist only during
-// the call, and nothing is kept between calls. GPU 0 is the current GPU of
-// the calling thread afterwards (cudaSetDevice).
+// Side effects: writes results, and one line on stderr if an integral
+// missed its allowed error (cudeft_warn_missed). The GPU memory and stream
+// exist only during the call, and the library keeps nothing between calls.
+// The CUDA runtime stays started (cudeft_gpu_available), and GPU 0 is the
+// current GPU of the calling thread afterwards (cudaSetDevice).
 // Thread safety: several threads of the caller may call it at the same
-// time, because the calls share no memory.
+// time, because the calls share no buffers.
 //
 // Parameters:
 //   request - what to compute, already checked, with ntri >= 1 and the

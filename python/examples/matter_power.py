@@ -51,11 +51,12 @@ the effective field theory (EFT) remove the effect of these momenta, with
 free coefficients that an analysis fits to data (arXiv:1310.0464). The first one
 adds c k^2 P_lin(k, z) with a free constant c.
 
-The boosts of this example contain no counterterm. The term "quad" of p_mm,
-P22 with one F_2 replaced by 1, is a shape of the counterterms, which a
-coefficient multiplies. The example writes it into the tables, D(z)^4 times
-its value at z = 0, but leaves it out of the boosts. The boosts therefore
-need not agree with HMCode2020, and their difference can grow with k.
+The boosts of this example contain no counterterm. The term "quad" of p_mm
+is P22 with one F_2 replaced by 1. Times k^2 and a free coefficient, it is
+a counterterm of two loops. The example writes the term itself into the
+tables, D(z)^4 times its value at z = 0, but leaves it out of the boosts.
+The boosts therefore need not agree with HMCode2020, a model of the
+nonlinear spectrum (see Output), and their difference can grow with k.
 
 How to read this example
 ------------------------
@@ -82,6 +83,9 @@ table for each redshift (z0p5 is z = 0.5). Each row holds 8 numbers:
     boost_2loop  = (P_lin + P_1loop + P_2loop)/P_lin,
     boost_hmcode = P_HMCode2020/P_lin.
 
+P_quad is the term "quad" of p_mm, which source/README.md (section The
+power spectrum at one loop) writes as 2 P_quad.
+
 matter_power.png shows boost_2loop (solid) and boost_hmcode (dashed) at the
 four redshifts, one color for each redshift. The gray line marks the boost
 1, the linear spectrum. HMCode2020 (arXiv:2009.01858) is a model of the
@@ -89,8 +93,8 @@ nonlinear spectrum that was adjusted to simulations.
 
 How to run
 ----------
-Install cudeft with the extra "examples" (CAMB, matplotlib and SciPy), then
-run from this folder:
+Install cudeft with the extra "examples" (CAMB, matplotlib and SciPy).
+Then, from the root of the repository:
 
     cd python/examples
     python matter_power.py
@@ -122,7 +126,7 @@ K_MAX = 0.5                       # largest output wavenumber [h/Mpc]
 POINTS_PER_DECADE = 15            # 2.0 decades * 15 + 1 = 31 wavenumbers
 LAMBDA_CUTOFF = 10.0              # cutoff Lambda: the largest loop
                                   # momentum [h/Mpc]
-OUTPUT_FOLDER = "matter_boost_tables"
+OUTPUT_FOLDER = "matter_boost_tables"  # the tables, in the working folder
 
 
 def main():
@@ -141,7 +145,8 @@ def main():
     """
     # argparse reads the options of the command line. choices refuses any
     # other device with a message, and store_true makes --no-plot a switch:
-    # args.no_plot is True if the option is given.
+    # args.no_plot, with the dash of the option written as an underscore, is
+    # True if the option is given.
     parser = argparse.ArgumentParser(
         description="Compute LSST Y1 matter EFT boost (15 pts/decade, 0.005..0.5 h/Mpc)."
     )
@@ -205,13 +210,16 @@ def main():
     )
 
     # --- 4. EFT LOOP TERMS AT z = 0 (EVALUATED ONCE) ---
-    # The warm-up call. The first call of a process starts the threads of
-    # OpenMP and, on a GPU, creates the CUDA context and loads the GPU code.
-    # This costs time once, which the times printed below should not
-    # contain. One wavenumber at the low accuracy 1e-2 keeps the call short.
-    # n_calls=10000 does not shorten it: at one loop, n_calls changes the
-    # cap of the samples only above 262,144 (README.md, FAQ What are the
-    # known limits?). Its result is not used: the name _ says so.
+    # The warm-up call. On the processor, the first call of a process starts
+    # the threads of OpenMP; on a GPU, it creates the CUDA context and loads
+    # the GPU code. This costs time once, which the times printed below
+    # should not contain. The call computes one wavenumber, the first, of
+    # the one-loop term "1", so it is short. epsrel=1.0e-2 raises only the
+    # relative part of the allowed error, and n_calls=10000 does not change
+    # the cap of the samples: at one loop, n_calls changes it only above
+    # 262,144 (README.md, FAQ What are the known limits?). Neither changes
+    # what the warm-up is for: the threads and the GPU start the same way at
+    # any accuracy. Its result is not used: the name _ says so.
     _ = cudeft.p_mm(
         logk_eval[:1],
         log_plin_z0,

@@ -7,7 +7,8 @@ matter power spectrum that come after the loop integrals of cudeft.p_mm.
 EFTPowerProducer of cudeft_pk/model.py calls them, and so does the Roman
 example (python/examples/roman_eft/roman_eft_pca.py). They depend on no
 survey. The page python/cudeft/theory/README.md, called the theory README
-below, explains each step with equations. Read the sections in order:
+below, explains each step with equations. Read the four parts of this
+module, under the banners 1 to 4, in order:
 
   1. eh_nowiggle, nowiggle_spectrum, ir_damping_sigma2, ir_damping_factor
      and ir_resum_piece: the no-wiggle spectrum and IR resummation (theory
@@ -32,10 +33,12 @@ The terms
   - EFT. The effective field theory of large-scale structure adds
     counterterms to the loops of perturbation theory.
   - Counterterm. A known shape in k, such as k^2 P_lin(k), times a free
-    coefficient. The loops include momenta up to the cutoff, where
-    perturbation theory fails. The counterterms remove the effect of these
-    momenta, and they describe the effect of small-scale physics on large
-    scales. An analysis fits their coefficients to data.
+    coefficient. The cutoff Lambda is a setting (10 h/Mpc by default) far
+    above the scales that the theory describes. The loops include momenta
+    up to Lambda, where perturbation theory fails, and the counterterms
+    absorb this dependence on Lambda. They also describe the effect of
+    small-scale physics on large scales. An analysis fits their
+    coefficients to data.
   - IR and UV. Infrared (IR) means small k, or large scales. Ultraviolet
     (UV) means large k, or small scales.
   - BAO and the no-wiggle spectrum. The baryon acoustic oscillations (BAO)
@@ -51,8 +54,9 @@ The terms
   - B-spline. A polynomial of z on each interval between two knots, nonzero
     on a few neighboring intervals only (bspline_basis).
 
-Units: k in h/Mpc, P in (Mpc/h)^3, distances in Mpc/h. The coefficients of
-the counterterms are pure numbers, with the pivot k_NL = 1 h/Mpc.
+Units: k in h/Mpc, P in (Mpc/h)^3, distances in Mpc/h; only the sound
+horizon s inside eh_nowiggle is in Mpc. The coefficients of the
+counterterms are pure numbers, with the pivot k_NL = 1 h/Mpc.
 """
 
 from __future__ import annotations
@@ -68,8 +72,9 @@ import numpy as np
 #                 k^2 P_1loop at two loops.
 #   c_bar_s_sq  = c_{s,1}^2 + c_{s,2}^2. Both coefficients multiply
 #                 k^2 P_lin at two loops, so the data see only their sum.
-#   c_quad      = c_quad. It multiplies k^2 P_quad. The term "quad" of
-#                 cudeft.p_mm is 2 P_quad.
+#   c_quad      = the coefficient of the counterterm of delta^2, with delta
+#                 the density contrast. It multiplies k^2 P_quad. The term
+#                 "quad" of cudeft.p_mm is 2 P_quad.
 #   c_bar_4     = (c_{s,1}^2)^2 - 2 c_4. It multiplies k^4 P_lin.
 #   c_bar_stoch = the coefficient of the shape k^4 alone. The code uses
 #                 c_stoch = 10^3 c_bar_stoch (Mpc/h)^3, so c_bar_stoch is
@@ -92,7 +97,7 @@ COUNTERTERM_NAMES_2LOOP = (
 DEFAULT_K_NL = 1.0
 
 # The defaults of the damping scale Sigma^2 (ir_damping_sigma2).
-DEFAULT_IR_KS = 0.20     # k_s [h/Mpc]: Sigma^2 integrates over q < k_s
+DEFAULT_IR_KS = 0.20     # k_IR [h/Mpc]: Sigma^2 integrates q < k_IR
 DEFAULT_R_BAO_H = 105.0  # r_BAO [Mpc/h], the scale of the BAO peak
 
 # The default B-splines in redshift (bspline_basis): nine on [0, 4], the
@@ -105,7 +110,9 @@ DEFAULT_SPLINE_ZMAX = 4.0  # last knot, z_max
 
 
 def _require_scipy():
-    """Import the four functions of SciPy that this module uses.
+    """Import the two functions and the two classes of SciPy of this module.
+
+    The functions are dst and idst, the classes BSpline and CubicSpline.
 
     The functions that need SciPy call this helper, so SciPy is imported
     when they run, not at the import of the module: `import cudeft` and
@@ -148,15 +155,25 @@ def eh_nowiggle(
     Gamma_eff(k), with Theta = T_CMB/(2.7 K) and T_CMB = 2.7255 K. The
     shape parameter Gamma_eff falls from Omega_m h at large scales to
     alpha_Gamma Omega_m h below the sound horizon s, because the baryons
-    suppress the growth there. The result is k^n_s T_0(q)^2.
+    suppress the growth there. s is the distance that sound travels in the
+    plasma of photons and baryons before the baryons decouple from the
+    photons. The result is k^n_s T_0(q)^2.
 
     The amplitude has no normalization: nowiggle_spectrum uses only the
     ratio P_lin/P_EH.
 
-    Units. q of the paper takes k in h/Mpc, as here. The fit of s gives Mpc,
-    and the paper writes 0.43 k s in Gamma_eff with k in 1/Mpc. The code
-    multiplies sound_h by k in h/Mpc, so its k*sound_h is (k s)/h with k in
-    1/Mpc.
+    Units. q of the paper takes k in h/Mpc, as here. In Gamma_eff the paper
+    writes 0.43 k s with s in Mpc, so k there is in 1/Mpc. The code
+    multiplies s (sound_h, in Mpc despite its name) by k in h/Mpc, so its
+    k*sound_h is (k s)/h with k in 1/Mpc.
+
+    The effect. The bend of Gamma_eff, at 0.43 k s = 1, lies at
+    k = 1/(0.43 s) in h/Mpc in the code, which is h times the wavenumber of
+    the bend of the paper. With the defaults of nowiggle_spectrum,
+    s = 149.9 Mpc, and the bend is at 0.0155 h/Mpc in place of
+    0.0230 h/Mpc. test_nowiggle_and_ir_damping_behavior of
+    tests/test_roman_eft_helpers.py builds its smooth spectrum with
+    eh_nowiggle itself, so it does not see this factor.
 
     Arguments:
       k_h    = wavenumbers [h/Mpc], positive, any shape.
@@ -275,9 +292,10 @@ def nowiggle_spectrum(
     if np.any(0.0 >= k) or np.any(0.0 >= np.diff(k)) or np.any(0.0 >= p):
         raise ValueError("k_h must be strictly increasing and positive, and pk_h positive.")
 
-    # The range of the transform: just inside the rows of the table, so that
-    # the spline of step 2 does not extrapolate, and at most 1.2 h/Mpc. A
-    # table too short for the cut keeps its wiggles.
+    # The range of the transform: from at least 1e-4 h/Mpc to at most
+    # 1.2 h/Mpc, and just inside the rows of the table, so that the spline
+    # of step 2 does not extrapolate. A table too short for the cut keeps
+    # its wiggles.
     k_lo = max(1.0e-4, float(k[0]) * 1.0001)
     k_hi = min(1.2, float(k[-1]) * 0.9999)
     if k_hi <= k_lo * 2.0:
@@ -361,19 +379,20 @@ def ir_damping_sigma2(
     """Compute Sigma^2(0), the damping scale of the BAO wiggles at z = 0.
 
     Sigma is the typical distance by which the flows of large scales move
-    matter. The integral
+    one point of a pair r_BAO apart relative to the other. The integral
 
       Sigma^2 = 1/(6 pi^2) int_{q_min}^{q_max} dq P_nw(q)
                 [1 - j_0(q r_BAO) + 2 j_2(q r_BAO)]
 
-    takes only the long flows, q < k_s (theory README, section IR
-    resummation). j_0 and j_2 are spherical Bessel functions. At redshift z
+    takes only the long flows, q < k_IR, the argument k_s (theory README,
+    section IR resummation). j_0 and j_2 are spherical Bessel functions.
+    At redshift z
     the scale is Sigma^2(z) = D(z)^2 Sigma^2(0).
 
-    The bracket. A flow much longer than r_BAO moves both points of a pair
-    at the distance r_BAO together, and so does not smear the BAO peak. For
-    x = q r_BAO << 1 the bracket is x^2/6 + 2 x^2/15 = 0.3 x^2, so such
-    flows add little.
+    The bracket. It removes the motion that the two points share. A flow
+    much longer than r_BAO moves both points together, and so does not
+    smear the BAO peak. For x = q r_BAO << 1 the bracket is
+    x^2/6 + 2 x^2/15 = 0.3 x^2, so such flows add little.
 
     Quadrature. numpy.polynomial.legendre.leggauss(n) gives the n nodes u_i
     and weights w_i of Gauss-Legendre quadrature on [-1, 1]: sum_i w_i f(u_i)
@@ -382,13 +401,26 @@ def ir_damping_sigma2(
     dq = q d(ln q) gives the weights w_q [h/Mpc]. Between the rows, P_nw is
     a cubic spline of ln P in ln k.
 
-    Small arguments. At x = 0, sin(x)/x divides by zero, and the closed
-    formula of j_2 subtracts terms of size 3/x^2 that nearly cancel. The
-    code uses the series there: j_0 = 1 - x^2/6 for x <= 1e-5, and
-    j_2 = x^2/15 - x^4/210 for x <= 1e-4. safe_x puts 1 in place of a small
-    x, so that the branch that np.where does not keep divides by no zero.
-    With q >= 1e-4 h/Mpc and r_BAO = 105 Mpc/h, x >= 0.0105, so the series
-    serve only a smaller r_BAO.
+    Small arguments. At x = 0, sin(x)/x divides by zero. The code uses the
+    series j_0 = 1 - x^2/6 for x <= 1e-5, and j_2 = x^2/15 - x^4/210 for
+    x <= 1e-4. safe_x puts 1 in place of a small x, so that the branch that
+    np.where does not keep divides by no zero.
+
+    The accuracy of j_2. These switches avoid the division only. The closed
+    formula of j_2 subtracts terms of size 3/x^2 that cancel to about
+    x^2/15. Its rounding error relative to j_2 is therefore of order
+    45 eps/x^4, with eps = 2.2e-16, and scatters up to about three times
+    that: up to 3e-6 near x = 0.01 and 3e-10 near x = 0.1. At x = 1e-3 it
+    is 0.6 percent, and just above the switch, at x = 1.0001e-4, the
+    formula gives exactly 0.
+
+    The default grid keeps this error harmless. q >= 1e-4 h/Mpc and
+    r_BAO = 105 Mpc/h give x >= 0.0105. There 2 j_2 is 44 percent of the
+    bracket 0.3 x^2, so the bracket has a relative error of about 5e-7 at
+    the first node, and below 7e-7 for any x from 0.0105 to 0.02. These
+    nodes add little to the integral: for a P_nw of the shape of
+    eh_nowiggle, the rounding of j_2 changes Sigma^2 by about 1e-16 of its
+    value.
 
     Edge cases: q_min = max(k_h[0], 1e-4) and q_max = min(k_s, k_h[-1]). If
     q_max <= q_min the result is 0. The result is never below 0.
@@ -397,7 +429,7 @@ def ir_damping_sigma2(
       k_h     = wavenumbers of the table, strictly increasing [h/Mpc] [nk].
       pk_nw   = P_nw at z = 0, positive [(Mpc/h)^3] [nk].
       r_bao_h = r_BAO, the scale of the BAO peak [Mpc/h].
-      k_s     = the largest q of the integral [h/Mpc].
+      k_s     = k_IR, the largest q of the integral [h/Mpc].
       n_q     = the number of nodes of the quadrature.
 
     Returns:
@@ -405,6 +437,9 @@ def ir_damping_sigma2(
 
     Raises:
       ModuleNotFoundError if SciPy is not installed.
+      ValueError from CubicSpline of SciPy if k_h does not strictly
+      increase, or if pk_nw holds a value <= 0, whose logarithm is not
+      finite.
     """
     _, _, _, CubicSpline = _require_scipy()
     k = np.asarray(k_h, dtype=np.float64)
@@ -444,14 +479,14 @@ def ir_damping_factor(
 ) -> np.ndarray:
     """Return D_n, the damping of the wiggles of a piece of loop order L.
 
-      D_n(k, z) = exp(-S) sum_{m=0}^{n} S^m/m!,   S = k^2 Sigma^2(z),
+      D_n(k, z) = exp(-y) sum_{m=0}^{n} y^m/m!,   y = k^2 Sigma^2(z),
 
     with n = N - L, where N is the loop order of the calculation (theory
     README, section IR resummation). The loops up to order N already hold
     the first terms of the series of the damping. The sum takes them out
     of the exponential, so that the damping is not counted twice.
 
-    Example with S = 1: D_0 = 1/e = 0.368, D_1 = 2/e = 0.736 and
+    Example with y = 1: D_0 = 1/e = 0.368, D_1 = 2/e = 0.736 and
     D_2 = 2.5/e = 0.920.
 
     Arguments:
@@ -567,8 +602,9 @@ def bspline_basis(
                p = min(degree, n_b - 1).
 
     Returns:
-      B_j(z_eval[i]) at [i, j], a float64 array [nz, n_b]. With n_b = 1 the
-      single function is 1 on [z_min, z_max].
+      a float64 array [nz, n_b]: column j, counted from 0, holds
+      B_{j+1}(z_eval[i]) in row i, so column 0 is B_1 and column n_b - 1 is
+      B_{n_b}. With n_b = 1 the single function is 1 on [z_min, z_max].
 
     Raises:
       ValueError if z_eval is not 1D, if n_b < 1, or if z_min and z_max are
@@ -611,10 +647,11 @@ def bspline_basis(
         np.full(p + 1, float(z_max), dtype=np.float64),
     ])
 
-    # One iteration: one function B_j, column j of out. BSpline(t, c, p) of
-    # SciPy is the spline sum_i c_i B_i(z) of the knots t, so the unit
-    # vector c = e_j gives B_j alone. extrapolate=False would give NaN
-    # outside [z_min, z_max], but only the redshifts inside reach it.
+    # One iteration: one function, column j of out (B_{j+1} of the
+    # docstring). BSpline(t, c, p) of SciPy is the spline sum_i c_i B_i(z)
+    # of the knots t, so the unit vector c = e_j gives that function alone.
+    # extrapolate=False would give NaN outside [z_min, z_max], but only the
+    # redshifts inside reach it.
     for j in range(n_basis):
         coeff = np.zeros(n_basis, dtype=np.float64)
         coeff[j] = 1.0
@@ -636,11 +673,14 @@ def counterterm_templates(
 ) -> np.ndarray:
     """Return the shapes T_a = dP_EFT/dc_a of the counterterms.
 
-    P_EFT = P_SPT - P_ct is linear in the coefficients c_a, so
-    P_EFT = P_SPT + sum_a c_a T_a. Each shape T_a carries the minus sign of
-    P_ct: a positive coefficient lowers the power where the shape without
-    the sign, such as x^2 P_L, is positive (theory README, section The EFT
-    matter power spectrum and counterterms). With x = k/k_NL:
+    P_EFT = P_SPT - P_ct, with P_SPT the spectrum of standard perturbation
+    theory and P_ct the sum of the counterterms, is linear in the
+    coefficients c_a, so P_EFT = P_SPT + sum_a c_a T_a.
+
+    Each shape T_a carries the minus sign of P_ct: a positive coefficient
+    lowers the power where the shape without the sign, such as x^2 P_L, is
+    positive (theory README, section The EFT matter power spectrum and
+    counterterms). With x = k/k_NL:
 
       one loop, one shape:
         T_0 = -2 pi^2 x^2 P_L
@@ -657,9 +697,10 @@ def counterterm_templates(
     2 int d^3q/(2 pi)^3 F_2(q, k - q) P(q) P(|k - q|). P_quad of the theory
     README is this integral without the factor 2.
 
-    The unit of T_4. P_EFT in (Mpc/h)^3 adds c_bar_stoch T_4, a pure
-    number, so the factor 10^3 of T_4 stands for 10^3 (Mpc/h)^3. The term is
-    pi^4 c_stoch x^4 with c_stoch = 10^3 c_bar_stoch (Mpc/h)^3.
+    The unit of T_4. c_bar_stoch is a pure number and P_EFT is in
+    (Mpc/h)^3, so T_4 carries the unit: its factor 10^3 stands for
+    10^3 (Mpc/h)^3. In P_ct the term is pi^4 c_stoch x^4, with
+    c_stoch = 10^3 c_bar_stoch (Mpc/h)^3.
 
     Arguments:
       k_h           = wavenumbers [h/Mpc] [nk].
@@ -753,6 +794,8 @@ def assemble_eft_pk(
       ValueError if loop_order is not 1 or 2, if a term of two loops is
       None, if a vector of coefficients does not have n_ct entries, or if
       the shape of an array of coefficients does not match p_lin.
+      IndexError if counterterms is a single number, because the code reads
+      its last axis.
     """
     p_l = np.asarray(p_lin, dtype=np.float64)
     p_1 = np.asarray(p_1loop, dtype=np.float64)
@@ -786,7 +829,6 @@ def assemble_eft_pk(
             raise ValueError(
                 f"counterterms shape {c_arr.shape} incompatible with spectrum shape {p_l.shape}."
             )
-        # templates has shape (n_ct, ..., nk); contract axis 0 with c_arr[..., a].
         ct_sum = np.einsum("...a,a...k->...k", c_arr, templates)
     return p_spt + ct_sum
 
@@ -814,20 +856,27 @@ def fit_background_counterterms(
 
     over the wavenumbers k_min_fit <= k_j <= k_c0/D(z_i) (theory README,
     section The background counterterms). MPS stands for matter power
-    spectrum; the name is that of arXiv:2603.13031. A chi-squared is a sum
-    of squared residuals, each divided by its error. Here each residual is
-    divided by P_ref instead, so all relative residuals weigh the same. The
-    second term ties each redshift to the one before it, so that c_bg(z)
-    changes smoothly. The first redshift has no such term.
+    spectrum; the name is that of arXiv:2603.13031. The upper limit grows
+    as 1/D(z), because the wavenumber where perturbation theory fails grows
+    with redshift. The lower limit k_min_fit is a choice of this code: the
+    sum of the paper has no lower limit.
+
+    A chi-squared is a sum of squared residuals, each divided by its error.
+    Here each residual is divided by P_ref instead, so all relative
+    residuals weigh the same.
+
+    The second term ties each redshift to the one before it, so that
+    c_bg(z) changes smoothly. The first redshift has no such term.
 
     A linear problem. P_EFT is linear in c (assemble_eft_pk), so each
-    redshift is a linear least-squares problem. np.linalg.lstsq solves it
-    with a singular value decomposition. It does not form the normal
-    equations, whose condition number is the square of that of the problem.
+    redshift is a linear least-squares problem. The condition number of a
+    matrix, the ratio of its largest to its smallest singular value,
+    measures how much the solution amplifies rounding errors.
+    np.linalg.lstsq solves the problem with a singular value decomposition.
+    It does not form the normal equations, whose condition number is the
+    square of that of the problem.
 
     Edge cases:
-      - The limit k_c0/D(z_i) grows with z, because the scale where
-        perturbation theory fails grows with redshift.
       - A redshift with fewer than n_ct wavenumbers in its range copies
         the coefficients of the redshift before it. At the first redshift
         they stay 0.
@@ -933,24 +982,27 @@ def apply_uv_completion(
     k_h: np.ndarray,                 # increasing wavenumbers [h/Mpc] [nk]
     p_eft_zk: np.ndarray,            # P_EFT [(Mpc/h)^3] [nz, nk]
     p_uv_zk: np.ndarray,             # P_UV, positive [(Mpc/h)^3] [nz, nk]
-    k_uv_z: np.ndarray,              # k_m(z) = k_UV/D(z) [h/Mpc] [nz]
+    k_uv_z: np.ndarray,              # k_match(z) = k_UV/D(z) [h/Mpc] [nz]
 ) -> np.ndarray:
     """Replace P_EFT above k_UV/D(z) by A(z) P_UV, continuous at k_UV/D(z).
 
-    With the matching scale k_m(z) = k_UV/D(z) (theory README, section The
-    UV completion):
+    With the matching scale k_match(z) = k_UV/D(z) (theory README, section
+    The UV completion):
 
-      P(k, z) = P_EFT(k, z)       for k <= k_m(z),
-      P(k, z) = A(z) P_UV(k, z)   for k >  k_m(z),
-      A(z)    = P_EFT(k_m, z)/P_UV(k_m, z).
+      P(k, z) = P_EFT(k, z)       for k <= k_match(z),
+      P(k, z) = A(z) P_UV(k, z)   for k >  k_match(z),
+      A(z)    = P_EFT(k_match, z)/P_UV(k_match, z).
 
-    The factor A makes P continuous at k_m. Between the wavenumbers of the
-    table, P_EFT is interpolated linearly in ln k, and ln P_UV linearly in
-    ln k.
+    The factor A makes P continuous at k_match. A needs both spectra at
+    k_match, which lies between two wavenumbers of the table: P_EFT is
+    interpolated linearly in ln k, and ln P_UV linearly in ln k. P_EFT can
+    be zero or negative (theory README, FAQ: Why can the mode "constant"
+    make P_EFT negative?). The linear interpolation stays defined there,
+    and A is then zero or negative too.
 
     Edge cases, at each redshift:
-      - k_m >= k_h[-1]: the row keeps P_EFT;
-      - k_m <= k_h[0]: the whole row becomes A P_UV, with A at k_h[0].
+      - k_match >= k_h[-1]: the row keeps P_EFT;
+      - k_match <= k_h[0]: the whole row becomes A P_UV, with A at k_h[0].
 
     Arguments:
       k_h      = wavenumbers, strictly increasing [h/Mpc] [nk].
@@ -958,7 +1010,7 @@ def apply_uv_completion(
       p_uv_zk  = P_UV, the nonlinear spectrum that replaces P_EFT,
                  positive because the code takes its logarithm [(Mpc/h)^3]
                  [nz, nk].
-      k_uv_z   = k_m(z) = k_UV/D(z) at each redshift [h/Mpc] [nz].
+      k_uv_z   = k_match(z) = k_UV/D(z) at each redshift [h/Mpc] [nz].
 
     Returns:
       P [(Mpc/h)^3], a new float64 array [nz, nk].

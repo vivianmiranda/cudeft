@@ -11,8 +11,14 @@ results. It computes no integral itself. Read it in this order:
   - b_mmm: one term of the matter bispectrum of many triangles.
   - has_gpu and set_log_level_debug: what this installation can use, and
     more messages.
-  - _as_1d_f64, _term_number and _linear_spectrum: the helpers that check
-    and copy the arguments.
+  - _as_1d_f64, _term_number, _true_or_false and _linear_spectrum: the
+    helpers that check and copy the arguments.
+  - _openmp_cores and _load_compiled_module, at the top of the file: the
+    import of the compiled module with all the cores of the main thread.
+
+The subpackage cudeft.theory holds the theory blocks for Cobaya, a Python
+framework that samples cosmological parameters. They call p_mm and b_mmm
+(python/cudeft/theory/README.md).
 
 The page source/README.md of the repository explains the integrals and the
 method. README.md explains the installation, and python/examples the use.
@@ -41,8 +47,8 @@ The terms that cudeft computes:
 
   p_mm   "1"           the one-loop spectrum, P22 + P13;
          "2"           the two-loop spectrum, P15 + P24 + P33a + P33b;
-         "quad"        P22 with one F_2 replaced by 1, the shape of a
-                       counterterm.
+         "quad"        P22 with one F_2 replaced by 1. Times k^2 and a free
+                       coefficient, it is a counterterm of two loops.
   b_mmm  "0"           the tree level, 2 [F_2(k1, k2) P1 P2 + 2 perms],
                        with P_i = P_lin(k_i);
          "1"           the one-loop bispectrum, B222 + B321a + B321b + B411;
@@ -52,37 +58,45 @@ The terms that cudeft computes:
 
 The docstrings of p_mm and b_mmm give the short formulas, and point to
 source/README.md for the integrals at two loops and the one-loop
-bispectrum. cudeft returns each shape without its coefficient.
+bispectrum. cudeft returns each shape without its coefficient, and the term
+"quad" also without its factor k^2.
 
 Units
 -----
-Every input is a logarithm: ln k with k in h/Mpc, and ln P with P in
-(Mpc/h)^3. The results are in (Mpc/h)^3 for p_mm and in (Mpc/h)^6 for
-the terms "0" and "1" of b_mmm (its shapes have two more powers of k, so
-(Mpc/h)^4), with every factor of the integrals included. They belong to the
-linear spectrum of the call, so to its redshift.
+Every array of wavenumbers and of the spectrum is a logarithm: ln k with k
+in h/Mpc, and ln P with P in (Mpc/h)^3. The cutoff lambda_ is not: it is in
+h/Mpc. The angles k2_theta_eval of b_mmm are in radians. The results are
+in (Mpc/h)^3 for p_mm and in (Mpc/h)^6 for the terms "0" and "1" of b_mmm
+(its shapes have two more powers of k, so (Mpc/h)^4), with every factor of
+the integrals included. They belong to the linear spectrum of the call, so
+to its redshift.
 
 Samples and errors
 ------------------
 The integrals are averages over samples of the loop momenta. The samples are
 the points of a lattice, which fill the space of the momenta more evenly
 than random points. Sixteen copies of the lattice, each moved by its own
-shift, are the replicates. Each replicate gives one estimate of an integral:
-the result is their mean, and their scatter is its error. The number of
-samples grows in rounds until every error is below its allowed error
-(source/README.md, sections Replicates and errors and Rounds).
+shift, are the replicates. Each replicate gives one estimate of an
+integral: the result is their mean, and its error is the standard
+deviation of this mean, the scatter of the replicates divided by
+sqrt(16) = 4. The number of samples grows in rounds until every error is
+below its allowed error (source/README.md, sections Replicates and errors
+and Rounds).
 
-The shifts come from fixed seeds, so a call on the processor gives the same
-bits every time, on any number of threads. The functions return the values
-only, without their errors. One line on stderr counts the integrals that
-reached the largest number of samples before their allowed error.
+The shifts come from fixed seeds, so the same call on the processor gives
+the same bits every time, on any number of threads. The functions return
+the values only, without their errors. One line on stderr, the standard
+error stream of the process, counts the integrals that reached the largest
+number of samples before their allowed error.
 
-Processes. After a call, on the processor or on the GPU, a process that is a
-copy of this one (the start method "fork" of multiprocessing) can wait forever
-in its first call, because the threads of OpenMP do not survive the copy.
-After a call on the GPU, or after has_gpu(), the copy cannot use the GPU
-either. Use the start method "spawn", or make the first call after the
-processes have started.
+Processes. After a call on the processor, a process that is a copy of this
+one (the start method "fork" of multiprocessing) can wait forever in its
+first call on the processor, because the threads of OpenMP, the library
+that runs the loops on several cores, do not survive the copy. After a call
+on the GPU, or after has_gpu(), the copy cannot use the GPU, because CUDA,
+the programming interface of NVIDIA GPUs, does not survive the copy either.
+Use the start method "spawn", or make the first call after the processes
+have started.
 
 Example
 -------
@@ -127,8 +141,9 @@ import numpy as np
 #
 # CPUs. Linux gives each thread a set of CPU numbers on which it may run.
 # os.sched_getaffinity(0) and os.sched_setaffinity(0, cpus) read and change
-# the set of the calling thread. MPI gives each process a part of the CPUs in
-# the same way, and the functions below never add a CPU to this part.
+# the set of the calling thread. MPI, the standard for programs made of many
+# processes, gives each process a part of the CPUs in the same way, and the
+# functions below never add a CPU to this part.
 # ---------------------------------------------------------------------------
 
 
@@ -138,8 +153,10 @@ import numpy as np
 # The pattern, part by part: "/lib"; then "gomp" not followed by "-plugin",
 # or "omp", or "iomp5"; then, if present, a part that starts with "-" or "."
 # and has no "/"; then ".so" and the rest of the name, up to the end ($).
-# It finds /usr/lib/libgomp.so.1, libgomp-e985bcbb.so.1 (the copy in a pip
-# package) and libomp.so, but not libgomp-plugin-nvptx.so.1 or libompl.so.
+# It finds /usr/lib/libgomp.so.1, .../<package>.libs/libgomp-e985bcbb.so.1
+# (the copy in a pip package) and /usr/lib/libomp.so, but not
+# /usr/lib/libgomp-plugin-nvptx.so.1 or /usr/lib/libompl.so. The paths of
+# /proc/self/maps always start with "/".
 _OPENMP_FILE = re.compile(r"/lib(gomp(?!-plugin)|omp|iomp5)([-.][^/]*)?\.so[^/]*$")
 
 
@@ -148,14 +165,20 @@ def _openmp_cores() -> set:
 
     /proc/self/maps lists the files that Linux has loaded for the process, one
     in the sixth column of each line. The OpenMP libraries are libgomp (GCC),
-    libomp (LLVM) and libiomp5 (Intel), with an optional version or number
-    after the name, such as libgomp-e985bcbb.so.1. ctypes.CDLL of a loaded file
-    gives access to its functions. The three functions used here are part of
-    the OpenMP standard.
+    libomp (LLVM) and libiomp5 (Intel), with an optional suffix: a version,
+    as in libgomp.so.1, or the hash that a pip package adds to its copy, as
+    in libgomp-e985bcbb.so.1. ctypes.CDLL of a loaded file gives access to
+    its functions. The three functions used here are part of the OpenMP
+    standard, from its version 4.5.
 
     Returns:
       set of CPU numbers. It is empty if no OpenMP library is loaded, or if
       its threads are not bound.
+
+    Raises:
+      OSError if /proc/self/maps cannot be read or ctypes cannot open a
+      library again, and AttributeError if a library lacks the functions of
+      OpenMP 4.5.
     """
     # Step 1: the paths of the loaded OpenMP libraries. A library has several
     # lines in /proc/self/maps, and the set keeps each path once. A line
@@ -183,8 +206,8 @@ def _openmp_cores() -> set:
 def _load_compiled_module():
     """Import _cudeft while the main thread may use all its cores.
 
-    The text above explains why. macOS has no sets of CPUs for a thread, and
-    does not bind threads, so the module is imported there without this step.
+    The text above explains why. Python has os.sched_getaffinity only on
+    Linux. On macOS and Windows the module is imported without this step.
 
     Returns:
       the compiled module of source/interface.cpp, installed next to this
@@ -193,6 +216,9 @@ def _load_compiled_module():
     Raises:
       ImportError if the compiled module is missing or does not load, for
       example after an installation that failed.
+      OSError or AttributeError from ctypes if a loaded OpenMP library
+      cannot be opened again or lacks the functions of OpenMP 4.5
+      (_openmp_cores).
     """
     # "._cudeft" is a relative name: the module _cudeft inside this package,
     # whose name is __name__.
@@ -224,9 +250,12 @@ _PMM_TERMS = {"1": 1, "2": 2, "quad": 3}
 # at their defaults, the error of the power spectrum and of the bispectrum is
 # below 0.1%, and no integral stops at the largest number of samples, at 100
 # cosmologies of the 95% region of a forecast for the first year of the
-# Legacy Survey of Space and Time (LSST Y1), with priors from Planck and from
+# Legacy Survey of Space and Time (LSST Y1), times two priors: on the
+# amplitude A_s and the tilt n_s of the primordial spectrum, five times
+# wider than the errors of Planck 2018, and on the baryon density, from
 # big-bang nucleosynthesis (README.md, section How the default accuracy was
-# chosen). epsrel, epsabs and the n_calls of b_mmm stand in the signatures.
+# chosen).
+# epsrel, epsabs and the n_calls of b_mmm stand in the signatures.
 #
 # The default n_calls of p_mm depends on the term. Two loops need many more
 # samples than one loop for the same error.
@@ -245,9 +274,10 @@ def has_gpu() -> bool:
 
     CUDA is the programming interface of NVIDIA for its GPUs. The answer
     needs two things: the package was installed with CUDEFT_GPU=ON, which
-    compiles the CUDA code into the module, and CUDA counts at least one GPU
-    at the time of the call. The environment variable
-    CUDA_VISIBLE_DEVICES can hide every GPU and changes the answer.
+    compiles the CUDA code into the module, and CUDA counts at least one
+    GPU. The environment variable CUDA_VISIBLE_DEVICES can hide every GPU.
+    CUDA reads it once, when it starts in the process, and this call can be
+    that start: set the variable before, best before Python starts.
     device="auto" uses the GPU in the same case.
 
     Returns:
@@ -279,9 +309,10 @@ def _as_1d_f64(values, name: str) -> np.ndarray:
 
     The copy owns its memory and stores the numbers in one block, in the
     order of the array (order="C"). The compiled module can then borrow this
-    memory without a further copy (source/loops_wrapper.hpp), and the array
-    of the user never changes. A list, a view or an array of another number
-    type gives the same copy.
+    memory without a further copy if it holds more than 16 numbers
+    (source/loops_wrapper.hpp), and the array of the user never changes.
+    Without the copy, CARMA would refuse a strided view of the user. A list,
+    a view or an array of another number type gives the same copy.
 
     Arguments:
       values = the numbers: a 1D array, a list or another sequence.
@@ -405,8 +436,14 @@ def p_mm(
               power spectrum at two loops).
       "quad"  2 int_q F_2(q, k - q) P(q) P(|k - q|), P22 with one F_2
               replaced by 1. It has no part like P13. In the effective field
-              theory it is the shape of a counterterm, which a free
-              coefficient multiplies. p_mm returns the shape alone.
+              theory, k^2 times this term, with a free coefficient, is a
+              counterterm of two loops. The theory blocks write it as
+              2 pi^2 c_quad (k^2/k_NL^2) P_quad, where P_quad is half this
+              term (equation (7) of source/README.md;
+              python/cudeft/theory/README.md, section The EFT matter power
+              spectrum and counterterms). p_mm returns the term without k^2
+              and without the coefficient, unlike the shapes of b_mmm,
+              which contain their powers of k.
 
     The loop momenta q, q1 and q2 run from 1e-4 h/Mpc to the cutoff
     lambda_. A momentum such as k - q, the argument of a linear spectrum,
@@ -425,6 +462,10 @@ def p_mm(
     factor 4 form a bucket, and one evaluation of the kernels serves every k
     of the bucket (source/README.md, section Buckets of wavenumbers). One
     call with many close wavenumbers is therefore faster than many calls.
+    The price: the value at one k depends on the other wavenumbers of its
+    bucket. Adding or removing a wavenumber can change it by about its
+    error (source/README.md, FAQ Why does a result change a little when
+    other wavenumbers are added?).
 
     The accuracy. The number of samples grows in rounds until the error of
     every integral is below its allowed error
@@ -436,11 +477,12 @@ def p_mm(
     standard deviation of the mean of the 16 replicates (source/README.md,
     section Replicates and errors). The limit, summed over the replicates,
     is the larger of n_calls*64 and 16,777,216 for "1" and "quad", and the
-    larger of n_calls*32 and 1,048,576 for "2" (cudeft_make_rounds of
-    source/batch.c). With the default n_calls, these are 16,777,216 samples
-    for "1" and "quad" and 640 million for "2". An integral that reaches the
-    limit returns the value it has, and one line on stderr counts such
-    integrals of the call.
+    larger of n_calls*32 and 1,048,576 for "2", rounded down to a multiple
+    of 1,024 (64 points of each replicate, for the 32-bit correction;
+    cudeft_make_rounds and pmm_buckets of source/batch.c). With the default
+    n_calls, these are 16,777,216 samples for "1" and "quad" and 640
+    million for "2". An integral that reaches the limit returns the value it
+    has, and one line on stderr counts such integrals of the call.
 
     The defaults of epsrel, epsabs and n_calls are those of a Markov chain
     Monte Carlo (MCMC), a sampler that computes the loops at thousands of
@@ -453,7 +495,8 @@ def p_mm(
 
     Arguments:
       logk_eval    = ln k of the results, k in h/Mpc: a 1D array or a list,
-                     in any order. An empty one gives an empty result.
+                     in any order. An empty one gives an empty result, after
+                     the checks of the other arguments.
       log_plin     = ln P_lin(k) at the rows of the table, P_lin in
                      (Mpc/h)^3, 1D [nrows].
       log_klin     = ln k of the rows, k in h/Mpc, 1D [nrows]. The rows must
@@ -477,7 +520,10 @@ def p_mm(
       device       = "auto": the GPU if has_gpu() is True, else the
                      processor. "cpu": the processor. "gpu": the GPU, an
                      error if there is none. The GPU is the first one that
-                     CUDA shows (CUDA_VISIBLE_DEVICES chooses it).
+                     CUDA shows (CUDA_VISIBLE_DEVICES chooses it). After a
+                     call on the GPU, this GPU is the current GPU of the
+                     calling thread, also for other CUDA code that the
+                     thread runs later.
 
                      The processor computes with OpenMP, a standard of
                      compiler directives and a run-time library that divides
@@ -512,6 +558,13 @@ def p_mm(
       processor also a table so steep or so fine that its copy needs more
       than 4 million rows.
       TypeError from the compiled module for an n_calls above 2^31 - 1.
+      ValueError or TypeError from float() and int() for a lambda_,
+      epsrel, epsabs or n_calls that they cannot convert to a number.
+      ValueError or TypeError from NumPy for an array argument that is not
+      made of numbers, such as ["a"] or a ragged list. OverflowError from
+      int() or float() for n_calls = inf, or for a lambda_, epsrel or epsabs
+      that is an integer too large for a float. MemoryError if there is no
+      memory for a copy of an argument or for the vector of the results.
     """
     logp, logk = _linear_spectrum(log_plin, log_klin)
     logk_eval = _as_1d_f64(logk_eval, "logk_eval")
@@ -537,11 +590,12 @@ def p_mm(
         n_calls=int(n_calls),
         device=str(device),
     )
-    # out has the shape [nk, 1], a column, and its memory belongs to the
-    # compiled module. np.ravel gives it one axis, and np.array copies it
-    # into memory of NumPy. CARMA, the library that converts the arrays of
-    # the compiled module, crashes the exit of Python in its version 0.7.0
-    # if an array that it owns is freed then (source/loops_wrapper.hpp).
+    # out has the shape [nk, 1], a column. Its memory belongs to an Armadillo
+    # vector of the compiled module, which a capsule frees together with out
+    # (source/loops_wrapper.hpp). np.ravel gives it one axis, and np.array
+    # copies it into a new array that owns its memory. CARMA, the library
+    # that converts the arrays of the compiled module, crashes the exit of
+    # Python in its version 0.7.0 if an array that it owns is freed then.
     return np.array(np.ravel(out), dtype=np.float64)
 
 
@@ -591,8 +645,9 @@ def b_mmm(
     of the one-loop bispectrum, which free coefficients multiply. They and
     the tree level are formulas without an integral, which the processor
     computes at once. These terms ignore epsrel, epsabs, epsabs_scale and
-    n_calls, and the compiled module does not check these arguments for
-    them. device must be a valid name, and changes nothing.
+    n_calls, and the C code does not check their values. Their types are
+    still converted for every term: a string as epsabs_scale and an n_calls
+    above 2^31 - 1 raise. device must be a valid name, and changes nothing.
 
     The integral of "1". The loop momentum q runs from 1e-4 h/Mpc to the
     cutoff lambda_, in h/Mpc (not in units of k). The samples are 3 numbers:
@@ -608,13 +663,15 @@ def b_mmm(
 
     where B_tree is the term "0" of the triangle. The limit of samples,
     summed over the 16 replicates, is the larger of n_calls*64 and
-    33,554,432. A triangle that reaches it returns the value it has, and
+    33,554,432, on the GPU rounded down to a multiple of 1,024 (64 points of
+    each replicate). A triangle that reaches it returns the value it has, and
     one line on stderr counts such triangles of the call. The defaults are
     those of an MCMC, as in p_mm.
 
     Arguments:
       logk1_eval    = ln k1, k1 in h/Mpc: a 1D array or a list [ntri]. An
-                      empty one gives an empty result.
+                      empty one gives an empty result, after the checks of
+                      the other arguments.
       logk2_eval    = ln k2, k2 in h/Mpc, 1D [ntri].
       k2_theta_eval = angle between the vectors k1 and k2 [rad], 1D [ntri].
       log_plin      = ln P_lin(k) at the rows of the table, P_lin in
@@ -652,12 +709,18 @@ def b_mmm(
       than 2 rows or whose ln k does not increase in equal steps, a number
       that is NaN or infinite, a ln k beyond -50 or 50, an angle beyond -50
       or 50 rad, a ln P above 50 (in a row, or where the first or the last
-      line continues), and an unknown device. For the
-      term "1" also a negative epsrel or epsabs, both 0, an n_calls below 1,
-      device="gpu" without a GPU, no memory, an error of CUDA, and, on the
-      processor, a table so steep or so fine that its copy needs more than 4
-      million rows.
+      line continues), an unknown device, and no memory. For the term "1"
+      also a negative epsrel or epsabs, both 0, an n_calls below 1,
+      device="gpu" without a GPU, an error of CUDA, and, on the processor, a
+      table so steep or so fine that its copy needs more than 4 million rows.
       TypeError from the compiled module for an n_calls above 2^31 - 1.
+      ValueError or TypeError from float() and int() for a lambda_,
+      epsrel, epsabs or n_calls that they cannot convert to a number.
+      ValueError or TypeError from NumPy for an array argument that is not
+      made of numbers, such as ["a"] or a ragged list. OverflowError from
+      int() or float() for n_calls = inf, or for a lambda_, epsrel or epsabs
+      that is an integer too large for a float. MemoryError if there is no
+      memory for a copy of an argument or for the vector of the results.
     """
     logp, logk = _linear_spectrum(log_plin, log_klin)
     logk1 = _as_1d_f64(logk1_eval, "logk1_eval")

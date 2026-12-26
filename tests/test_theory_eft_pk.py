@@ -8,7 +8,9 @@ the terms of cudeft.p_mm (python/cudeft/theory/README.md, section The EFT
 matter power spectrum and counterterms):
 
   - the counterterms: known shapes in k times free coefficients, such as
-    -2 pi^2 c_s1_sq (k/k_NL)^2 P_lin(k) with the pivot k_NL = 1 h/Mpc;
+    the one-loop counterterm -2 pi^2 c_s1_sq (k/k_NL)^2 P_lin(k) with the
+    pivot k_NL = 1 h/Mpc. At two loops c_s1_sq multiplies P_1loop in its
+    place, and c_bar_s_sq multiplies P_lin;
   - the IR resummation: the damping of the baryon acoustic oscillations
     (BAO), the wiggles of P_lin(k), by the large-scale flows of matter. The
     no-wiggle spectrum is P_lin without the wiggles;
@@ -26,7 +28,8 @@ of them into a function of z and k. The tests:
       and NonPositivePowerError;
   test_eft_power_producer_2loop_spline_and_pca
       two loops with IR resummation and the counterterm mode "pca" only,
-      despite its name; the fit of the background counterterms, and
+      despite its name. It runs the fit of the background counterterms
+      but checks only the sign of the result, and it checks
       PowerSpectrumInterpolator;
   test_cobaya_cudeft_pk_eft_power_and_baryon_suppression
       Cobaya runs CAMB and cudeft_pk, and a likelihood reads the products
@@ -83,10 +86,11 @@ def test_eft_power_producer_1loop_2loop_and_two_level_cache():
     Despite its name, the test runs one loop only; the next test runs two
     loops. The producer has the counterterm mode "constant" (one
     coefficient c_s1_sq, the same at every redshift), no IR resummation,
-    and the UV completion above k_UV/D(z) with k_UV = 0.25 h/Mpc. It
-    computes 24 wavenumbers from 1e-3 to 1 h/Mpc at 6 redshifts from 0 to
-    2, with D(z) = 1/(1 + 0.6 z) and P_UV = D^2 P_lin (1 + 0.5 k^2), k in
-    h/Mpc.
+    and the UV completion above k_UV/D(z) with k_UV = 0.25 h/Mpc.
+
+    It computes 24 wavenumbers from 1e-3 to 1 h/Mpc at 6 redshifts from 0
+    to 2, with D(z) = 1/(1 + 0.6 z) and P_UV = D^2 P_lin (1 + 0.5 k^2), k
+    in h/Mpc.
 
     The two caches (python/cudeft/theory/README.md, section Two-level
     caching and negative-power rejection). A cache keeps recent results
@@ -107,14 +111,16 @@ def test_eft_power_producer_1loop_2loop_and_two_level_cache():
       - B, c_s1_sq = 0.05: a hit of the loop cache, because the loops do
         not depend on the counterterm, a miss of the output cache, and other
         values;
-      - A again: a hit of the output cache, which holds up to 8 results,
-        with the bits of the second A;
+      - A again: the bits of the second A. The output cache holds up to 8
+        results, so this call should be a hit, but the test does not read
+        its metadata: a new calculation on the processor, from the loops
+        of the loop cache, would give the same bits;
       - c_s1_sq = 500 makes the spectrum negative, and prepare must raise
         NonPositivePowerError, a ValueError with which a sampler can reject
         the point.
-    The second and the last A are copies of one kept result, so no step
-    compares a kept result with a new calculation. The test checks the sign
-    of the spectra, not their values.
+    The second A is a copy of the kept first A. The test does not show
+    whether the last A is a copy or a new calculation, and it checks the
+    sign of the spectra, not their values.
     """
     # The linear spectrum at z = 0 on 256 rows evenly spaced in ln k, the
     # growth factor D(z) on 6 redshifts, and the 24 wavenumbers [h/Mpc] of
@@ -185,7 +191,8 @@ def test_eft_power_producer_1loop_2loop_and_two_level_cache():
     assert not np.allclose(res_b["p_eft"], res_a2["p_eft"])
 
     # A again must give the bits of the second A. The output cache holds up
-    # to 8 results, so B did not push A out of it.
+    # to 8 results, so A should still be in it; the test does not check that
+    # this call is a hit.
     res_a3 = prod_1l.prepare(
         k_lin_h=k_lin,
         p_linear0=p_lin0,
@@ -217,22 +224,25 @@ def test_eft_power_producer_2loop_spline_and_pca():
     test runs the mode "spline". The producer computes two loops with IR
     resummation, the fit of the background counterterms to P_UV
     (calibrate_background=True), and the UV completion above k_UV/D(z)
-    with k_UV = 0.5 h/Mpc. It computes 16 wavenumbers from 5e-3 to
-    0.8 h/Mpc at 6 redshifts from 0 to 3, with D(z) = 1/(1 + 0.55 z) and
-    P_UV = D^2 P_lin (1 + 0.4 k^2), k in h/Mpc. device="auto" takes the GPU
-    if cudeft.has_gpu() is True, and n_calls is 200,000.
+    with k_UV = 0.5 h/Mpc.
+
+    It computes 16 wavenumbers from 5e-3 to 0.8 h/Mpc at 6 redshifts from 0
+    to 3, with D(z) = 1/(1 + 0.55 z) and P_UV = D^2 P_lin (1 + 0.4 k^2), k
+    in h/Mpc. device="auto" takes the GPU if cudeft.has_gpu() is True, and
+    n_calls is 200,000.
 
     The mode "pca" (python/cudeft/theory/README.md, section Counterterm
     modes and parameter names). Each of the 5 two-loop counterterms is its
     background value plus a sum of 9 B-splines in redshift: smooth
     functions made of cubic pieces. A matrix U of 45 = 5 x 9 rows and a few
     columns gives the 45 coefficients of the B-splines, and one free
-    amplitude multiplies each column. In the Roman example a principal
-    component analysis (PCA) chooses the columns. Here U has 3 orthonormal
-    columns from seeded random numbers, and the 3 amplitudes are 0. The
-    deviation from the background is therefore 0: the test checks that the
-    mode runs and gives positive spectra, not the values of the spectra or
-    of the deviation.
+    amplitude multiplies each column.
+
+    In the Roman example a principal component analysis (PCA) chooses the
+    columns. Here U has 3 orthonormal columns from seeded random numbers,
+    and the 3 amplitudes are 0. The deviation from the background is
+    therefore 0: the test checks that the mode runs and gives positive
+    spectra, not the values of the spectra or of the deviation.
 
     PowerSpectrumInterpolator. Built from the result in 1/Mpc and Mpc^3,
     with h = 0.662, it must return its table at the nodes within 1e-10
@@ -308,15 +318,19 @@ def test_cobaya_cudeft_pk_eft_power_and_baryon_suppression():
     which computes the linear spectrum and the nonlinear one of HMCode2020
     (halofit_version mead2020), cudeft_pk, and the likelihood _Consumer.
     model.loglike runs them at one point of the parameters: flat LambdaCDM
-    with one massive neutrino of 0.06 eV, and the constant counterterm
-    cudeft_c_s1_sq = 0.005. cudeft_pk runs one loop on the processor, with
-    IR resummation, the fit of the background counterterms, and the UV
-    completion with k_UV = 0.25 h/Mpc.
+    with one massive neutrino of 0.06 eV.
+
+    cudeft_pk runs one loop on the processor, with IR resummation, the fit
+    of the background counterterm c_bg(z), and the UV completion with
+    k_UV = 0.25 h/Mpc. The parameter cudeft_c_s1_sq = 0.005 is the constant
+    deviation that the block adds to c_bg(z).
 
     _Consumer reads two products at 12 redshifts from 0 to 2 and 48
     wavenumbers from 1e-4 to 10 1/Mpc:
       - eft_matter_power, whose Pk_interpolator must give an array [12, 48]
-        of finite positive values;
+        of finite positive values. The wavenumbers reach beyond the 24 of
+        the block, 1e-3 to 5 h/Mpc, so there the interpolator continues the
+        table as a power law;
       - baryon_suppression, the ratio S of the EFT spectrum to the nonlinear
         spectrum of CAMB: one array [48] for each requested redshift, which
         must be finite and positive. At z = 0 and k = 1e-4 1/Mpc it must be
@@ -324,11 +338,15 @@ def test_cobaya_cudeft_pk_eft_power_and_baryon_suppression():
         where the block sets S = 1 (_compute_baryon_suppression of
         cudeft_pk/cudeft_pk.py), so this check tests that rule.
 
-    Cobaya catches an exception of a block or of a likelihood, such as a
+    Cobaya catches most exceptions of a block or of a likelihood, such as a
     failed assert inside logp, and gives the point zero likelihood,
-    ln L = -inf (Theory.check_cache_and_compute of cobaya/theory.py). The
-    test therefore asserts at the end that the log-likelihood is finite.
-    pytest skips the test without Cobaya or CAMB.
+    ln L = -inf, unless the component sets stop_at_error: True. A few
+    kinds, such as KeyError, TypeError and AttributeError, still stop the
+    run (tests/README.md, section The tests of the theory blocks and of the
+    Roman helpers, entry Errors inside Cobaya).
+
+    The test therefore asserts at the end that the log-likelihood is
+    finite. pytest skips the test without Cobaya or CAMB.
     """
     pytest.importorskip("cobaya")
     pytest.importorskip("camb")
@@ -362,7 +380,9 @@ def test_cobaya_cudeft_pk_eft_power_and_baryon_suppression():
             """Check the two products, and return the log-likelihood 0.
 
             Arguments:
-              params = the parameters of the point, unused.
+              params = the input parameters of the likelihood, none here,
+                       and _derived, the dictionary of derived parameters
+                       that Cobaya passes; all unused.
 
             Returns:
               0.0.
@@ -391,7 +411,8 @@ def test_cobaya_cudeft_pk_eft_power_and_baryon_suppression():
     # cudeft_pk computes one loop on nz = 16 redshifts up to zmax = 2.5 and
     # eval_nk = 24 wavenumbers, from a table of power_nk = 256 rows of
     # P_lin(k, 0) (python/cudeft/theory/README.md, section Configuration
-    # options). The parameters are fixed values.
+    # options of The matter power spectrum block, cudeft_pk). The parameters
+    # are fixed values.
     info = {
         "theory": {
             "camb": {"extra_args": {"halofit_version": "mead2020", "num_massive_neutrinos": 1}},
@@ -424,7 +445,8 @@ def test_cobaya_cudeft_pk_eft_power_and_baryon_suppression():
         },
     }
     # Every parameter is fixed, so the point is empty. model.loglike returns
-    # the array of the log-likelihoods, one here, and the derived parameters.
+    # a tuple: the sum of the log-likelihoods, here that of the one
+    # likelihood, and the derived parameters. logp[0] is that sum.
     model = get_model(info)
     logp = model.loglike({})
     assert np.isfinite(logp[0])

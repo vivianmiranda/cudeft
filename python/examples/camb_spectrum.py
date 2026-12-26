@@ -47,8 +47,8 @@ matter_spectra works in three steps, marked in the code:
      and the nonlinear model are written out, also where a value equals
      CAMB's default. A default can change from one CAMB release to the next,
      and the spectrum would then change without any change of this file.
-  3. SPECTRA AND GROWTH FACTOR ON THE GRID. CAMB's spectra are read on 1200
-     wavenumbers evenly spaced in ln k, the kind of table that cudeft
+  3. SPECTRA AND GROWTH FACTOR D(z) ON THE GRID. CAMB's spectra are read on
+     1200 wavenumbers evenly spaced in ln k, the kind of table that cudeft
      requires, and D(z) follows from the linear spectrum at one wavenumber.
 The block under `if __name__ == "__main__":` runs only when the file is
 started as a program, not when another example imports it. It draws the
@@ -82,11 +82,12 @@ camb_spectrum.png shows P(k) at redshift 0, both axes logarithmic.
 
 How to run
 ----------
-Install cudeft with the extra "examples" (CAMB, matplotlib and SciPy):
+Install cudeft with the extra "examples" (CAMB, matplotlib and SciPy),
+from the root of the repository:
 
     python -m pip install ".[examples]"
 
-Then run, in this folder,
+Then run, in this folder (python/examples),
 
     python camb_spectrum.py
 
@@ -109,7 +110,7 @@ def matter_spectra(
     kmax=10.0,     # maximum wavenumber of the linear grid [h/Mpc]
     nk_grid=1200,  # number of evenly spaced ln(k) rows
     k_growth=5.0e-3,  # wavenumber of D(z) [h/Mpc]
-    accuracy_boost=1.5,  # density of CAMB's time steps and k samples
+    accuracy_boost=1.5,  # accuracy of CAMB, such as its time steps
     k_per_logint=50,     # samples in k of the transfer functions per ln k
 ):
     """Compute P_lin(k, z), HMCode2020 P(k, z) and D(z) in one run of CAMB.
@@ -217,12 +218,14 @@ def matter_spectra(
     #   - the primordial spectrum A_s (k/k_pivot)^(n_s - 1);
     #   - "mead2020", the name of HMCode2020 in CAMB, without the feedback
     #     of baryons;
-    #   - accuracy: AccuracyBoost multiplies the density of CAMB's time steps
-    #     and of its samples in k, lAccuracyBoost the number of multipoles
-    #     that CAMB keeps for the photons and the neutrinos. The value 1 is
-    #     CAMB's standard accuracy. A small error of P_lin(k) grows in the
-    #     loops, which contain products of two and three spectra, so
-    #     AccuracyBoost is higher here;
+    #   - accuracy: AccuracyBoost raises the accuracy of CAMB, for example
+    #     the density of its time steps, and lAccuracyBoost the number of
+    #     multipoles that CAMB keeps for the photons and the neutrinos. The
+    #     value 1 is CAMB's standard accuracy. A small error of P_lin(k) grows
+    #     in the loops, which contain products of two and three spectra, so
+    #     AccuracyBoost is higher here. The samples in k do not depend on it:
+    #     with k_per_logint above 0, CAMB takes exactly k_per_logint samples
+    #     per unit of ln k (see the matter power spectrum below);
     #   - WantCls=False: no angular spectra of the microwave background.
     settings = camb.set_params(
         H0=H0,

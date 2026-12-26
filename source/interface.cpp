@@ -2,9 +2,9 @@
 // interface.cpp: the Python module _cudeft
 //
 // No calculation. This file gives Python names to C and C++ functions. The
-// calculation is in batch.c on the processor and in cuda/cuda_batch.cu on a
-// GPU. python/cudeft/__init__.py checks the arguments before it calls this
-// module.
+// calculation is in batch.c and structs.c on the processor, and in
+// cuda/cuda_batch.cu on a GPU. python/cudeft/__init__.py checks the
+// arguments before it calls this module.
 //
 // THE PATH OF A CALL
 // A call of cudeft.p_mm in Python passes four layers:
@@ -24,7 +24,7 @@
 // Each m.def in that function adds one Python function to the module:
 //   - the first argument is the Python name;
 //   - the second is the C or C++ function that the call runs: its address,
-//     &name, or a lambda written in place (section 4);
+//     &name, or a lambda written in place (the banner THE MESSAGES below);
 //   - the text is the docstring, which help() shows in Python;
 //   - py::arg names the arguments, so that Python can pass them by name.
 //
@@ -38,13 +38,17 @@
 //     CARMA (loops_wrapper.hpp explains both libraries).
 //
 // ERRORS
-// The C code writes the reason of an error to stderr, and the wrapper throws
-// a C++ exception. pybind11 turns the exception into a Python ValueError
-// (loops_wrapper.hpp, and check_status of loops_wrapper.cpp).
+// The wrapper throws std::invalid_argument, a C++ exception, and pybind11
+// turns it into a Python ValueError with the same text. Two cases
+// (loops_wrapper.hpp): two vectors of one group have different lengths,
+// and the message names them (check_length); or the C code refuses the
+// request after it wrote the reason to stderr (check_status).
 // ---------------------------------------------------------------------------
 
 // loops_wrapper.hpp comes first: it includes carma.h before Armadillo, as
-// CARMA requires.
+// CARMA requires. carma.h also teaches pybind11 to convert a NumPy array to
+// an arma::Col<double> and back (a type caster), which the two m.def calls
+// of the calculations need.
 #include "loops_wrapper.hpp"
 #include "batch.h"               // cudeft_has_batch_gpu
 
@@ -77,10 +81,10 @@ PYBIND11_MODULE(_cudeft, m)
   m.doc() = "Compiled part of cudeft";
 
   // --- 1. THE POWER SPECTRUM ---
-  // p_mm in python/cudeft/__init__.py calls this function. Its arguments are
-  // the members of cudeft_pmm_request and cudeft_options (structs.h), and the
-  // device. loops_wrapper.hpp gives the units and the lengths of every
-  // argument.
+  // p_mm in python/cudeft/__init__.py calls this function. Its arguments
+  // fill the members of cudeft_pmm_request and cudeft_options (structs.h),
+  // and name the device. The lengths nrows and nk come from the vectors.
+  // loops_wrapper.hpp gives the units and the lengths of every argument.
   //
   // Keyword-only arguments. py::kw_only() makes every argument after it
   // keyword-only: Python must name each one, as in
@@ -108,8 +112,9 @@ PYBIND11_MODULE(_cudeft, m)
 
   // --- 2. THE BISPECTRUM ---
   // b_mmm in python/cudeft/__init__.py calls this function, with the rules of
-  // p_mm_batch. Its arguments are the members of cudeft_bispec_request and
-  // cudeft_options (structs.h), and the device.
+  // p_mm_batch. Its arguments fill the members of cudeft_bispec_request and
+  // cudeft_options (structs.h), and name the device. The lengths nrows and
+  // ntri come from the vectors.
   m.def("b_mmm_batch",
       &cudeft_interface::b_mmm_cpp,
       "One term of the matter bispectrum of every triangle",
@@ -133,7 +138,8 @@ PYBIND11_MODULE(_cudeft, m)
   // pybind11 needs no wrapper. It returns 1 if CMake compiled the GPU code
   // into the module (CUDEFT_GPU=ON) and CUDA counts at least one GPU, else
   // 0. The count comes from cudaGetDeviceCount, so CUDA_VISIBLE_DEVICES
-  // changes the answer. device="auto" uses the GPU in the same case.
+  // changes the answer if it is set before the first CUDA call of the
+  // process. device="auto" uses the GPU in the same case.
   m.def("has_batch_gpu", &cudeft_has_batch_gpu,
       "1 if the module contains GPU code and a GPU is present, else 0");
 

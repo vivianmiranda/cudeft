@@ -2,33 +2,46 @@
 
 A Markov chain Monte Carlo (MCMC) draws cosmological parameters, here called
 cosmologies, with a frequency proportional to their posterior probability,
-and evaluates the loops at thousands of them. This program finds, in a fixed
-order of candidates, the first settings with which every loop integral is
-accurate in the whole region that such a chain explores. Its choice is the
-default of cudeft.p_mm, cudeft.b_mmm and matter_spectra
-(python/examples/camb_spectrum.py). README.md explains the choice (section
-How the default accuracy was chosen).
+and evaluates the loops at thousands of them.
+
+This program finds, in a fixed order of candidates, the first settings with
+which every loop integral is accurate in the whole region that such a chain
+explores. Its choice is the default of cudeft.p_mm, cudeft.b_mmm and
+matter_spectra (python/examples/camb_spectrum.py). README.md explains the
+choice (section How the default accuracy was chosen).
 
 The program works in five steps, marked in main():
-  1. REGION. A forecast of LSST Y1 (fisher_lsst_y1.txt), times wide priors
-     from Planck and from big-bang nucleosynthesis (BBN), gives a Gaussian
-     posterior of five cosmological parameters. Its 95% region is the
-     ellipsoid around the center that holds 95% of the probability.
+  1. REGION. A forecast of LSST Y1 (fisher_lsst_y1.txt), times priors from
+     Planck, 5 times wider than the errors of Planck, and from big-bang
+     nucleosynthesis (BBN), gives a Gaussian posterior of five cosmological
+     parameters. Its 95% region is the ellipsoid around the center that
+     holds 95% of the probability.
   2. COSMOLOGIES. 100 cosmologies inside the 95% region of the posterior,
-     half of them on its surface, and 25 broad ones, drawn from the whole
-     range of the priors, with sigma_8 from 0.6 to 1 (region.py).
+     half of them on its surface, and 25 broad ones: A_s, n_s, H0 and
+     Omega_m uniform in the range of the priors of the LSST Y1 analysis,
+     Omega_b h^2 from the prior of BBN, each kept only if its sigma_8 lies
+     between 0.6 and 1 (region.py).
   3. CAMB. The settings of CAMB, tested with the loops themselves.
   4. POWER SPECTRUM. The settings of p_mm for the terms "1", "quad" and "2".
   5. BISPECTRUM. The settings of b_mmm for the term "1".
 
-The rule of steps 3 to 5. The candidates stand in a fixed order, from the
-fewest to the most samples. The program computes each candidate at the
-cosmologies of the step and compares it with a reference that has much
-smaller errors. It chooses the first candidate for which, at each cosmology
-of the 95% region that the step computes,
+The rule of steps 3 to 5. The program tests the candidates of each step in
+the fixed order of its lists CAMB_CANDIDATES, P_CANDIDATES and
+B_CANDIDATES. Down the list of CAMB, k_per_logint and then AccuracyBoost
+grow. Down that of p_mm, epsabs never grows and n_calls never falls. That
+of b_mmm lowers epsabs at epsrel = 1e-3, and then epsrel.
+
+The order is not one of cost: in candidates.txt the fifth candidate of
+b_mmm has a shorter median time than the fourth.
+
+The program computes each candidate at the cosmologies of the step and
+compares it with a reference that has much smaller errors. It chooses the
+first candidate for which, at each cosmology of the 95% region that the
+step computes,
   - the largest error of any wavenumber or triangle (error_p and error_b)
     is below TOLERANCE;
   - no integral stops at the largest number of samples.
+
 Steps 4 and 5 compute all 100 cosmologies of the 95% region. Step 3
 computes every tenth of them (CAMB_EVERY), and it counts no missed
 integrals, so only its first condition can fail. The broad cosmologies and
@@ -47,6 +60,7 @@ writes candidates.txt (one row for each candidate) and points.txt (one row
 for each cosmology), and prints its choice next to the defaults of the
 installed package. It opens the two files by their bare names, so they go
 into the working folder, the folder where the program starts.
+
 plot_mcmc_settings.py draws the figures from the two files of its own
 folder, tests/settings. Started in another folder, this program writes its
 two files there and leaves those of tests/settings as they are, so the
@@ -130,9 +144,9 @@ B_CANDIDATES = (
 # The references, as arguments of p_mm and b_mmm. They ask for errors at
 # least 5 times smaller than the chosen settings: epsrel and epsabs 5 times
 # smaller for p_mm, and epsrel 5 and epsabs 25 times smaller for b_mmm.
-# Near the zero of the two-loop term, some of their integrals stop at the
-# largest number of samples, 1.3 billion (32 times n_calls); count_missed
-# keeps the warnings about them off the screen.
+# Near the zero of the two-loop term, some integrals of P_REFERENCE stop at
+# its largest number of samples, 1.3 billion (32 times its n_calls);
+# count_missed keeps the warnings about them off the screen.
 P_REFERENCE = {"epsrel": 2.0e-4, "epsabs": 1.0e-4, "n_calls": 40000000}
 B_REFERENCE = {"epsrel": 1.0e-4, "epsabs": 2.0e-5, "n_calls": 8000000}
 CAMB_EVERY = 10  # step 3 uses every 10th cosmology of the 95% region
@@ -206,10 +220,12 @@ def count_missed(calculate):
     largest number of samples before their allowed error: "cudeft: 2 of 31
     integrals reached ...". The compiled code writes it, so the function
     points the file descriptor 2, stderr, to a temporary file during the
-    call, and reads the numbers from there. os.dup(2) keeps a copy of the
-    descriptor of stderr, os.dup2(a, 2) makes descriptor 2 point where a
-    points, and the block finally puts stderr back, also after an error.
-    The numbers of all lines of the call are added.
+    call, and reads the numbers from there.
+
+    os.dup(2) keeps a copy of the descriptor of stderr, os.dup2(a, 2) makes
+    descriptor 2 point where a points, and the block finally puts stderr
+    back, also after an error. The numbers of all lines of the call are
+    added.
 
     Arguments:
       calculate = a function without arguments, such as a lambda that wraps
@@ -275,8 +291,10 @@ def error_p(loops, reference, nonlinear):
     counterterm, which a fit gives its own coefficient. The error of each is
     divided by the nonlinear spectrum of HMCode2020, because with their
     counterterms the loops describe this spectrum. The sum of the loops
-    alone is no useful scale: without counterterms it can vanish. The
-    result is the error e of README.md (section The rule and the choice):
+    alone is no useful scale: without counterterms it can vanish.
+
+    The result is the error e of README.md (section The rule and the
+    choice):
 
         e = max_k max(|dP_1loop + dP_2loop|, |dP_quad|)/P_HMCode2020(k),
 
@@ -387,6 +405,13 @@ def choose(candidates, errors, missed):
 def report(rows, name, candidates, errors, missed, seconds, nregion):
     """Choose a candidate, print the table, and keep its rows for the file.
 
+    One row of the table: the test, the three settings ("-" for the
+    missing third one of CAMB), the largest and the median error of the
+    95% region and its number of cosmologies with a missed integral, the
+    largest error and the number of such cosmologies of the broad ones
+    ("-" without broad ones), the median and the largest time of the 95%
+    region [ms], and 1 for the chosen candidate.
+
     Arguments:
       rows       = list of the rows of candidates.txt, extended here.
       name       = "camb", "p_mm" or "b_mmm".
@@ -395,12 +420,6 @@ def report(rows, name, candidates, errors, missed, seconds, nregion):
                    nregion cosmologies lie in the 95% region, the others are
                    the broad ones. For CAMB, seconds holds the time of CAMB.
       nregion    = the number of cosmologies of the 95% region.
-
-    One row of the table: the test, the three settings ("-" for the
-    missing third one of CAMB), the largest and the median error of the
-    95% region, its number of cosmologies with a missed integral, the same
-    two for the broad ones ("-" without broad ones), the median and the
-    largest time [ms], and 1 for the chosen candidate.
 
     Returns:
       the chosen settings.
@@ -466,11 +485,12 @@ def main():
     # --- 2. COSMOLOGIES ---
     # CAMB runs once for each cosmology of the 95% region. A broad one counts
     # only if its sigma_8 lies in SIGMA8_BROAD, so it needs CAMB first. The
-    # while loop draws broad cosmologies until N_BROAD of them count. The
-    # list cosmologies then holds the N_REGION cosmologies of the 95% region
-    # first and the broad ones after them, and spectra their tables. Steps 2,
-    # 4 and 5 use the last CAMB candidate; step 3 checks that it is the
-    # choice.
+    # while loop draws broad cosmologies until N_BROAD of them count.
+    #
+    # The list cosmologies then holds the N_REGION cosmologies of the 95%
+    # region first and the broad ones after them, and spectra their tables.
+    # Steps 2, 4 and 5 use the last CAMB candidate; step 3 checks that it is
+    # the choice.
     camb_settings = CAMB_CANDIDATES[-1]
     cosmologies, distances = draw_region(center, covariance, forecast, rng)
     cosmologies = list(cosmologies)
@@ -489,8 +509,10 @@ def main():
 
     # --- 3. CAMB ---
     # The loops of each candidate and of CAMB_REFERENCE use the settings of
-    # P_REFERENCE. The samples of cudeft are the same for every spectrum, so
-    # the difference of two almost equal spectra contains little noise.
+    # P_REFERENCE. Every spectrum meets the same lattice points of cudeft,
+    # and two almost equal spectra get almost the same importance grid, so
+    # the difference of their loops contains little noise of the
+    # integration.
     #
     # One iteration of the outer loop is one cosmology of the subset: the
     # spectra of CAMB_REFERENCE and their loops, then those of each CAMB
@@ -582,8 +604,9 @@ def main():
     # points.txt: one row for each cosmology. np.column_stack puts the
     # arrays side by side, one column for a 1D array and one for each column
     # of a 2D array: broad (0 or 1), r2 (NaN for the broad cosmologies), the
-    # 5 parameters, sigma_8, the errors of the chosen settings, and for each
-    # candidate of p_mm its error, its missed integrals and its time [ms].
+    # 5 parameters, sigma_8, the errors of the chosen settings, then the
+    # errors of the 7 candidates of p_mm, their missed integrals and their
+    # times [ms], each group in the order of candidates.txt.
     p_index = P_CANDIDATES.index(p_chosen)
     b_index = B_CANDIDATES.index(b_chosen)
     distances = np.append(distances, np.full(ncosmo - N_REGION, np.nan))

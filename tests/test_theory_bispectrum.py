@@ -5,8 +5,10 @@ test_theory_eft_pk.py explains the words). It fills a table of ln B_tree, the
 matter bispectrum at tree level, on a grid of four coordinates: the layout
 that the three-point code of cosmolike-core reads
 (python/cudeft/theory/README.md, section The tree-level formula and
-four-dimensional table). With the sides k_s <= k_m <= k_l of a triangle
-(short, middle, long):
+four-dimensional table).
+
+With the sides k_s <= k_m <= k_l of a triangle (short, middle, long), the
+coordinates are:
 
   z      the redshift;
   ln r   with r = k_m in h/Mpc;
@@ -15,11 +17,14 @@ four-dimensional table). With the sides k_s <= k_m <= k_l of a triangle
 
 The flat array log_bispectrum holds the table in C order, v fastest: the
 point (iz, ik, iu, iv) is at ((iz nk + ik) nu + iu) nv + iv, with nk, nu and
-nv the sizes of the axes of ln r, ln u and v. The class
-TreeBispectrumProducer of cudeft_bispectrum/model.py computes the table
-without Cobaya, and its method prepare computes the table of one cosmology.
-For ordinary triangles it calls cudeft.b_mmm(..., term="0") with k1 = k_m,
-k2 = k_s and the angle theta between the two vectors,
+nv the sizes of the axes of ln r, ln u and v.
+
+The class TreeBispectrumProducer of cudeft_bispectrum/model.py computes the
+table without Cobaya, and its method prepare computes the table of one
+cosmology.
+
+For ordinary triangles the producer calls cudeft.b_mmm(..., term="0") with
+k1 = k_m, k2 = k_s and the angle theta between the two vectors,
 cos(theta) = v + u (v^2 - 1)/2. For squeezed and extreme triangles it uses
 a formula in logarithms (python/cudeft/theory/README.md, section FAQ: How
 does cudeft_bispectrum handle ultra-squeezed triangles?).
@@ -79,9 +84,11 @@ def test_tree_bispectrum_matches_cudeft_and_caches():
     The grid: 6 redshifts from 0 to 2, 32 values of ln r from -18 to 12, 25
     of ln u from -24 to 0, and 9 of v from 0 to 1, with the default growth
     mode "factorized": B(z) = D(z)^4 B(0), with ln D interpolated linearly
-    in z between the background redshifts. The background has 25 redshifts
-    from 0 to 2, D(z) = 1/(1 + 0.6 z), and Omega_m(z) of a flat universe
-    with Omega_m = 0.3 and a cosmological constant. The checks:
+    in z between the background redshifts.
+
+    The background has 25 redshifts from 0 to 2, D(z) = 1/(1 + 0.6 z), and
+    Omega_m(z) of a flat universe with Omega_m = 0.3 and a cosmological
+    constant. The checks:
       - log_bispectrum is one C-ordered float64 array of
         6 x 32 x 25 x 9 = 43,200 finite numbers;
       - at z = 0, the 315 triangles with -5 <= ln r <= 2 and
@@ -90,13 +97,18 @@ def test_tree_bispectrum_matches_cudeft_and_caches():
         the check tests the triangles, their angles and the layout of the
         table, not the formula in logarithms;
       - ln B(z) - ln B(0) = 4 ln D(z) within 1e-12;
-      - the cache keeps the last result only. A again returns the same
-        object. B, with 1.25 P_lin, gives ln B larger by 2 ln 1.25 within
-        1e-11, because B_tree is quadratic in P_lin. A again is a miss,
-        computed anew, and must give the bits of the first A.
-    The producer computes the rest of the grid, the squeezed and extreme
-    triangles, with the formula in logarithms. There the test checks only
-    that the values are finite.
+      - the cache: A again returns the same object. B, with 1.25 P_lin, is
+        another object and gives ln B larger by 2 ln 1.25 within 1e-11,
+        because B_tree is quadratic in P_lin. A again must give the bits
+        of the first A. The cache keeps the last result only, so this A is
+        computed anew; the test does not check that it is a new object.
+
+    The rest of the grid is not compared with b_mmm. There the test checks
+    that the values are finite, that they follow the two rules of scale
+    above (4 ln D(z) in z, and 2 ln 1.25 for 1.25 P_lin), and that A again
+    repeats their bits. Part of it also goes to b_mmm; the producer
+    computes the squeezed and extreme triangles with the formula in
+    logarithms, which no test compares with b_mmm.
     """
     # The linear spectrum at z = 0 on 256 rows evenly spaced in ln k from
     # 1e-5 to 1e3 h/Mpc, and the background: D(z) and Omega_m(z) on 25
@@ -185,8 +197,9 @@ def test_tree_bispectrum_matches_cudeft_and_caches():
         atol=1.0e-11,
     )
 
-    # A again is a miss, computed anew, and must give the bits of the first
-    # A.
+    # A again must give the bits of the first A. The cache holds B only, so
+    # this A is computed anew; the test does not check that it is a new
+    # object.
     res_a3 = producer.prepare(tables=tables_a, native_input_hash=True)
     np.testing.assert_array_equal(res_a3["native"]["log_bispectrum"], log_b)
 
@@ -197,13 +210,16 @@ def test_tree_bispectrum_evolving_matches_factorized():
     "factorized" computes B at z = 0 and multiplies it by D(z)^4, with ln D
     interpolated linearly in z. "evolving" computes each redshift of the
     table from P_lin(z, k), with ln P interpolated linearly in z between the
-    background redshifts. The tables hold P_lin(z, k) = D(z)^2 P_lin(0, k)
-    at 16 redshifts from 0 to 1.5, with D(z) = 1/(1 + 0.5 z). Then
-    ln P(z) = ln P(0) + 2 ln D(z), its interpolation in z is that of ln D,
-    and both modes give ln B(z) = ln B(0) + 4 ln D(z), up to rounding. The
-    grid has 5 redshifts from 0 to 1.5, 16 values of ln r from -10 to 5, 13
-    of ln u from -12 to 0 and 5 of v. The two tables of ln B must agree
-    within 1e-11.
+    background redshifts.
+
+    The tables hold P_lin(z, k) = D(z)^2 P_lin(0, k) at 16 redshifts from 0
+    to 1.5, with D(z) = 1/(1 + 0.5 z). Then ln P(z) = ln P(0) + 2 ln D(z),
+    its interpolation in z is that of ln D, and both modes give
+    ln B(z) = ln B(0) + 4 ln D(z), up to rounding.
+
+    The grid has 5 redshifts from 0 to 1.5, 16 values of ln r from -10 to
+    5, 13 of ln u from -12 to 0 and 5 of v. The two tables of ln B must
+    agree within 1e-11.
     """
     k_lin = np.geomspace(1.0e-5, 1.0e3, 128)
     p_lin0 = _toy_linear_spectrum(k_lin)
@@ -246,20 +262,24 @@ def test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf():
     get_model builds CAMB, cudeft_bispectrum on a grid of 8 redshifts from 0
     to 2, 24 values of ln r, 16 of ln u and 9 of v, and the likelihood
     _Consumer, at one point of flat LambdaCDM with one massive neutrino of
-    0.06 eV. _Consumer checks that matter_bispectrum holds the table
+    0.06 eV.
+
+    _Consumer checks that matter_bispectrum holds the table
     native["log_bispectrum"] with finite values, and that
     matter_bispectrum_background has finite values of Omega_m(z)
-    (omega_m_z). Cobaya catches a failed assert inside logp and gives the
-    point zero likelihood, so the test asserts that the log-likelihood is
-    finite (the docstring of
-    test_cobaya_cudeft_pk_eft_power_and_baryon_suppression explains this).
+    (omega_m_z).
+
+    Cobaya catches a failed assert inside logp and gives the point zero
+    likelihood, so the test asserts that the log-likelihood is finite (the
+    docstring of test_cobaya_cudeft_pk_eft_power_and_baryon_suppression
+    explains this).
 
     The last part runs only if import cosmolike_core works. Without the
     package the function returns early: the test passes without this part,
     and pytest shows no skip. The part builds a model of the three-point
     code of cosmolike-core with physics_model_notebook_with_bispectrum of
-    cosmolike_core.raw.threepcf, which takes the table native as the
-    bispectrum of the model (the argument baseline). The other inputs:
+    cosmolike_core.raw.threepcf. The model takes the table native as its
+    bispectrum (the argument baseline). The other inputs:
       - P_lin of CAMB at 64 wavenumbers from 1e-4 to 5 h/Mpc, in
         (Mpc/h)^3, at z = 0 and at every background redshift; the test
         passes the linear spectrum also as p_nonlinear;
@@ -300,7 +320,9 @@ def test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf():
             """Check the two products, and return the log-likelihood 0.
 
             Arguments:
-              params = the parameters of the point, unused.
+              params = the input parameters of the likelihood, none here,
+                       and _derived, the dictionary of derived parameters
+                       that Cobaya passes; all unused.
 
             Returns:
               0.0.
@@ -317,11 +339,13 @@ def test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf():
             return 0.0
 
     # The settings of Cobaya. "external" takes the class of a block itself.
+    #
     # The grid of the table has baseline_nz x baseline_nk x baseline_nu x
     # baseline_nv = 8 x 24 x 16 x 9 points, up to baseline_zmax = 2; the
     # background has 25 redshifts, and the table of P_lin(k, 0) 128 rows
-    # (python/cudeft/theory/README.md, section Configuration options of the
-    # bispectrum block). The parameters are fixed values.
+    # (python/cudeft/theory/README.md, section Configuration options of The
+    # tree-level bispectrum block, cudeft_bispectrum). The parameters are
+    # fixed values.
     info = {
         "theory": {
             "camb": {"extra_args": {"halofit_version": "mead2020", "num_massive_neutrinos": 1}},
@@ -348,7 +372,8 @@ def test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf():
         },
     }
     # Every parameter is fixed, so the point is empty. model.loglike returns
-    # the array of the log-likelihoods, one here, and the derived parameters.
+    # a tuple: the sum of the log-likelihoods, here that of the one
+    # likelihood, and the derived parameters. logp[0] is that sum.
     model = get_model(info)
     logp = model.loglike({})
     assert np.isfinite(logp[0])

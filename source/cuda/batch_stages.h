@@ -13,9 +13,12 @@
 // The preprocessor operator ## glues two words into one, so STAGE(momenta)
 // becomes momenta_double in the first inclusion and momenta_float in the
 // second. MATH(sqrt) becomes sqrt or sqrtf. FAST(exp) becomes exp or
-// __expf. __expf, __logf and __cosf are intrinsics of CUDA: functions that
-// the compiler turns into a few instructions of the GPU hardware, with no
-// call. They are faster and slightly less exact than expf, logf and cosf.
+// __expf.
+//
+// __expf, __logf and __cosf are intrinsics of CUDA: functions that the
+// compiler turns into a few instructions of the GPU hardware, with no call.
+// They are faster and slightly less exact than expf, logf and cosf.
+//
 // The file has no include guard, because it must be read twice.
 // source/cuda/README.md, FAQ: How does one file give the functions in two
 // precisions?, shows the two inclusions.
@@ -95,12 +98,13 @@ typedef struct
 // Sorted momenta. r1 is the shorter of r_a and r_b, and r2 the longer one.
 // The two variables sample the same range, so each pair of lengths appears
 // twice, once in each order. The factor 0.5 of front in make_sample_double
-// and make_sample_float counts the half r1 <= r2 once. In return, every
-// kernel carries twice the factor that it has on all momenta, so the
-// product is the integral over all momenta (source/README.md, section The
-// two-loop samples, Table 2). The sort exchanges only the lengths: x[2]
-// always gives the cosine mu1 of the shorter momentum r1, whichever of r_a
-// and r_b it is.
+// and make_sample_float counts the half r1 <= r2 once.
+//
+// In return, every kernel carries twice the factor that it has on all
+// momenta, so the product is the integral over all momenta
+// (source/README.md, section The two-loop samples, Table 2). The sort
+// exchanges only the lengths: x[2] always gives the cosine mu1 of the
+// shorter momentum r1, whichever of r_a and r_b it is.
 //
 // Half ranges. The integrand does not change if both cosines change their
 // sign, or if phi changes its sign. mu1 in [0, 1] and phi in [0, pi]
@@ -216,11 +220,11 @@ static __device__ __forceinline__ STAGE(sides) STAGE(make_sides)(
 //   |k_i + q|^2, with zero spectra
 // ---------------------------------------------------------------------------
 static __device__ __forceinline__ STAGE(loop_point) STAGE(place_loop_point)(
-    const STAGE(triangle)& t,
-    const STAGE(sides)& sides,
-    const REAL q2,
-    const REAL qx,
-    const REAL qz
+    const STAGE(triangle)& t,   // the triangle: k1, k2x, k2z
+    const STAGE(sides)& sides,  // its squared sides k_i^2
+    const REAL q2,              // q^2
+    const REAL qx,              // q in the plane, normal to k1
+    const REAL qz               // q along k1
   )
 {
   const REAL side2[3] = {sides.k1_2, sides.k2_2, sides.k3_2};
@@ -262,9 +266,10 @@ static __device__ __forceinline__ STAGE(loop_point) STAGE(place_loop_point)(
 // The closed terms are the same at q and at -q, so bispectrum_closed
 // evaluates them once, with factors twice those of source/README.md,
 // section The bispectrum (12 for the 6 of B321b, 24 for the 12 of B411).
-// front = (ln lambda - ln q_min)/(4 pi^2) of the
-// callers then gives the integral over all directions (source/README.md,
-// section The bispectrum samples).
+//
+// The volume. front = (ln lambda - ln q_min)/(4 pi^2) of the callers then
+// gives the integral over all directions (source/README.md, section The
+// bispectrum samples).
 //
 // Side effects: none. Thread safety: any thread may call it.
 //
@@ -276,8 +281,8 @@ static __device__ __forceinline__ STAGE(loop_point) STAGE(place_loop_point)(
 //   the sum of the terms at q and -q
 // ---------------------------------------------------------------------------
 static __device__ __forceinline__ REAL STAGE(sum_diagrams)(
-    const STAGE(sides)& sides,
-    const STAGE(loop_point)& point
+    const STAGE(sides)& sides,      // the sides of the triangle
+    const STAGE(loop_point)& point  // q, with its spectra filled in
   )
 {
   const STAGE(loop_point) opposite = STAGE(opposite_point)(&point);

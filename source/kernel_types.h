@@ -6,29 +6,35 @@
 // Vectors and lanes. SIMD instructions ("single instruction, multiple data")
 // apply one operation to several numbers at once. A v4d holds four doubles,
 // and a v8f eight floats: 256 bits each. Each position in a vector is a lane.
-// The operators +, -, * and / act lane by lane, as on numbers side by side,
-// so lane l of a result depends only on lane l of the inputs. What a lane
-// holds depends on the place: one wavenumber of a bucket in add_block of
+//
+// What a lane holds. The operators +, -, * and / act lane by lane, as on
+// numbers side by side, so lane l of a result depends only on lane l of the
+// inputs. A lane holds one wavenumber of a bucket in add_block of
 // batch_samples.h, and one sample everywhere else, such as in the kernels of
 // spt_kernels.h (source/README.md, section Vectors of four and eight numbers).
 //
 // SIMDe. The library SIMDe (headers only) defines the AVX2 and FMA functions
-// of x86 processors, simde_mm256_*, for every processor. It turns them into
-// AVX2 instructions on x86, and into NEON instructions on ARM processors
-// such as Apple Silicon. Each function is explained where this file uses it
-// first.
+// of x86 processors, simde_mm256_* for 256 bits and simde_mm_* for 128 bits,
+// for every processor. It turns them into AVX2 instructions on x86, and into
+// NEON instructions on ARM processors such as Apple Silicon. Each function
+// is explained where this file uses it first.
 //
 // Two parts. The part between #ifndef CUDEFT_KERNEL_TYPES_H and its #endif
-// is compiled once: the types, the constants, and every function in its
-// two versions, _v4d and _v8f. The part after the #endif is read again at
-// every inclusion. It removes the macros of the last inclusion and defines
-// them for one type, which the includer chooses before the #include:
+// is compiled once: the types, the constants and the functions. Most
+// functions have two versions, _v4d and _v8f. exp_v4d and cos_pi_v4d have
+// only the v4d one, because only the placement of the samples in batch.c,
+// in 64 bits, calls them.
+//
+// The part after the #endif is read again at every inclusion. It removes the
+// macros of the last inclusion and defines them for one type, which the
+// includer chooses before the #include:
 //
 //   #define KERNEL_V4D   REAL is v4d, four doubles
 //   #define KERNEL_V8F   REAL is v8f, eight floats
 //
 // Then it removes KERNEL_V4D and KERNEL_V8F, so that the next inclusion
-// starts clean. Without KERNEL_V8F the type is v4d. batch.c includes this
+// starts clean. The file tests only KERNEL_V8F: without it the type is v4d,
+// and KERNEL_V4D names that choice for the reader. batch.c includes this
 // file twice, each time followed by spt_kernels.h and batch_samples.h, which
 // therefore exist in both versions.
 //
@@ -71,19 +77,24 @@ typedef double pair_of_floats __attribute__((may_alias, aligned(4)));
 #define NLANES_F32 8  // lanes of a v8f
 
 // ln 2, sqrt(2) and pi, to more digits than a double holds
-#define LN2 0.693147180559945309417  // ln 2
-#define SQRT2 1.41421356237309504880  // sqrt(2)
-#define PI 3.14159265358979323846  // pi
+#define LN2 0.693147180559945309417  // ln 2, in log_v4d, log_v8f, exp_v4d
+#define SQRT2 1.41421356237309504880  // sqrt(2), largest m of log_v4d, log_v8f
+#define PI 3.14159265358979323846  // pi, in cos_pi_v4d
 
 // ln 2 = LN2_HIGH + LN2_LOW. LN2_HIGH holds the first 32 bits (exp_v4d).
 #define LN2_HIGH 0.693147180369123816490  // ln 2 to 32 significant bits
 #define LN2_LOW 1.90821492927058770002e-10  // ln 2 - LN2_HIGH
 
-// The largest exponent |u| for which exp_small (e^u) is accurate; this u is
-// not the lattice coordinate. table_init of batch.c
-// spaces the rows of the linear spectrum so that ln P changes by less than
-// this from one row to the next. A lookup inside the table then needs only
-// exp_small (source/README.md, section The linear spectrum as a table).
+// The largest exponent |u| for which exp_small (e^u) is accurate. Here u is
+// a local name of this exponent. batch.c and source/README.md also use u for
+// the lattice coordinate, the position of a sample point on one axis of the
+// unit cube (source/README.md, section The variables of the samples); the
+// two are not related.
+//
+// table_init of batch.c spaces the rows of the linear spectrum so that ln P
+// changes by less than this from one row to the next. A lookup inside the
+// table then needs only exp_small (source/README.md, section The linear
+// spectrum as a table).
 #define MAX_SMALL_EXPONENT 0.10  // range of exp_small
 
 // ---------------------------------------------------------------------------
@@ -156,8 +167,13 @@ static inline v8f if_larger_v8f(
 //   - simde_mm256_castpd256_pd128(a) is the low half of a, and
 //     simde_mm256_extractf128_pd(a, 1) the high half;
 //   - simde_mm256_set_m128d(high, low) joins two halves.
-// SIMDE_X86_FMA_NATIVE is a macro of SIMDe: it is defined if the processor of
-// the build has the instructions FMA.
+// The _ps functions do the same for the eight floats of a v8f, in halves of
+// four. simde__m128d holds two doubles and simde__m128 four floats (128
+// bits); simde__m256i holds 256 bits read as integers (log_v4d).
+//
+// SIMDE_X86_FMA_NATIVE is a macro of SIMDe: it is defined if the compiler
+// may use the instructions FMA, as with -march=x86-64-v3, which
+// CMakeLists.txt adds on x86.
 //
 // In spt_kernels.h and batch_samples.h, the macro MADD names the version of
 // the type.
@@ -275,14 +291,13 @@ static inline v4d log_v4d(const v4d x)
   v4d m = simde_mm256_castsi256_pd(
     simde_mm256_or_si256(simde_mm256_and_si256(bits, low), one));
 
-  // The exponent as a double: its bits under those of 2^52, minus 2^52
-  //
-  // Step 2. simde_mm256_srli_epi64(bits, 52) shifts each 64-bit lane to the
-  // right by 52 bits and fills with zeros: the integer e + 1023 is left (the
-  // sign bit is 0). AVX2 has no instruction that converts a 64-bit integer to
-  // a double. So the code writes the integer into the fraction bits of the
-  // double 2^52 (OR). Doubles between 2^52 and 2^53 are 1 apart, so this
-  // double is exactly 2^52 + e + 1023, and subtracting 2^52 + 1023 leaves e.
+  // Step 2: the exponent as a double. simde_mm256_srli_epi64(bits, 52)
+  // shifts each 64-bit lane to the right by 52 bits and fills with zeros:
+  // the integer e + 1023 is left (the sign bit is 0). AVX2 has no
+  // instruction that converts a 64-bit integer to a double. So the code
+  // writes the integer into the fraction bits of the double 2^52 (OR).
+  // Doubles between 2^52 and 2^53 are 1 apart, so this double is exactly
+  // 2^52 + e + 1023, and subtracting 2^52 + 1023 leaves e.
   const v4d two52 = simde_mm256_set1_pd(4503599627370496.0);
   v4d e = simde_mm256_castsi256_pd(simde_mm256_or_si256(
     simde_mm256_srli_epi64(bits, 52), simde_mm256_castpd_si256(two52)));
@@ -349,10 +364,11 @@ static inline v8f log_v8f(const v8f x)
 //
 // Why. linear_spectrum of batch_samples.h computes P between two rows of the
 // table as P_row e^u, where |u| < MAX_SMALL_EXPONENT = 0.1 inside the table.
-// Here u is a local name of this exponent, the change of ln P from the row,
-// not the lattice coordinate.
-// A short series is then accurate enough. It is much cheaper than exp of
-// math.h, which also takes one number at a time.
+// For so small a |u| a short series is accurate enough. It is much cheaper
+// than exp of math.h, which also takes one number at a time.
+//
+// The name u. It is a local name of this exponent, the change of ln P from
+// the row, not the lattice coordinate (see MAX_SMALL_EXPONENT).
 //
 // The series in Horner form, from the innermost term:
 //
@@ -361,11 +377,15 @@ static inline v8f log_v8f(const v8f x)
 // with the terms up to u^8/8! for v4d, and up to u^4/4! for v8f. Each line is
 // one fused multiply-add, u e + c (madd_v4d or madd_v8f).
 //
-// The error bound at |u| = 0.1:
+// The error bound for |u| <= 0.1, from the series and the roundings:
 //   - v4d: the first term left out is u^9/9! = 2.8e-15, so the relative error
-//     is below 3.1e-15 (the most at u = -0.1, where e^u = 0.905);
-//   - v8f: u^5/5! = 8.3e-8, a relative error below 1e-7, close to the
-//     rounding of a float (6e-8).
+//     is below 3.1e-15, roundings included (the most at u = -0.1, where
+//     e^u = 0.905);
+//   - v8f: the first term left out is u^5/5! = 8.3e-8. The series is off by
+//     at most 9.1e-8 relative (at u = -0.1), and the roundings of the floats
+//     add up to about 6e-8 more. Together the relative error stays below
+//     1.4e-7: the most is 1.36e-7, near u = 0.1, where the series is off by
+//     7.7e-8 and the last rounding is up to 5.4e-8.
 // For a larger |u| the error grows as |u|^9 (v4d) or |u|^5 (v8f), so the
 // callers take exp of math.h there.
 //
@@ -422,9 +442,11 @@ static inline v8f exp_small_v8f(const v8f u)
 //      the same time. small is added to the small terms first, and 1 last,
 //      which keeps the most digits.
 //   3. e^x = 2^n e^u. The bits of the double 2^n are (n + 1023) << 52, with 0
-//      in the fraction (log_v4d explains the bits). The sum 2^52 + n + 1023
-//      holds n + 1023 in its lowest bits, and simde_mm256_slli_epi64 shifts
-//      them to the place of the exponent.
+//      in the fraction (log_v4d explains the bits). The double
+//      2^52 + n + 1023 holds n + 1023 in its lowest bits.
+//      simde_mm256_slli_epi64 shifts each 64-bit lane left by 52: the sign
+//      and exponent bits of 2^52 leave the lane, and n + 1023 moves into the
+//      exponent field, with zeros below it.
 //
 // Worked example, x = 2: x/ln 2 = 2.885, so n = 3 and u = 2 - 3 ln 2 =
 // -0.0794. e^u = 0.92363, and 2^3 e^u = 7.38906 = e^2.
@@ -433,9 +455,10 @@ static inline v8f exp_small_v8f(const v8f u)
 // rounding of a double (1.1e-16). The error of the result is close to that
 // of exp of math.h, about one rounding.
 //
-// Limits. Beyond |x| = 700, 2^n leaves the range of the exponent, and the
-// result is wrong without a message. The callers pass |x| < 110: ln k and
-// ln lambda are at most 50 in size (structs.c).
+// Limits. The bits of 2^n need 1 <= n + 1023 <= 2046, so the method holds
+// for x from about -708.7 to 709.4; the bound 700 leaves a margin. Beyond
+// the edge the result is wrong, without a message. The callers pass
+// |x| < 110: ln k and ln lambda are at most 50 in size (structs.c).
 //
 // simde_mm256_round_pd with SIMDE_MM_FROUND_TO_NEAREST_INT rounds each lane
 // to the nearest integer (a tie to the even one). SIMDE_MM_FROUND_NO_EXC
@@ -499,9 +522,9 @@ static inline v4d exp_v4d(const v4d x)
 //
 // Example: x = 1/3 gives y = pi/6 = 0.5236 and sin(y) = 0.5 = cos(pi/3).
 //
-// Accuracy. The first term left out is y^23/23! < 2e-18. The error is at most
-// about 3e-16, as that of cos(pi x) with cos of math.h, where the product pi x
-// rounds as well.
+// Accuracy. The first term left out is y^23/23! < 2e-18. The absolute error
+// is at most about 3e-16, as that of cos(pi x) with cos of math.h, where the
+// product pi x rounds as well.
 //
 // Side effects: none. Thread safety: any number of threads may call it.
 //
@@ -547,6 +570,7 @@ static inline v4d cos_pi_v4d(const v4d x)
 // v4d. simde_mm_loadu_pd reads one pair into a vector of two doubles (128
 // bits). simde_mm256_castpd128_pd256 makes it the low half of a v4d, and
 // simde_mm256_insertf128_pd(v, w, 1) puts the pair w into the high half.
+//
 // simde_mm256_unpacklo_pd(ab, cd) takes the first number of each half of ab
 // and of cd, and simde_mm256_unpackhi_pd the second. Both work inside each
 // half of 128 bits, which is why ab holds the pairs of the lanes 0 and 2,
@@ -559,9 +583,11 @@ static inline v4d cos_pi_v4d(const v4d x)
 // v8f. A pair of floats takes 8 bytes, as a double, so one read of a
 // pair_of_floats gets a whole pair. simde_mm256_set_pd(d3, d2, d1, d0) puts
 // d0 into lane 0: the arguments start from the highest lane.
+//
 // simde_mm256_castpd_ps reads the four doubles as eight floats, without a
 // conversion. Each double is then two floats, its first number in the lower
 // lane, because x86 and ARM store the low bytes first.
+//
 // simde_mm256_shuffle_ps(a, b, imm) builds each half of 128 bits from two
 // floats of a and two of b of the same half, chosen by the 2-bit fields of
 // imm: 0x88 takes the floats 0 and 2 of each four, 0xDD the floats 1 and 3.
@@ -636,11 +662,13 @@ static inline void read_pairs_v8f(
 //   sum[l] += value_l
 //   return the sum over l of weight[l] value_l^2   (0 if weight is NULL)
 //
-// The factors. front is J unit: the volume J of the sample times the unit
-// of the spectra, the same for all lanes. It is not the front of batch.c,
-// which is the constant part of J. volume_l is k^3 or k^6 of the wavenumber
-// of the lane, so value_l is the contribution J f of the sample at that
-// wavenumber. weight[l] = 1/(allowed error)^2, so the return value is the
+// The factors. front is J unit: the volume J of the sample, without k^3 or
+// k^6, times the unit of the spectra, the same for all lanes. It is not the
+// front of batch.c, which is the constant part of J. volume_l is k^3 or k^6
+// of the wavenumber of the lane, so value_l is the contribution of the
+// sample at that wavenumber.
+//
+// The weights. weight[l] = 1/(allowed error)^2, so the return value is the
 // sum of (value_l/allowed error)^2, which the adaptation rounds add to the
 // cells of the sample. In the first adaptation round no error is known yet,
 // and cudeft_fill_bucket of batch.c puts 1/P(k)^2 in its place (with the
@@ -656,9 +684,11 @@ static inline void read_pairs_v8f(
 // each half to four doubles (simde_mm256_cvtps_pd, which is exact) and adds
 // it with add_values_v4d.
 //
-// Fixed order. The weights of the lanes 0, 1, 2, 3 are added in this order,
-// and for v8f the sum of the high half after the low half. So the result
-// does not depend on the threads.
+// Fixed order. The weights of the lanes 0, 1, 2, 3 are added in this order.
+// For v8f each half gives one number, and their sum is one addition, which
+// rounds the same in either order. C does not fix which of the two calls
+// runs first, but they write different elements of sum. So the result does
+// not depend on the threads or on the compiler.
 //
 // Side effects: adds to sum. Thread safety: any number of threads may call
 // them, each with its own sum.

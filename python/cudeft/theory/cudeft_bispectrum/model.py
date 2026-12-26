@@ -43,8 +43,8 @@ The two regions
 P_lin is a table of ln P on rows evenly spaced in ln k. Between the rows,
 ln P is a straight line in ln k, and the first and the last line continue
 beyond the table: the rule of cudeft_spectrum_logp of source/structs.c.
-Each triangle of a slice [nk, nu, nv] belongs to one of two regions
-(README, section How the table is filled).
+Each triangle of a slice, the table at one redshift [nk, nu, nv], belongs
+to one of two regions (README, section How the table is filled).
 
   1. cudeft.b_mmm(..., term="0") computes the triangles with u >= 1e-4,
      k_s > 1e-5 h/Mpc, |ln k| <= 40 for the three sides and for k_m + k_s,
@@ -56,6 +56,11 @@ Each triangle of a slice [nk, nu, nv] belongs to one of two regions
      into one, and works with logarithms, so it forms no product of two
      spectra (_eval_corner_chunk; README, FAQ: How does cudeft_bispectrum
      handle ultra-squeezed triangles?).
+
+With the default axes, region 1 holds at most 149,193 of the 617,793
+triangles of a slice (24 percent): u >= 1e-4 keeps 37 of the 97 points of
+ln u, and k_s > 1e-5 h/Mpc removes more. The tests of ln P can only move
+more triangles into region 2.
 
 The bounds of region 1 keep a margin from the limits of b_mmm. It refuses
 |ln k| > 50 and ln P > 50, and it counts a side of 1e-6 h/Mpc or less as
@@ -95,7 +100,7 @@ DEFAULT_BASELINE_LOGU_MIN = -24.0  # first ln u; the last is 0
 # The bounds of the checks of the inputs.
 MIN_AXIS_NODES = 4                 # fewest points of an axis of the table
 MIN_SPECTRUM_NODES = 2             # fewest rows of P_lin, z and Omega_m
-UNIFORM_AXIS_ULP_TOL = 64.0        # even axis: within 64 eps max(1, |x|)
+UNIFORM_AXIS_ULP_TOL = 64.0        # even axis: within 64 eps max(1, max |x|)
 UNIFORM_LOGK_STEP_TOL = 5.0e-4     # in steps; half of ROW_TOLERANCE of C
 GROWTH_ZERO_TOL = 1.0e-12          # largest allowed |D(0) - 1|
 C_INT32_MAX = int(np.iinfo(np.int32).max)  # largest C int, 2^31 - 1
@@ -122,10 +127,11 @@ DEFAULT_RESAMPLE_MIN_NODES = 256   # fewest rows of a resampled P_lin
 
 # F_2(a, b) = 5/7 + (mu/2)(a/b + b/a) + (2/7) mu^2, with mu the cosine of
 # the angle between the vectors a and b (README, section The tree-level
-# formula and four-dimensional table).
+# formula and four-dimensional table). As u -> 0,
+# F_2(k_m, k_l)/u^2 -> [3/7 (1 - v^2) - v^2]/2.
 F2_CONST = 5.0 / 7.0               # the constant 5/7 of F_2
 F2_QUAD = 2.0 / 7.0                # 2/7, the factor of mu^2
-F2_ML_LEAD = 3.0 / 7.0             # 3/7 of F_2(k_m, k_l)/u^2 at small u
+F2_ML_LEAD = 3.0 / 7.0             # factor of 1 - v^2 in that limit
 LN_TWO = float(np.log(2.0))        # ln 2, of the factor 2 of B_tree
 
 
@@ -340,8 +346,9 @@ def input_hashes(
     SHA-256 maps any sequence of bytes to a digest of 256 bits, written as
     64 hexadecimal digits. Equal inputs give equal digests, and different
     inputs give different digests in practice. The scheme is that of
-    input_hashes of the block bihalofit of CosmoLike Core, so the records
-    of the two blocks compare directly.
+    input_hashes of the block bihalofit of CosmoLike Core, so an array
+    hashed under the same name gets the same digest in the records of both
+    blocks.
 
       - An array: the digest of a JSON header with its shape and its type,
         followed by its bytes in C order. Two arrays with the same bytes
@@ -828,11 +835,12 @@ class TreeBispectrumProducer:
 
         The shape of a triangle depends on u and v only, not on r. The angle
         and the factors of F_2 therefore form arrays on the plane [nu, nv],
-        of 97 x 33 = 3,201 points with the defaults. The function also
-        splits the points [nk, nu, nv] of a slice by their sides into the
-        candidates of region 1 and the others (the docstring of the module).
-        _eval_tree_slice adds the tests of ln P, which depend on the
-        spectrum.
+        of 97 x 33 = 3,201 points with the defaults.
+
+        The function also splits the points [nk, nu, nv] of a slice by their
+        sides into the candidates of region 1 and the others (the docstring
+        of the module). _eval_tree_slice adds the tests of ln P, which
+        depend on the spectrum.
 
         The cache. self._geometry holds (key, geometry), with the key from
         the bytes of logk, logu and v. A call with the same axes returns the
@@ -992,8 +1000,9 @@ class TreeBispectrumProducer:
     ) -> np.ndarray:
         """Compute ln B_tree of region 2, with the form without cancellation.
 
-        With P_s, P_m and P_l the spectra at the three sides, and
-        Delta = ln P_l - ln P_m:
+        P_s, P_m and P_l are the spectra at the three sides, and
+        Delta = ln P_l - ln P_m is a step in ln P. Do not confuse it with
+        delta = ln(k_l/k_m), a step in ln k (eval_logp_and_diff). Then
 
             ln B_tree = ln 2 + ln P_s + ln P_m + ln(bracket),
             bracket   = reg_sm + reg_sl e^Delta - (v/2) (e^Delta - 1)/u
@@ -1010,7 +1019,7 @@ class TreeBispectrumProducer:
             large logarithms.
           - F_2(m, l) = u^2 f2_ml_over_u2 vanishes as u^2. The factor u^2
             goes into the exponential with P_l/P_s, so neither underflows
-            or overflows alone.
+            nor overflows alone.
 
         The spectra come from the same table and rule as in cudeft.b_mmm.
 
@@ -1028,8 +1037,9 @@ class TreeBispectrumProducer:
           ln B does not exist, or if ln B is not finite.
         """
         # The triangles: ik = index // nuv is the row of ln r, and
-        # index % nuv the point of the plane. The spectra at the three
-        # sides: k_m = r, k_s = u r, and k_l from Delta.
+        # index % nuv the point of the plane. The sides: k_m = r, k_s = u r
+        # and k_l = r e^delta, with delta = ln(1 + u v) (delta_logk_c).
+        # eval_logp_and_diff gives P_l through Delta = ln P_l - ln P_m.
         nuv = geometry["nuv"]
         k_idx = flat_indices // nuv
         uv_idx = flat_indices % nuv
@@ -1128,12 +1138,16 @@ class TreeBispectrumProducer:
                 phys_indices = cand
                 corner_indices = geometry["geom_corner_indices"]
             else:
-                # The tests of ln P, which depend on the spectrum. ln P of
-                # each side lies in [CUDEFT_MIN_LOGP, CUDEFT_MAX_LOGP], so
-                # that no product P_i P_j underflows. ln P <= CUDEFT_MAX_LOGP
-                # at k_m + k_s, the largest momentum that check_continuation
-                # of source/structs.c reads, so that b_mmm does not refuse
-                # the table there. power_ok holds one bool per candidate.
+                # The tests of ln P, which depend on the spectrum. power_ok
+                # holds one bool per candidate.
+                #   - ln P >= CUDEFT_MIN_LOGP at each side, so that no
+                #     product P_i P_j underflows.
+                #   - ln P <= CUDEFT_MAX_LOGP at each side and at k_m + k_s,
+                #     a margin below the limit 50 of check_continuation of
+                #     source/structs.c. It refuses a call whose line below
+                #     the first row passes ln P = 50 at the shortest side,
+                #     or whose line above the last row passes it at the
+                #     largest k1 + k2 = k_m + k_s.
                 k_cand = cand // nuv
                 uv_cand = cand % nuv
                 logk_m_cand = self.logk[k_cand]
@@ -1279,11 +1293,15 @@ class TreeBispectrumProducer:
             metadata: the settings, the numbers of triangles of the two
               regions, and the digests;
             background_z [nz_bg] and background_omega_m_z [nz_bg].
-          The keys are those of the block bihalofit of CosmoLike Core
-          (README, section Products and CosmoLike 3PCF handoff).
+          The keys are those of the block bihalofit of CosmoLike Core with
+          baseline_mode: table (README, section Products and CosmoLike 3PCF
+          handoff). Its default, baseline_mode: fit, puts fit curves into
+          native in place of log_bispectrum.
 
-        Side effects: sets _latest_cache, and _geometry for new axes.
-        Replaces the axes with checked copies if one of them changed.
+        Side effects: rewrites boost, block_size and lambda_cutoff with
+        their checked values. Sets _latest_cache, and _geometry for new
+        axes. If an axis changed, replaces the four axes with checked copies
+        and renews _checked_axis_objects and _checked_axes.
 
         Raises:
           ValueError for a missing input, a masked array, a value that is

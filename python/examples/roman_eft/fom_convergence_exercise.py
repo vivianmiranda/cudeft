@@ -1,24 +1,30 @@
-"""Test that derivative noise leaves the Fisher figure of merit of Roman intact.
+"""Predict how derivative noise inflates the Fisher figure of merit of Roman.
 
 A Fisher forecast needs the derivatives of the shear vector with respect to
 every parameter. Each evaluation of the model carries small numerical
 errors: the tolerances of integrals, the interpolation of tables, grids
 that change with the parameters. A finite difference divides them by the
 step, and the noise then inflates the figure of merit (FoM). The script
-measures this inflation for five configurations of the accuracy of
-CosmoLike and CAMB:
+measures the noise of each column and predicts the inflation, for five
+configurations of the accuracy of CosmoLike and CAMB:
 
-  mcmc               = the named setting "mcmc" of cosmolike-core;
-  fisher             = the named setting "fisher", which also turns every
-                       non-Limber early exit off;
+  mcmc               = the named setting "mcmc" of cosmolike-core, the
+                       fast one. With FKEM shear (the default of this
+                       script) its early exit stops the FKEM calculation of
+                       a pair of bins once FKEM and Limber agree within
+                       2e-4, and uses Limber above. Two points of a stencil
+                       can stop at different multipoles, which puts a step
+                       into the derivative;
+  fisher             = the named setting "fisher": denser tables and
+                       quadrature, and every early exit off (tolerance 0);
   fisher_step_half   = fisher with half the steps;
   fisher_step_double = fisher with double the steps;
   refined_boost3     = fisher with higher accuracy, the reference.
 
 For each one, it computes five-point derivatives of the 1080-entry shear
-vector around the fiducial model of arXiv:2603.13031 (its Table I), the
-noise of each column, sigma_hat_j = |L^-1 Delta^4 m_j| / sqrt(70), and the
-predicted inflation
+vector around the fiducial model (Table I of arXiv:2603.13031, with
+w_0 = -1, w_a = 0 and mnu = 0 of this code), the noise of each column,
+sigma_hat_j = |L^-1 Delta^4 m_j| / sqrt(70), and the predicted inflation
 
     delta ln FoM ~= (1/2) sum_j R_j^2 a_j sigma_j^2,
     R_j^2 = C_jw C_w^-1 C_wj / sigma_j^2,
@@ -26,10 +32,17 @@ predicted inflation
 
 L is the Cholesky factor of the covariance of the data, Delta^4 m_j the
 fourth difference of the stencil of parameter j, eps_j its step, C the
-inverse of the Fisher matrix with the priors, and sigma_j^2 = C_jj.
-roman_eft_common.eq86_fom_diagnostic explains each term. Two pairs get a
-FoM: (Omega_m, A_s) with A_s, Omega_m and the nuisance parameters free, and
-(w_0, w_a) with the seven cosmological parameters free.
+inverse of the Fisher matrix with the priors, sigma_j^2 = C_jj, and w the
+pair of the FoM (not w_0): C_w is the 2 x 2 block of C of the pair and C_jw
+row j of C in its two columns. roman_eft_common.eq86_fom_diagnostic
+explains each term.
+
+Two pairs get a FoM: (Omega_m, A_s) with A_s, Omega_m and the nuisance
+parameters free, and (w_0, w_a) with the seven cosmological parameters and
+the nuisance parameters free. The test passes if
+sum_j R_j^2 a_j sigma_j^2 < 1e-2: a predicted inflation below 0.5%.
+
+The Terms of roman_eft_common.py define Limber, FKEM, HMCode2020 and LCDM.
 python/examples/roman_eft/README.md, section Fisher FoM convergence test,
 explains the method and gives the results.
 
@@ -106,6 +119,9 @@ def _build_camb_tables(cosmo, camb_settings_obj, use_ee2=False, ee2_emu=None):
     Returns:
       (tables, ln_p_nl): the dictionary of get_camb_cosmology, and
       ln P_EE2 [nk, nz] on its grid, or None without use_ee2.
+
+    Raises:
+      ModuleNotFoundError with use_ee2 and without euclidemu2.
     """
     import cosmolike_core as cl
 
@@ -134,19 +150,19 @@ def _build_camb_tables(cosmo, camb_settings_obj, use_ee2=False, ee2_emu=None):
 
 
 def run_setting_fisher(
-    label: str,
-    cl_settings: str,
-    camb_overrides: dict,
-    cl_overrides: dict,
-    nz_centers: np.ndarray,
-    chol_l: np.ndarray,
-    threads: int = 8,
-    step_scale: float = 1.0,
-    include_w0wa: bool = True,
-    use_ee2: bool = False,
-    adopt_limber_ss: int = 0,
-    mask: np.ndarray | None = None,
-    camb_cache: dict | None = None,
+    label: str,                      # name of the configuration
+    cl_settings: str,                # named setting
+    camb_overrides: dict,            # CambSettings fields to replace
+    cl_overrides: dict,              # native CosmoLike controls
+    nz_centers: np.ndarray,          # n(z) [400, 9]
+    chol_l: np.ndarray,              # Cholesky factor [ndata, ndata]
+    threads: int = 8,                # number of CosmoLike threads
+    step_scale: float = 1.0,         # factor of every step
+    include_w0wa: bool = True,       # True: seven cosmological parameters
+    use_ee2: bool = False,           # True: P_EE2 as P_NL
+    adopt_limber_ss: int = 0,        # 1: Limber shear; 0: FKEM
+    mask: np.ndarray | None = None,  # kept entries [1080], or None
+    camb_cache: dict | None = None,  # shared CAMB cache, or None
 ) -> dict:
     """Compute the Fisher matrix of one configuration and its noise tests.
 
@@ -166,10 +182,14 @@ def run_setting_fisher(
          F and, with include_w0wa, of the FoM of (w_0, w_a) on all of F.
 
     The CAMB cache. camb_cache maps (the CAMB settings, use_ee2, the
-    cosmology rounded to 12 digits) to the result of _build_camb_tables.
+    cosmology rounded to 12 decimals) to the result of _build_camb_tables.
     Configurations with the same CAMB settings share the fiducial point,
     and their stencils share the points that coincide, such as +h of
     fisher and +2 (h/2) of fisher_step_half.
+
+    Side effects: creates a RomanShearEngine, which replaces the native
+    model of cosmolike-core, and adds every CAMB result it computes to
+    camb_cache.
 
     Arguments:
       label           = name of the configuration in the results.
@@ -404,6 +424,9 @@ def main():
     Side effects: writes --out after each configuration and at the end,
     writes the covariance cache when it computes the covariance, and prints
     one line per configuration.
+
+    Returns:
+      None.
     """
     parser = argparse.ArgumentParser(
         description="Verify Eq. (86) / Table 16 FoM convergence for Roman cosmic shear."
@@ -443,8 +466,16 @@ def main():
     include_w0wa = not use_ee2
 
     # The configurations: (label, named setting, CAMB overrides, CosmoLike
-    # overrides, step scale). refined_boost3 raises the CAMB and CosmoLike
-    # accuracy above fisher and serves as the reference.
+    # overrides, step scale). refined_boost3, the reference, is fisher with
+    # these controls raised (the value of fisher in brackets):
+    #   - CAMBAccuracyBoost 2.5 (2.0): the accuracy boost of CAMB itself;
+    #   - CLAccuracyBoost 3.0 (2.0): the number of k and z nodes of the
+    #     power tables that CAMB fills for CosmoLike;
+    #   - k_per_logint 75 (50): the CAMB samples per log interval of k;
+    #   - kmax 22.5 1/Mpc (15): the largest k that CAMB computes;
+    #   - accuracy_boost 3.0 (2.0): the sizes of the internal tables of
+    #     CosmoLike;
+    #   - integration_accuracy 2 (1): the quadrature level of CosmoLike.
     configs = [
         ("mcmc", "mcmc", {}, {}, 1.0),
         ("fisher", "fisher", {}, {}, 1.0),
@@ -461,7 +492,9 @@ def main():
 
     # One iteration: one configuration. The CAMB cache is shared by all.
     # After each one the script prints one line and writes the JSON, so a
-    # stopped run keeps the finished configurations.
+    # stopped run keeps the finished configurations. "Eq. 86" and
+    # "Table 16" in the printed title name the noise test of
+    # eq86_fom_diagnostic (its docstring explains the labels).
     results = []
     camb_cache = {}
     print("=== Roman Cosmic Shear FoM Convergence Exercise (Eq. 86 & Table 16) ===", flush=True)

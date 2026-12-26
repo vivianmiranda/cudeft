@@ -35,8 +35,11 @@
 # the command line, and that CMake remembers between runs.
 #
 #   CUDEFT_GPU                 ON adds the CUDA code. Its default is the
-#                              environment variable of the same name, so
-#                              CUDEFT_GPU=ON pip install . turns it on.
+#                              environment variable of the same name, read
+#                              at the first configuration of a build
+#                              folder. pip builds in a new folder each
+#                              time, so CUDEFT_GPU=ON pip install . turns
+#                              it on.
 #   CUDEFT_ALLOW_FETCHCONTENT  ON (the default) lets the build download the
 #                              headers of CARMA and SIMDe if they are missing.
 #                              OFF forbids every download.
@@ -71,8 +74,10 @@ option(CUDEFT_GPU "Add the NVIDIA CUDA GPU backend" "$ENV{CUDEFT_GPU}")
 option(CUDEFT_ALLOW_FETCHCONTENT "Download CARMA and SIMDe if missing" ON)
 
 # The C files follow the C99 standard, the C++ files the C++23 standard.
-# CMAKE_CXX_STANDARD_REQUIRED stops the configuration if the C++ compiler does
-# not know C++23, instead of using an older standard.
+# CMake passes them with its default, the GNU extensions: -std=gnu99 and
+# -std=gnu++23, or -std=gnu++2b on compilers that know C++23 by its draft
+# name. CMAKE_CXX_STANDARD_REQUIRED stops the configuration if the C++
+# compiler does not know C++23, instead of using an older standard.
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -136,8 +141,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64")
 endif()
 # $<$<COMPILE_LANGUAGE:C,CXX>:...> is a generator expression: CMake evaluates
 # it for each file when it writes the build commands. The flags reach C and C++
-# files only. The CUDA compiler nvcc does not accept them, and the GPU code
-# keeps the arithmetic of nvcc (source/cuda/README.md).
+# files only. The CUDA compiler nvcc does not accept them, so cuda_batch.cu,
+# its GPU code and its processor code, keeps the default arithmetic of nvcc
+# and of the host compiler (source/cuda/README.md).
 add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:${arithmetic}>")
 
 # --- 1. OPTIONAL CUDA GPU BACKEND ---
@@ -177,9 +183,11 @@ if(CUDEFT_GPU)
   # code for the processor to the C++ compiler of the system, the host
   # compiler.
   #
-  # PUBLIC passes the definition CUDEFT_HAS_BATCH_GPU to every target that
-  # links the library, here the module: batch.c and batch_gpu.h then call the
-  # GPU functions.
+  # PUBLIC passes the definition CUDEFT_HAS_BATCH_GPU to the library itself
+  # and to every target that links it, here the module. cuda_batch.cu needs
+  # it: without it, batch_gpu.h would define the stand-in functions of a
+  # build without the GPU code, under the names that cuda_batch.cu defines.
+  # batch.c then calls the GPU functions that batch_gpu.h declares.
   add_library(cudeft_cuda STATIC source/cuda/cuda_batch.cu)
   target_compile_definitions(cudeft_cuda PUBLIC CUDEFT_HAS_BATCH_GPU)
 endif()
@@ -216,5 +224,6 @@ endif()
 set_target_properties(_cudeft PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
 # The module goes into the folder cudeft of the wheel, next to the Python file
 # python/cudeft/__init__.py (wheel.packages in pyproject.toml), which imports
-# it as the submodule "._cudeft" of the package (_load_compiled_module).
+# it as cudeft._cudeft, by the relative name "._cudeft"
+# (_load_compiled_module).
 install(TARGETS _cudeft LIBRARY DESTINATION cudeft)

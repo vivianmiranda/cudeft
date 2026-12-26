@@ -16,8 +16,9 @@ file tests numerical building blocks with known answers:
 The file calls no loop integral and needs no cosmolike-core. roman_eft_common
 is not part of the installed package, so the file adds its folder of the
 repository to the import path (ROMAN_DIR). Without SciPy,
-pytest.importorskip below skips the whole file. The section The Roman
-helpers: test_roman_eft_helpers.py of tests/README.md explains each test.
+pytest.importorskip below skips the whole file. The sections The Roman
+helpers: test_roman_eft_helpers.py and The Fisher and shear helpers:
+test_roman_eft_helpers.py of tests/README.md explain the tests.
 """
 
 from __future__ import annotations
@@ -75,11 +76,11 @@ def test_bspline_partition_of_unity_and_invertibility():
         partition of unity), and no value is below -1e-15;
       - at z = -0.5, 4.1 and 10, outside the interval, every value is 0;
       - the 9 x 9 matrix B_j(z_i) at the 9 evenly spaced z_i = 0, 0.5, ...,
-        4, which are not the knots, has a condition number below 100. So
-        the values of a spline at these redshifts fix its 9 coefficients.
-        The condition number, the ratio of the largest to the smallest
-        singular value, bounds how much a relative error of the values
-        grows in the coefficients.
+        4 (three of them, 0, 2 and 4, are knots) has a condition number
+        below 100. So the values of a spline at these redshifts fix its 9
+        coefficients. The condition number, the ratio of the largest to the
+        smallest singular value, bounds how much a relative error of the
+        values grows in the coefficients.
     """
     z = np.linspace(0.0, 4.0, 201)
     basis = bspline_basis(z, n_b=9, z_min=0.0, z_max=4.0)
@@ -103,13 +104,14 @@ def test_nowiggle_and_ir_damping_behavior():
     The BAO are the baryon acoustic oscillations, wiggles of P_lin(k).
     nowiggle_spectrum removes them with a discrete sine transform (DST)
     and keeps the smooth part of the spectrum
-    (python/cudeft/theory/README.md, section IR resummation). The input is
-    a smooth spectrum from eh_nowiggle, the fitting formula without BAO of
-    arXiv:astro-ph/9709112, at 800 wavenumbers from 1e-4 to 10 h/Mpc, times
-    1 + 0.06 env(k) sin(105 k). These are wiggles of at most 6%, with the
-    period 2 pi/105 h/Mpc of a BAO scale of 105 Mpc/h, under the envelope
-    env(k) = exp(-k^2/(2 x 0.18^2)) [1 - exp(-(k/0.03)^4)], k in h/Mpc,
-    which rises near 0.03 h/Mpc and falls as a Gaussian of width
+    (python/cudeft/theory/README.md, section IR resummation).
+
+    The input is a smooth spectrum from eh_nowiggle, the fitting formula
+    without BAO of arXiv:astro-ph/9709112, at 800 wavenumbers from 1e-4 to
+    10 h/Mpc, times 1 + 0.06 env(k) sin(105 k). These are wiggles of at
+    most 6%, with the period 2 pi/105 h/Mpc of a BAO scale of 105 Mpc/h.
+    The envelope env(k) = exp(-k^2/(2 x 0.18^2)) [1 - exp(-(k/0.03)^4)], k
+    in h/Mpc, rises near 0.03 h/Mpc and falls as a Gaussian of width
     0.18 h/Mpc. The checks:
       - the no-wiggle spectrum is positive;
       - between 0.04 and 0.25 h/Mpc, nowiggle_spectrum cuts the largest
@@ -120,8 +122,8 @@ def test_nowiggle_and_ir_damping_behavior():
       - the damping scale Sigma^2 of ir_damping_sigma2 lies between 0 and
         200 (Mpc/h)^2;
       - ir_resum_piece, X_nw + (X - X_nw) D, leaves a spectrum without
-        wiggles, X = X_nw, unchanged within 1e-14, whatever the damping
-        factor D;
+        wiggles, X = X_nw, unchanged within 1e-14. This holds for any D;
+        the test uses D_2 at Sigma^2 (loop_order=2, piece_order=0);
       - the damping factors of orders 0, 1 and 2 grow with the order:
         e^-S <= e^-S (1 + S) <= e^-S (1 + S + S^2/2), with S = k^2 Sigma^2.
     No check compares Sigma^2 or a damping factor with an independent value.
@@ -274,41 +276,60 @@ def test_uv_completion_continuity():
 def test_eq86_fom_diagnostic_exact_small_noise():
     """The first-order estimate of eq86_fom_diagnostic matches the exact one.
 
-    The Fisher matrix. For data m with covariance C, it is F = J^T C^-1 J,
-    with J_ij = dm_i/dtheta_j the derivatives of the data with respect to
-    the parameters theta. Its inverse approximates the covariance of the
-    parameters. The figure of merit (FoM) of a pair of parameters is
-    det(C_w)^(-1/2), with C_w the 2 x 2 block of F^-1 of the pair: the
-    smaller the error ellipse of the pair, the larger the FoM.
+    The Fisher matrix. For data m with covariance Sigma (not the damping
+    scale Sigma^2 of the test above), it is F = J^T Sigma^-1 J, with
+    J_ij = dm_i/dtheta_j the derivatives of the data with respect to the
+    parameters theta. Its inverse approximates the covariance of the
+    parameters.
+
+    The figure of merit (FoM) of a pair of parameters is det(C_w)^(-1/2),
+    with C_w the 2 x 2 block of F^-1 of the pair: the smaller the error
+    ellipse of the pair, the larger the FoM.
 
     The noise (python/examples/roman_eft/README.md, section Estimating
     derivative noise and FoM inflation). The derivatives come from
-    five-point differences with the step eps_j. Numerical noise of the
-    model at their points, of size sigma_hat_j in units of the errors of
-    the data, adds on average a_j = (130/144) (sigma_hat_j/eps_j)^2 to the
-    diagonal element j of F, and so raises the FoM. To first order,
+    five-point differences: the model at p_j - 2 eps_j, p_j - eps_j,
+    p_j + eps_j and p_j + 2 eps_j, the points of the stencil.
+
+    With Sigma = L L^T, the vector L^-1 n gives the noise n of one
+    evaluation in units of the errors of the data, without correlation:
+    the whitened noise. sigma_hat_j^2 is the expected |L^-1 n|^2 over all
+    the data.
+
+    Such noise at the four points adds on average
+    a_j = (130/144) (sigma_hat_j/eps_j)^2 to the diagonal element j of F,
+    and so raises the FoM.
+
+    The first-order estimate, equation (5) of that README section:
     delta ln FoM = (1/2) sum_j R_j^2 a_j sigma_j^2, with
     sigma_j^2 = (F^-1)_jj and R_j^2 the fraction of the variance of
-    parameter j that the pair explains. The criterion of the function asks
-    for sum_j R_j^2 a_j sigma_j^2 < 1e-2.
+    parameter j that the pair explains.
 
-    The test. F = M^T M of 4 parameters (w, wa, nuis1, m1), from a fixed
-    4 x 4 matrix M, plus Gaussian priors on nuis1 and m1 (the inverse
-    variances 0.5 and 1 on the diagonal), and the pair (w, wa). The column
-    of m1 has no noise and no step, as an analytic derivative has. The
-    checks:
+    The function asks for sum_j R_j^2 a_j sigma_j^2 < 1e-2, a predicted
+    rise of the FoM below 0.5%. The 86 in the names is a label; the same
+    README section says where it comes from.
+
+    The test. F = M^T M of 4 parameters, from a fixed 4 x 4 matrix M. Their
+    names only label the columns of this toy: w and wa (as the parameters
+    w_0 and w_a of the equation of state of dark energy), nuis1 (a
+    nuisance parameter) and m1 (as a shear calibration bias).
+
+    Gaussian priors on nuis1 and m1 add the inverse variances 0.5 and 1 to
+    the diagonal, and the pair of the FoM is (w, wa). The column of m1 has
+    no noise and no step, as an analytic derivative has. The checks:
       - the criterion passes;
       - a_j = 0 for m1;
-      - every R_j^2 lies in [0, 1], and R^2 = 1 for w and wa, within 1e-12;
+      - every R_j^2 lies in [0, 1], and R_j^2 = 1 for w and wa, within
+        1e-12;
       - the first-order delta ln FoM equals the exact
         ln[FoM(F + diag(a))/FoM(F)] within 1e-3 relative.
     Example: for w, sigma_hat = 1e-4 and eps = 0.02 give
     a = (130/144) (1e-4/0.02)^2 = 2.26e-5.
 
     What it does not cover: the values of a_j other than 0. The exact ratio
-    takes the same a_j as the estimate, so the test also passes with another
-    weight in place of the 130/144 of the five-point derivative. The 86 in
-    the names numbers the criterion in the notes that derived it.
+    takes the same a_j as the estimate, so the test also passes with
+    another weight of moderate size, such as 0.5 or 1, in place of the
+    130/144 of the five-point derivative.
     """
     # F = M^T M is symmetric and positive definite: every row of M has a
     # diagonal element larger than the sum of the sizes of the others, so M
@@ -346,8 +367,8 @@ def test_eq86_fom_diagnostic_exact_small_noise():
 def test_stencils_and_shear_calibration_jacobian():
     """The finite differences are exact where they should be, and dxi/dm too.
 
-    The stencils, with the step h = 0.05 and the quartic
-    f(x) = 1 + 2x + 3x^2 - 4x^3 + 5x^4:
+    The stencils, with the step h = 0.05 (a step, not the Hubble h) and the
+    quartic f(x) = 1 + 2x + 3x^2 - 4x^3 + 5x^4:
       - five_point_derivative, [f(-2h) - 8 f(-h) + 8 f(h) - f(2h)]/(12 h),
         is exact for polynomials up to degree 4, so it must give f'(0) = 2
         within 1e-12;
@@ -355,24 +376,29 @@ def test_stencils_and_shear_calibration_jacobian():
         for a cubic and 24 h^4 times the coefficient of x^4, so it must give
         120 h^4 = 7.5e-4 within 1e-12 relative.
 
-    Whitened noise. With the Cholesky factor L of the covariance, C = L L^T,
-    the vector L^-1 x has noise of variance 1 in every element and no
-    correlation: it is whitened. whitened_fourth_diff_noise gives
-    |L^-1 Delta^4 m|/sqrt(70), because the fourth difference multiplies the
-    variance of independent noise by 1 + 16 + 36 + 16 + 1 = 70. With
-    Delta^4 m = (2, 0) and L = diag(2, 2) it must give 1/sqrt(70).
+    Whitened noise. With the Cholesky factor L of the data covariance,
+    Sigma = L L^T, a data vector v with this covariance gives L^-1 v, whose
+    noise has variance 1 in every element and no correlation: it is
+    whitened. whitened_fourth_diff_noise gives |L^-1 Delta^4 m|/sqrt(70),
+    because the fourth difference multiplies the variance of independent
+    noise by 1 + 16 + 36 + 16 + 1 = 70.
+
+    With Delta^4 m = (2, 0) and L = diag(2, 2) it must give 1/sqrt(70),
+    within the default tolerance of np.isclose: 1e-5 of the value plus
+    1e-8.
 
     The shear calibration. The galaxies of the Roman example lie in 8 bins
     of redshift. The measured correlation of the shapes of bins i and j is
     (1 + m_i)(1 + m_j) xi_ij, with a bias m_i of each bin. The data hold the
     two correlation functions xi_+ and xi_- of the 36 pairs i <= j at 15
     angles, 1080 numbers; here xi_ij are seeded random numbers, and m_i
-    runs from -0.01 to 0.01. shear_calibration_jacobian gives the
-    derivatives with respect to the 8 biases in closed form, [1080, 8]. They
-    must agree within 1e-9 relative with central differences of step 1e-6.
-    These are exact here up to rounding, because each datum is at most
-    quadratic in each bias, and a central difference is exact for a
-    quadratic.
+    runs from -0.01 to 0.01.
+
+    shear_calibration_jacobian gives the derivatives with respect to the 8
+    biases in closed form, [1080, 8]. They must agree within 1e-9 relative
+    with central differences of step 1e-6. These are exact here up to
+    rounding, because each datum is at most quadratic in each bias, and a
+    central difference is exact for a quadratic.
     """
     h = 0.05
     xs = np.array([-2.0 * h, -h, 0.0, h, 2.0 * h])

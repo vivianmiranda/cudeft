@@ -29,10 +29,17 @@ The terms
     effective field theory of large-scale structure (EFT, or EFTofLSS)
     adds counterterms to them.
   - Counterterm. A known shape in k, such as k^2 P_lin, times a free
-    coefficient. The loops include momenta up to the cutoff Lambda, where
-    perturbation theory fails. The counterterms remove the effect of these
-    momenta and describe the effect of small-scale physics on large
-    scales. An analysis fits the coefficients to data.
+    coefficient. The loops include every momentum up to the cutoff Lambda,
+    10 h/Mpc by default, and so also momenta where perturbation theory
+    fails. The counterterms remove the effect of these momenta and
+    describe the effect of small-scale physics on large scales. An
+    analysis fits the coefficients to data.
+  - The terms of cudeft.p_mm. "1" is the one-loop spectrum P22 + P13, "2"
+    the two-loop spectrum, and "quad" the shape of the counterterm c_quad
+    with a factor 2: the term is 2 P_quad (source/README.md, equation (7)),
+    and counterterm_templates of ir_resummation.py halves it.
+  - Growth factor. D(z) is the linear growth factor, with D(0) = 1. Where D
+    does not depend on k, P_lin(k, z) = D(z)^2 P_lin(k, 0).
   - BAO and the no-wiggle spectrum. The baryon acoustic oscillations (BAO)
     are wiggles of P_lin(k) with a period of about 0.06 h/Mpc. The
     no-wiggle spectrum P_nw(k) has the broad shape of P_lin without them.
@@ -56,23 +63,26 @@ The terms
 
 What prepare computes
 ---------------------
-For one table of P_lin(k, 0) and a grid of redshifts z:
+For one table of P_lin(k, 0) and a grid of redshifts z, in the seven
+stages that the banners of prepare number:
 
-  1. cudeft.p_mm at z = 0, on the wavenumbers of the results k_eval_h: the
-     term "1" at one loop, and "1", "2" and "quad" at two loops. With IR
-     resummation, each term a second time from P_nw.
-  2. The loops at each z: D(z)^4 times the one loop and quad, D(z)^6 times
-     the two loops. The kernels of cudeft do not depend on time, so a term
-     with m factors P_lin scales as D(z)^(2m), exactly if D does not depend
-     on k (python/examples/README.md, section The rescaling and the
-     tables).
-  3. IR resummation of each piece.
-  4. The coefficients c(z) = c_bg(z) + delta_c(z): a background c_bg,
+  1. Check and copy every input.
+  2. The loops at z = 0, from the loop cache or from cudeft.p_mm on the
+     wavenumbers of the results k_eval_h: the term "1" at one loop, and
+     "1", "2" and "quad" at two loops. With IR resummation, each term a
+     second time from P_nw.
+  3. The output cache: a call whose output is there returns here.
+  4. The loops at each z: D(z)^4 times the one loop and quad, D(z)^6
+     times the two loops. The kernels of cudeft do not depend on time, so
+     a term with m factors P_lin scales as D(z)^(2m), exactly if D does
+     not depend on k (python/examples/README.md, section The rescaling and
+     the tables). Then IR resummation of each piece.
+  5. The coefficients c(z) = c_bg(z) + delta_c(z): a background c_bg,
      fitted or given, plus the sampled deviation delta_c of the mode
      "constant", "spline" or "pca".
-  5. P_EFT = P_SPT + sum_a c_a T_a, with the shapes T_a of
-     counterterm_templates, then the UV completion.
-  6. The refusal of a P_EFT that is not positive: NonPositivePowerError.
+  6. P_EFT = P_SPT + sum_a c_a T_a, with P_SPT = P_lin plus the loops and
+     the shapes T_a of counterterm_templates, then the UV completion.
+  7. The refusal of a P_EFT that is not positive: NonPositivePowerError.
 
 The two caches
 --------------
@@ -83,13 +93,24 @@ at most 8 entries by default. When it is full, it removes the entry used
 least recently: a least-recently-used (LRU) cache.
 
   - The loop cache. Its key covers the table of P_lin(k, 0), the
-    wavenumbers of the results and the settings of the loops. It keeps the
+    wavenumbers of the results and the settings of p_mm; with IR
+    resummation also its settings and the four parameters of the
+    Eisenstein-Hu fit of the no-wiggle split (cosmo_ir). It keeps the
     results of p_mm and Sigma^2(0). A call that changes only the
     counterterms, the redshifts, D(z) or the UV matching finds its loops
     there and makes no call of p_mm.
   - The output cache. Its key adds every other input of prepare. It keeps
     the final arrays, so a state that comes back, such as A in A -> B -> A,
-    costs no calculation.
+    costs no calculation while its loops are still in the loop cache.
+    Inside Cobaya such a short return never reaches prepare: by default
+    each block keeps its last three states (FAQ: Why does cudeft_pk use
+    two SHA-256 caches? of the README).
+
+The order of the lookups. Stage 2 looks up the loops before stage 3 looks
+up the output, so a call whose loops have left the loop cache computes
+them again before it finds its output. A call that raises at stage 7 adds
+loops but no output, so such calls can push loops out while the output
+stays.
 
 Every array of a result is a new copy, so a caller that writes into it
 does not change the cache (section Two-level caching and negative-power
@@ -146,19 +167,23 @@ NPZ_PCA_BASIS_KEYS = ("pca_basis", "U", "basis")     # names of U in a .npz
 DEFAULT_LAMBDA_CUTOFF = 10.0   # largest loop momentum Lambda [h/Mpc]
 DEFAULT_EVAL_KMIN = 1.0e-3     # first wavenumber of the results [h/Mpc]
 DEFAULT_EVAL_KMAX = 5.0        # last wavenumber of the results [h/Mpc]
-DEFAULT_EVAL_NK = 96           # wavenumbers of the results, even in ln k
+DEFAULT_EVAL_NK = 96           # number of k, evenly spaced in ln k
 DEFAULT_EPSREL = 1.0e-3        # allowed relative error of cudeft.p_mm
 DEFAULT_EPSABS = 5.0e-4        # allowed absolute error of cudeft.p_mm
 DEFAULT_EPSABS_SCALE = True    # True: epsabs in units of P_lin(k)
-DEFAULT_DEVICE = "auto"        # the GPU if there is one, else the processor
+DEFAULT_DEVICE = "auto"        # the GPU if has_gpu(), else the processor
 
 # The defaults of IR resummation (section IR resummation of
 # python/cudeft/theory/README.md). The no-wiggle split divides P_lin by the
-# smooth fit P_EH of Eisenstein and Hu, arXiv:astro-ph/9709112. The values
-# DEFAULT_EH_* enter P_EH when the argument cosmo_ir of prepare leaves them
-# out; the Cobaya class always passes those of the provider.
-DEFAULT_IR_R_LO = 60.0         # lower edge of the band of r_n cut [Mpc/h]
-DEFAULT_IR_R_HI = 220.0        # upper edge of the band of r_n cut [Mpc/h]
+# smooth fit P_EH of Eisenstein and Hu, arXiv:astro-ph/9709112. It then
+# removes, from a sine transform of ln(P_lin/P_EH), the band of distances r
+# from DEFAULT_IR_R_LO to DEFAULT_IR_R_HI, where the BAO wiggles lie
+# (nowiggle_spectrum).
+#
+# The values DEFAULT_EH_* enter P_EH when the argument cosmo_ir of prepare
+# leaves them out; the Cobaya class always passes those of the provider.
+DEFAULT_IR_R_LO = 60.0         # first distance of the cut band [Mpc/h]
+DEFAULT_IR_R_HI = 220.0        # last distance of the cut band [Mpc/h]
 DEFAULT_IR_N_DST = 1024        # points of the sine transform of the split
 DEFAULT_IR_N_Q = 192           # Gauss-Legendre points of Sigma^2(0)
 DEFAULT_EH_OMEGAM = 0.315      # Omega_m of P_EH
@@ -168,7 +193,9 @@ DEFAULT_EH_NS = 0.965          # spectral index n_s of P_EH
 
 # The defaults of the background fit (section The background counterterms of
 # the README), and the wavenumber at which prepare measures D(z) when the
-# caller gives no growth.
+# caller gives no growth. The Cobaya class passes D(z) itself, from
+# growth_k in 1/Mpc, so DEFAULT_K_GROWTH_H serves only a call of prepare
+# without growth.
 DEFAULT_FIT_KMIN = 0.01        # smallest wavenumber of the fit [h/Mpc]
 DEFAULT_FIT_LAMBDA = 0.01      # weight lambda of the smoothness term
 DEFAULT_K_GROWTH_H = 0.05      # k of D(z) from p_linear_zk [h/Mpc]
@@ -195,18 +222,20 @@ class NonPositivePowerError(ValueError):
     """P_EFT(k, z) has a value that is zero, negative or not finite.
 
     Large counterterms cause it, because a counterterm such as
-    2 pi^2 c (k/k_NL)^2 P_lin can exceed P_lin (section Counterterm modes
-    and parameter names of python/cudeft/theory/README.md).
-    EFTPowerProducer.prepare raises it, and the Cobaya class cudeft_pk
-    raises it as well for a ratio of baryon_suppression that is not
-    positive. It is a subclass of ValueError, so a caller that catches
-    ValueError catches it too. cudeft_pk catches it to reject the point
-    when its option reject_negative_pk is True.
+    2 pi^2 c (k/k_NL)^2 P_lin can exceed P_lin (FAQ: Why can the mode
+    "constant" make P_EFT negative? of python/cudeft/theory/README.md).
+
+    Who raises and catches it. EFTPowerProducer.prepare raises it, and the
+    Cobaya class cudeft_pk raises it as well for a ratio of
+    baryon_suppression that is not positive. It is a subclass of
+    ValueError, so a caller that catches ValueError catches it too.
+    cudeft_pk catches it to reject the point when its option
+    reject_negative_pk is True.
     """
 
 
 # ---------------------------------------------------------------------------
-# Lazy SciPy loader and input validation helpers
+# The SciPy import and the checks of the arguments
 # ---------------------------------------------------------------------------
 
 def _require_scipy_splines():
@@ -453,7 +482,7 @@ def _check_uniform_logk(
     k_h: np.ndarray,  # strictly increasing positive wavenumbers [h/Mpc]
     name: str,        # axis name for diagnostics
 ) -> np.ndarray:
-    """Compute ln k and check the rules of a table of cudeft.p_mm.
+    """Compute ln k, and check its range and its nearly equal steps.
 
     The C engine finds the row of a wavenumber by arithmetic, from its
     distance to the first row in units of the step, without a search. The
@@ -462,8 +491,20 @@ def _check_uniform_logk(
     step. An axis of two points has one step and passes. |ln k| must also
     be at most MAX_ABS_LOGK (50), the limit of the engine.
 
+    p_mm tests a table in another way (check_spectrum of source/structs.c):
+    each row must lie within 1e-3 of the mean step (ROW_TOLERANCE) from its
+    place on the even grid between the first and the last row. Neither test
+    implies the other. Example: 512 rows whose first step is s, then 255
+    steps of s (1 + 9e-4) and 255 of s (1 - 9e-4), pass here; the middle
+    row lies 0.23 steps from its place, so p_mm refuses the table.
+
     __init__ applies the same rules to the wavenumbers of the results,
-    k_eval_h, although p_mm takes those in any order and spacing.
+    k_eval_h. The bound on |ln k| holds there too, because the engine
+    refuses such a ln k of a result as well (check_numbers of
+    source/structs.c). The even spacing is a rule of this module only:
+    p_mm takes the ln k of the results in any order and spacing, and no
+    later step that reads k_eval_h (np.interp, the splines,
+    apply_uv_completion) needs even steps.
 
     Arguments:
       k_h  = the wavenumbers [h/Mpc] [n], already checked by _axis:
@@ -722,11 +763,14 @@ def load_pca_basis(
 
     In the mode "pca" the spline coefficients c_{a,j} are the first n_pca
     columns of U times the sampled amplitudes gamma_i (section Counterterm
-    modes and parameter names of python/cudeft/theory/README.md). The rows
-    of U go by coefficient, then by B-spline: coefficient a = 0 ... n_ct - 1
-    at B-spline j = 0 ... n_b - 1 is row a*n_b + j. Example at two loops
-    with n_b = 9: rows 0 to 8 hold c_bar_s_sq, rows 9 to 17 hold c_s1_sq,
-    and row 37 holds c_bar_stoch (a = 4) at the second B-spline (j = 1).
+    modes and parameter names of python/cudeft/theory/README.md).
+
+    The rows of U go by coefficient, then by B-spline: coefficient
+    a = 0 ... n_ct - 1 at B-spline j = 0 ... n_b - 1 is row a*n_b + j.
+    Example at two loops with n_b = 9: rows 0 to 8 hold c_bar_s_sq, rows 9
+    to 17 hold c_s1_sq, and row 37 holds c_bar_stoch (a = 4) at the second
+    B-spline (j = 1).
+
     The columns may have any finite values; the Roman example and the tests
     use orthonormal ones.
 
@@ -813,7 +857,7 @@ def load_pca_basis(
 
 
 # ---------------------------------------------------------------------------
-# 1. PowerSpectrumInterpolator
+# The interpolator: PowerSpectrumInterpolator
 # ---------------------------------------------------------------------------
 
 class PowerSpectrumInterpolator:
@@ -829,8 +873,10 @@ class PowerSpectrumInterpolator:
     a straight line in ln k: a power law. Its slope is that between the
     first two (or the last two) points of ln k, at the redshift of the
     query. A cubic spline continued beyond its points can bend away; the
-    straight line cannot. A query outside [kmin, kmax] or [zmin, zmax]
-    raises a ValueError (check_ranges).
+    straight line cannot.
+
+    A query outside [kmin, kmax] or [zmin, zmax] raises a ValueError
+    (check_ranges).
 
     The methods P(z, k, grid) and logP(z, k, grid) take the arguments of
     those of Cobaya's PowerSpectrumInterpolator, so a likelihood reads this
@@ -848,11 +894,11 @@ class PowerSpectrumInterpolator:
         self,
         z,                         # strictly increasing redshifts [nz]
         k,                         # strictly increasing wavenumbers [nk]
-        pk,                        # P(z, k) or ln P(z, k) (if logP=True) [nz, nk]
+        pk,                        # P or ln P (logP True) [nz, nk]
         extrap_kmin: float | None = None,  # lower power-law continuation bound
         extrap_kmax: float | None = None,  # upper power-law continuation bound
         logP: bool = False,        # True: pk already contains ln P(z, k)
-        units: str = "Mpc",        # "Mpc" (1/Mpc, Mpc^3) or "Mpc/h" (h/Mpc, (Mpc/h)^3)
+        units: str = "Mpc",        # "Mpc" or "Mpc/h"
     ) -> None:
         """Build the spline from copies of the arrays.
 
@@ -1097,11 +1143,12 @@ class PowerSpectrumInterpolator:
         With grid=True, RectBivariateSpline needs both axes in increasing
         order. For an axis in another order, the code sorts both axes,
         evaluates, and puts the rows and the columns back in the order of
-        the caller with the inverse permutation. Example: z_1d = [2, 0, 1]
-        gives iz = [1, 2, 0], the order that sorts it, and inv_z = [2, 0, 1].
-        The rows of the sorted result, taken in the order inv_z, are then
-        those of z = 2, 0 and 1. mergesort is a stable sort: equal values
-        keep their order.
+        the caller with the inverse permutation. mergesort is a stable sort:
+        equal values keep their order.
+
+        Example: z_1d = [2, 0, 1] gives iz = [1, 2, 0], the order that sorts
+        it, and inv_z = [2, 0, 1]. The rows of the sorted result, taken in
+        the order inv_z, are then those of z = 2, 0 and 1.
 
         Arguments:
           z_1d   = the redshifts [nz_q], in any order.
@@ -1171,7 +1218,9 @@ class PowerSpectrumInterpolator:
 
         Raises:
           ValueError if z or k is outside its range or not finite, if a k
-          is not above 0, or if grid is not a bool or None.
+          is not above 0, or if grid is not a bool or None. The ValueError
+          of NumPy if grid is False and z and k cannot be broadcast against
+          each other.
         """
         # A number has 0 axes (ndim 0); it decides grid=None.
         self.check_ranges(z, k)
@@ -1281,7 +1330,7 @@ class PowerSpectrumInterpolator:
 
 
 # ---------------------------------------------------------------------------
-# 2. EFTPowerProducer
+# The producer: EFTPowerProducer
 # ---------------------------------------------------------------------------
 
 class EFTPowerProducer:
@@ -1290,10 +1339,13 @@ class EFTPowerProducer:
     A producer holds the settings that stay fixed during a chain: the loop
     order, the cutoff, the wavenumbers of the results k_eval_h [h/Mpc], the
     mode of the counterterms, the settings of IR resummation and the
-    accuracy of cudeft.p_mm. Its method prepare takes what changes from
-    point to point, the linear spectrum, D(z) and the counterterms, and
-    returns P_EFT(k, z) on the grid (z, k_eval_h). The module docstring
-    lists the stages of prepare and explains the two caches.
+    accuracy of cudeft.p_mm.
+
+    Its method prepare takes what changes from point to point, the linear
+    spectrum, D(z) and the counterterms, and returns P_EFT(k, z) on the
+    grid (z, k_eval_h). The module docstring lists the stages of prepare
+    and explains the two caches. build_interpolator turns a result into a
+    PowerSpectrumInterpolator.
 
     With IR resummation, nowiggle_spectrum gives P_nw(k, 0),
     ir_damping_sigma2 gives the damping scale Sigma^2(0) [(Mpc/h)^2], p_mm
@@ -1301,52 +1353,53 @@ class EFTPowerProducer:
     the wiggles of each piece with Sigma^2(z) = D(z)^2 Sigma^2(0) (section
     IR resummation of python/cudeft/theory/README.md).
 
-    build_interpolator turns a result into a PowerSpectrumInterpolator.
     Side effects: prepare changes the caches and the counters of the
     producer.
     """
 
     def __init__(
         self,
-        k_eval_h=None,                         # eval k grid [h/Mpc] (None = build)
-        eval_kmin: float = DEFAULT_EVAL_KMIN,  # min k_eval_h if k_eval_h is None
-        eval_kmax: float = DEFAULT_EVAL_KMAX,  # max k_eval_h if k_eval_h is None
+        k_eval_h=None,                         # k of the results, or None
+        eval_kmin: float = DEFAULT_EVAL_KMIN,  # first k if k_eval_h is None
+        eval_kmax: float = DEFAULT_EVAL_KMAX,  # last k if k_eval_h is None
         eval_nk: int = DEFAULT_EVAL_NK,        # node count if k_eval_h is None
         loop_order: int = 2,                   # 1 or 2
-        lambda_cutoff: float = DEFAULT_LAMBDA_CUTOFF,  # loop cutoff Lambda [h/Mpc]
-        use_ir_resummation: bool = True,       # True: IR resummation
+        lambda_cutoff: float = DEFAULT_LAMBDA_CUTOFF,  # Lambda [h/Mpc]
+        use_ir_resummation: bool = True,       # True: damp the BAO wiggles
         counterterm_mode: str = "constant",    # "constant", "spline", or "pca"
-        n_spline: int = DEFAULT_SPLINE_NB,     # cubic B-spline basis count n_B
+        n_spline: int = DEFAULT_SPLINE_NB,     # number n_B of B-splines
         spline_zmin: float = DEFAULT_SPLINE_ZMIN,  # lower B-spline domain z_min
         spline_zmax: float = DEFAULT_SPLINE_ZMAX,  # upper B-spline domain z_max
-        n_pca: int | None = None,              # leading PCA columns (None = all)
+        n_pca: int | None = None,              # columns of U kept; None: all
         pca_basis=None,                        # 2D matrix or .npy / .npz path
         calibrate_background: bool = False,    # True: fit c_bg(z) to p_uv_zk
         k_fit_z0: float | None = None,         # max fit k at z=0 [h/Mpc]
         k_min_fit: float = DEFAULT_FIT_KMIN,   # min fit k [h/Mpc]
-        fit_lambda: float = DEFAULT_FIT_LAMBDA,  # continuity penalty lambda
-        k_uv: float | None = None,             # UV matching scale at z=0 [h/Mpc]
+        fit_lambda: float = DEFAULT_FIT_LAMBDA,  # weight of the smoothness term
+        k_uv: float | None = None,             # k_UV at z = 0 [h/Mpc]
         k_nl: float = DEFAULT_K_NL,            # counterterm pivot k_NL [h/Mpc]
         epsrel: float = DEFAULT_EPSREL,        # cudeft.p_mm relative tolerance
         epsabs: float = DEFAULT_EPSABS,        # cudeft.p_mm absolute tolerance
         epsabs_scale: bool = DEFAULT_EPSABS_SCALE,  # scale epsabs by P_lin(k)
-        n_calls: int | None = None,            # cudeft.p_mm max samples (None = default)
+        n_calls: int | None = None,            # p_mm sample limit, or None
         device: str = DEFAULT_DEVICE,          # "auto", "cpu", or "gpu"
         ir_r_bao_h: float = DEFAULT_R_BAO_H,   # BAO scale [Mpc/h]
-        ir_k_s: float = DEFAULT_IR_KS,         # IR separation scale [h/Mpc]
-        ir_r_lo: float = DEFAULT_IR_R_LO,      # DST notch lower bound [Mpc/h]
-        ir_r_hi: float = DEFAULT_IR_R_HI,      # DST notch upper bound [Mpc/h]
-        ir_n_dst: int = DEFAULT_IR_N_DST,      # DST grid length
-        ir_n_q: int = DEFAULT_IR_N_Q,          # Gauss-Legendre nodes for Sigma^2
-        loop_cache_size: int = DEFAULT_LOOP_CACHE_SIZE,      # Level 1 LRU size
-        output_cache_size: int = DEFAULT_OUTPUT_CACHE_SIZE,  # Level 2 LRU size
+        ir_k_s: float = DEFAULT_IR_KS,         # k_IR of Sigma^2 [h/Mpc]
+        ir_r_lo: float = DEFAULT_IR_R_LO,      # first r of the band [Mpc/h]
+        ir_r_hi: float = DEFAULT_IR_R_HI,      # last r of the band [Mpc/h]
+        ir_n_dst: int = DEFAULT_IR_N_DST,      # points of the sine transform
+        ir_n_q: int = DEFAULT_IR_N_Q,          # Gauss-Legendre points
+        loop_cache_size: int = DEFAULT_LOOP_CACHE_SIZE,      # most entries kept
+        output_cache_size: int = DEFAULT_OUTPUT_CACHE_SIZE,  # most entries kept
     ) -> None:
         """Check the settings, and start with two empty caches.
 
-        Every argument is checked here, so a wrong setting raises before any
-        calculation. The exceptions: eval_kmin, eval_kmax and eval_nk are
-        read only when k_eval_h is None, and pca_basis only in the mode
+        Every argument is checked here, so most wrong settings raise before
+        any calculation. The exceptions: eval_kmin, eval_kmax and eval_nk
+        are read only when k_eval_h is None, and pca_basis only in the mode
         "pca". The settings of IR resummation are checked also without it.
+        device="gpu" on a computer without a GPU passes here; the first call
+        of cudeft.p_mm raises the ValueError.
 
         Arguments:
           k_eval_h             = the wavenumbers of the results [h/Mpc]
@@ -1366,8 +1419,10 @@ class EFTPowerProducer:
           use_ir_resummation   = True: IR resummation of the BAO wiggles.
           counterterm_mode     = "constant", "spline" or "pca": the form of
                                  the sampled deviation delta_c(z).
-          n_spline             = the number n_B of cubic B-splines in z, 1
-                                 or more (modes "spline" and "pca").
+          n_spline             = the number n_B of B-splines in z, 1 or
+                                 more (modes "spline" and "pca"). They are
+                                 cubic for n_B >= 4; below, bspline_basis
+                                 uses the degree n_B - 1.
           spline_zmin          = the first redshift of the B-splines.
           spline_zmax          = the last redshift of the B-splines, above
                                  spline_zmin. Outside [spline_zmin,
@@ -1408,13 +1463,20 @@ class EFTPowerProducer:
           device               = "auto", "cpu" or "gpu": the device of p_mm.
           ir_r_bao_h           = the scale r_BAO of the BAO peak in the
                                  damping scale Sigma^2 [Mpc/h].
-          ir_k_s               = the wavenumber k_s that separates the long
-                                 flows in Sigma^2 [h/Mpc].
-          ir_r_lo              = the lower edge of the band of frequencies
-                                 r_n that the no-wiggle split cuts out of
-                                 the discrete sine transform (DST) [Mpc/h].
-          ir_r_hi              = the upper edge of that band [Mpc/h], above
-                                 ir_r_lo.
+          ir_k_s               = k_IR, the upper limit of the integral of
+                                 Sigma^2 over the wavenumbers q of the long
+                                 flows [h/Mpc] (section IR resummation of
+                                 the README).
+          ir_r_lo              = the first distance r of the band that the
+                                 no-wiggle split removes from the discrete
+                                 sine transform (DST) of ln(P_lin/P_EH)
+                                 [Mpc/h]. Coefficient n of the DST belongs
+                                 to a distance r_n; the BAO wiggles lie
+                                 near 105 Mpc/h (nowiggle_spectrum). Only
+                                 ir_r_lo and ir_r_hi place the band;
+                                 ir_r_bao_h enters Sigma^2 alone.
+          ir_r_hi              = the last distance of that band [Mpc/h],
+                                 above ir_r_lo.
           ir_n_dst             = the number of points of the DST, 8 or more.
           ir_n_q               = the number of Gauss-Legendre points of
                                  Sigma^2(0), 8 or more.
@@ -1454,8 +1516,9 @@ class EFTPowerProducer:
                 f"h/Mpc (got {lam_cut})."
             )
 
-        # The wavenumbers of the results, given or evenly spaced in ln k.
-        # Both pass the rules of the tables of p_mm (_check_uniform_logk).
+        # The wavenumbers of the results, given or evenly spaced in ln k,
+        # pass _check_uniform_logk. The even steps are a rule of this
+        # module; p_mm does not need them for the wavenumbers of results.
         if k_eval_h is None:
             kmin_e = _require_positive_real(eval_kmin, "eval_kmin")
             kmax_e = _require_positive_real(eval_kmax, "eval_kmax")
@@ -1540,8 +1603,8 @@ class EFTPowerProducer:
 
         # The settings of IR resummation, in one dictionary, because the key
         # of the loop cache takes them as one setting: r_bao_h [Mpc/h], k_s
-        # [h/Mpc], the band r_lo to r_hi [Mpc/h], and the numbers of points
-        # n_dst and n_q.
+        # (k_IR of the README) [h/Mpc], the band r_lo to r_hi [Mpc/h], and the
+        # numbers of points n_dst and n_q.
         r_lo = _require_positive_real(ir_r_lo, "ir_r_lo")
         r_hi = _require_positive_real(ir_r_hi, "ir_r_hi")
         if r_lo >= r_hi:
@@ -1566,7 +1629,7 @@ class EFTPowerProducer:
         }
 
         # The matrix U of the mode "pca", read once. setflags(write=False)
-        # makes it read-only, so no code can change it after its check. In
+        # makes it read-only, so a write into it raises a ValueError. In
         # the other modes n_pca is 0 when None.
         if "pca" == self.counterterm_mode:
             if pca_basis is None:
@@ -1773,7 +1836,7 @@ class EFTPowerProducer:
             if counterterms is None:
                 return np.zeros(target_shape, dtype=np.float64)
             if isinstance(counterterms, Mapping):
-                # Support either {ct_name: [n_spline]} or flat {ct_name_b1: val}.
+                # {name: [n_spline]}, or the flat keys {name_b1: value}.
                 if set(counterterms.keys()) == set(self.counterterm_names):
                     out = np.empty(target_shape, dtype=np.float64)
                     for idx, name in enumerate(self.counterterm_names):
@@ -1872,7 +1935,8 @@ class EFTPowerProducer:
 
         Arguments:
           k_lin_h     = the wavenumbers of the table [h/Mpc] [nk_lin],
-                        evenly spaced in ln k.
+                        evenly spaced in ln k; 8 or more with IR
+                        resummation (nowiggle_spectrum).
           log_k_lin_h = ln k_lin_h [nk_lin].
           p_linear0   = P_lin(k, 0) at the rows [(Mpc/h)^3] [nk_lin].
           cosmo_ir    = Omega_m, Omega_b, h and n_s of the Eisenstein-Hu fit
@@ -1882,8 +1946,9 @@ class EFTPowerProducer:
           a new dict, with read-only arrays [nk_eval] in (Mpc/h)^3 at z = 0:
             p_lin0_eval  = P_lin(k_eval, 0);
             p1_full_0    = the term "1", P22 + P13;
-            p2_full_0    = the term "2", or None at one loop;
-            pquad_full_0 = the term "quad", or None at one loop;
+            p2_full_0    = the term "2", the two-loop spectrum, or None at
+                           one loop;
+            pquad_full_0 = the term "quad", 2 P_quad, or None at one loop;
             p_nw0_eval   = P_nw(k_eval, 0), or None without IR resummation;
             p1_nw_0, p2_nw_0, pquad_nw_0
                          = the same three terms from P_nw, or None;
@@ -2047,9 +2112,9 @@ class EFTPowerProducer:
 
     def _copy_result(
         self,
-        cached: Mapping[str, object],  # frozen Level 2 payload
-        loop_cache_hit: bool,          # whether Level 1 hit on this call
-        output_cache_hit: bool,        # whether Level 2 hit on this call
+        cached: Mapping[str, object],  # entry of the output cache
+        loop_cache_hit: bool,          # True: the loops came from the cache
+        output_cache_hit: bool,        # True: the output came from the cache
     ) -> dict[str, object]:
         """Return an entry of the output cache as new arrays of the caller.
 
@@ -2082,18 +2147,18 @@ class EFTPowerProducer:
 
     def prepare(
         self,
-        k_lin_h,                               # uniform ln(k) table [h/Mpc] [nk_lin]
-        p_linear0,                             # P_lin(k, z=0) [(Mpc/h)^3] [nk_lin]
-        z,                                     # strictly increasing redshifts [nz]
-        growth=None,                           # D(z) [nz] with D(0)=1 (optional if p_linear_zk given)
-        p_linear_zk=None,                      # optional exact P_lin(z, k_eval_h) [nz, nk_eval]
-        counterterms=None,                     # counterterm params for self.counterterm_mode
-        c_bg=None,                             # optional background counterterms [n_ct] or [nz, n_ct]
-        p_uv_zk=None,                          # optional nonlinear UV/fit spectrum [nz, nk_eval]
-        cosmo_ir: Mapping[str, float] | None = None,  # optional omegam, omegab, h, ns for EH
-        k_uv: float | None = None,             # optional override for self.k_uv [h/Mpc]
-        k_growth_h: float | None = None,       # wavenumber [h/Mpc] if deriving D(z) from p_linear_zk
-        reject_nonpositive: bool = True,       # raise NonPositivePowerError if any P_EFT <= 0
+        k_lin_h,                               # k of the table rows [h/Mpc]
+        p_linear0,                             # P_lin(k, 0) [(Mpc/h)^3]
+        z,                                     # increasing redshifts [nz]
+        growth=None,                           # D(z), D(0) = 1 [nz], or None
+        p_linear_zk=None,                      # P_lin(z, k_eval) or None
+        counterterms=None,                     # parameters of delta_c, or None
+        c_bg=None,                             # c_bg [n_ct] or [nz, n_ct]
+        p_uv_zk=None,                          # P_UV(z, k_eval) or None
+        cosmo_ir: Mapping[str, float] | None = None,  # P_EH parameters, or None
+        k_uv: float | None = None,             # k_UV of this call [h/Mpc]
+        k_growth_h: float | None = None,       # k_g of D(z) [h/Mpc]
+        reject_nonpositive: bool = True,       # True: refuse P_EFT <= 0
     ) -> dict[str, object]:
         """Compute P_EFT(k, z) on the grid of z and k_eval_h, with the caches.
 
@@ -2108,11 +2173,12 @@ class EFTPowerProducer:
         Arguments:
           k_lin_h            = the wavenumbers of the table of P_lin [h/Mpc]
                                [nk_lin]: increasing, evenly spaced in ln k,
-                               2 or more. The table should reach from 1e-4
-                               h/Mpc to max(k_eval_h) + 2 lambda_cutoff at
-                               two loops (+ lambda_cutoff at one loop);
-                               beyond its rows cudeft continues P_lin as a
-                               power law.
+                               2 or more, and 8 or more with IR resummation
+                               (nowiggle_spectrum). The table should reach
+                               from 1e-4 h/Mpc to max(k_eval_h) +
+                               2 lambda_cutoff at two loops
+                               (+ lambda_cutoff at one loop); beyond its
+                               rows cudeft continues P_lin as a power law.
           p_linear0          = P_lin(k, 0) at the rows [(Mpc/h)^3] [nk_lin],
                                above 0.
           z                  = the redshifts [nz]: 0 or above, increasing,
@@ -2127,8 +2193,12 @@ class EFTPowerProducer:
                                and z[0] = 0.
           p_linear_zk        = P_lin(z, k_eval_h) [(Mpc/h)^3] [nz, nk_eval],
                                above 0, or None for D(z)^2 P_lin(k_eval, 0).
-          counterterms       = the sampled deviation delta_c, in a form of
-                               _canonical_counterterms for the mode; None
+          counterterms       = the sampled parameters of delta_c(z), in a
+                               form of _canonical_counterterms for the
+                               mode: the values of delta_c ("constant"),
+                               its B-spline coefficients c_{a,j}
+                               ("spline") or the amplitudes gamma ("pca").
+                               Stage 5 makes delta_c(z) from them. None
                                gives zeros.
           c_bg               = a fixed background c_bg: [n_ct], the same at
                                every z, or [nz, n_ct]; None gives zeros.
@@ -2174,6 +2244,8 @@ class EFTPowerProducer:
           k_growth_h outside k_eval_h, and the errors of _compute_z0_loops.
           NonPositivePowerError if P_EFT has a value that is not finite
           (always), or that is 0 or below (with reject_nonpositive True).
+          ModuleNotFoundError if SciPy is not installed: the no-wiggle split
+          and the B-splines of the modes "spline" and "pca" need it.
         """
         reject_nonpos = _require_bool(reject_nonpositive, "reject_nonpositive")
 
@@ -2290,7 +2362,7 @@ class EFTPowerProducer:
         else:
             c_bg_input = None
 
-        # --- 2. LEVEL 1 SHA-256 LOOP CACHE ---
+        # --- 2. THE LOOP CACHE (SHA-256 KEY) ---
         # The key of the loops: the table, the wavenumbers of the results,
         # and every setting that changes p_mm or the no-wiggle split. The
         # settings of IR resummation and cosmo_ir enter only with IR
@@ -2336,7 +2408,7 @@ class EFTPowerProducer:
                 self._loop_cache_size,
             )
 
-        # --- 3. LEVEL 2 SHA-256 OUTPUT CACHE ---
+        # --- 3. THE OUTPUT CACHE (SHA-256 KEY) ---
         # The key of the output: the loop key loop_sha, the arrays of the
         # call that enter after the loops (z, D(z), the counterterms, and
         # p_linear_zk, c_bg, p_uv_zk and U where present), and the settings
@@ -2395,14 +2467,18 @@ class EFTPowerProducer:
         # shape [nz, 1], so a product with a row [None, :] of shape
         # [1, nk_eval] gives [nz, nk_eval] by the broadcasting of NumPy.
         #
-        # With IR resummation each piece X becomes X_nw + (X - X_nw) D_{N-L},
-        # with D_n = exp(-S) sum_{m=0}^{n} S^m/m! and S = k^2 Sigma^2(z),
-        # Sigma^2(z) = D(z)^2 Sigma^2(0) (section IR resummation of the
-        # README). The order L of a piece is 0 for P_lin, 1 for the one
-        # loop, and 2 for the two loops and quad. The no-wiggle P_lin at z is
-        # P_lin(k, z) P_nw(k, 0)/P_lin(k, 0). The stage hands p_lin_use,
-        # p1_use, p2_use and pquad_use [nz, nk_eval] to the next ones; the
-        # last two are None at one loop.
+        # With IR resummation each piece X becomes X_nw + (X - X_nw) D_{N-L}.
+        # The damping factor D_n = exp(-y) sum_{m=0}^{n} y^m/m!, with
+        # y = k^2 Sigma^2(z) (s_val of ir_damping_factor) and
+        # Sigma^2(z) = D(z)^2 Sigma^2(0), is not the growth factor D(z); the
+        # README writes it as a calligraphic D (section The EFT matter power
+        # spectrum and counterterms, paragraph The IR damping). The order L
+        # of a piece is 0 for P_lin, 1 for the one loop, and 2 for the two
+        # loops and quad.
+        #
+        # The no-wiggle P_lin at z is P_lin(k, z) P_nw(k, 0)/P_lin(k, 0).
+        # The stage hands p_lin_use, p1_use, p2_use and pquad_use
+        # [nz, nk_eval] to the next ones; the last two are None at one loop.
         d2 = (d_z * d_z)[:, None]
         d4 = d2 * d2
         d6 = d4 * d2
@@ -2459,8 +2535,9 @@ class EFTPowerProducer:
                 )
                 pquad_nw_zk = d4 * loop_bundle["pquad_nw_0"][None, :]
                 # The counterterm k^2 P_quad enters at two loops, so quad is
-                # a piece of order L = 2: its wiggles get D_0 = exp(-S), as
-                # those of the two loops do.
+                # a piece of order L = 2: its wiggles get D_0 = exp(-y), as
+                # those of the two loops do. pquad_use is still 2 P_quad;
+                # counterterm_templates halves it.
                 pquad_use = ir_resum_piece(
                     x_full=pquad_full_zk,
                     x_nw=pquad_nw_zk,
@@ -2547,9 +2624,11 @@ class EFTPowerProducer:
         # from the pieces of stage 4. The shapes T_a of counterterm_templates
         # come from the same pieces and carry the minus sign of the
         # counterterms (section The EFT matter power spectrum and
-        # counterterms of the README). With k_UV and p_uv_zk both present,
-        # the values above k_UV/D(z) become A(z) P_UV, with the A(z) that
-        # makes P continuous there (section The UV completion).
+        # counterterms of the README).
+        #
+        # With k_UV and p_uv_zk both present, the values above k_UV/D(z)
+        # become A(z) P_UV, with the A(z) that makes P continuous there
+        # (section The UV completion).
         p_eft = assemble_eft_pk(
             k_h=self._k_eval_h,
             p_lin=p_lin_use,
@@ -2668,6 +2747,7 @@ class EFTPowerProducer:
           ValueError of PowerSpectrumInterpolator, for example for a p_eft
           with a value of 0 or below (from prepare with reject_nonpositive
           False).
+          ModuleNotFoundError if SciPy is not installed.
         """
         z_arr = np.asarray(result["z"], dtype=np.float64)
         k_h = np.asarray(result["k_h"], dtype=np.float64)

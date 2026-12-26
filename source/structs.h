@@ -4,10 +4,12 @@
 // How to read this file. Start here when you read the C code. The structs
 // below carry the request, the settings and the intermediate results from
 // one function to the next. Each member has its meaning, its unit and the
-// shape of its array. source/README.md derives the equations that the
-// structs serve. Its section The path of one call follows a call through
-// the functions, and its section The words of the code (Table 5) has the
-// words of the block Words below.
+// shape of its array.
+//
+// source/README.md derives the equations that the structs serve. Its
+// section The path of one call follows a call through the functions, and
+// its section The words of the code (Table 5) has the words of the block
+// Words below.
 //
 // The structs follow the calculation of batch.c:
 //
@@ -61,14 +63,18 @@
 //              density and for the divergence of the velocity
 //
 // Two kinds of local variables have the name u but are not the lattice
-// coordinate: the exponent of exp_small, where the code reads the spectrum
-// (kernel_types.h, batch_samples.h, cuda/cuda_batch.cu), and the open
-// momentum of P33b in entry_P33 (spt_kernels.h). Their comments say so.
+// coordinate. One is the change of ln P from a row of a table, the exponent
+// of exp_small or of the polynomial of exp where the code reads the
+// spectrum (kernel_types.h, batch_samples.h, batch.c, cuda/cuda_batch.cu,
+// cuda/structs_cuda.h). The other is the open momentum of P33b in
+// entry_P33 (spt_kernels.h). Their comments say so.
 //
 // Words. All C files use these words with one meaning each.
 //
 //   term         one quantity that a call computes, such as "1" (P22 + P13)
-//                of the power spectrum (CUDEFT_PMM_* and CUDEFT_BISPEC_*)
+//                of the power spectrum (CUDEFT_PMM_* and CUDEFT_BISPEC_*).
+//                Each integral of such a sum, such as P22 or B411, is also
+//                a term, closed or open (the two words below).
 //   replicate    one of CUDEFT_NREP copies of the lattice, each moved by its
 //                own random shift. Each replicate gives its own estimate of
 //                every integral, and the scatter of the estimates is the
@@ -88,17 +94,23 @@
 //   bucket       up to CUDEFT_MAX_BATCH_K wavenumbers that share every
 //                sample (cudeft_bucket)
 //   closed pair  two loop momenta q and -q inside one kernel, such as
-//                F_3(k, q, -q) of P13. A term with a closed pair is a closed
-//                term.
-//   open         an open momentum is the argument of a linear spectrum that
-//                is not a loop momentum, such as s = k - q of P22. The code
-//                computes each open term only in a region: where the open
-//                momentum is the longer one (P22 and quad, P42, B321a) or the
-//                longest of three (P33b). It multiplies the term by the
-//                number of regions that the symmetry of the integrand maps
-//                onto it. B222 uses three images instead (source/README.md,
-//                sections Open momenta and their regions and The images of
-//                B222).
+//                F_3(k, q, -q) of P13. A term whose loop momenta all enter
+//                as closed pairs is a closed term: P13, P51, P33a, B321b and
+//                B411. The code computes it at every sample, with no region.
+//   open         an open momentum connects two kernels and brings its own
+//                linear spectrum, such as s = k - q of P22. It is neither a
+//                loop momentum nor an external wavenumber: P(k) of P13 and
+//                P1 P2 of B411 are spectra of external wavenumbers. A term
+//                with an open momentum is an open term, even if it has a
+//                closed pair too: P22, quad, P42 (closed pair q2, -q2 in
+//                F_4, open momentum k - q1), P33b, B222 and B321a.
+//                The code computes each open term only in a region: where
+//                the open momentum is longer than its loop momentum (P22
+//                and quad, P42, B321a) or the longest of the three momenta
+//                (P33b). It multiplies the term by the number of regions
+//                that the symmetry of the integrand maps onto it. B222 uses
+//                three images instead (source/README.md, sections Open
+//                momenta and their regions and The images of B222).
 //   branch       at one loop, one of the two maps "plus" and "minus" of the
 //                cosine that together cover the region of an open term
 //                (kernels_one_loop in spt_kernels.h)
@@ -116,19 +128,27 @@
 //                holds 4 doubles, a v8f 8 floats (kernel_types.h)
 //   block        LOOP_BLOCK = 256 samples that the processor computes
 //                together (batch.c, batch_samples.h)
-//   hard sample  a two-loop sample whose kernels lose too many digits in 32
-//                bits, so that it needs 64 bits (which_need_64_bits in batch.c)
+//   hard sample  a sample whose kernels lose too many digits in 32 bits, so
+//                that it needs 64 bits: at two loops on the processor
+//                (which_need_64_bits in batch.c), at two loops and for the
+//                bispectrum on the GPU (is_hard and bispectrum_value_float
+//                in cuda/cuda_batch.cu)
 //   active       an integral whose error is still above its allowed error,
-//                or, on the processor, whose value and error are both 0 so
-//                far (integrate in batch.c)
+//                or that no sample has reached yet: on the processor, its
+//                value and error are both 0 (integrate in batch.c); on the
+//                GPU, for the power spectrum, its error is 0 and no sample
+//                of replicate 0 was nonzero in the round (finish_round in
+//                cuda/cuda_batch.cu). The GPU bispectrum has no such test.
 //
-// The GPU files (cuda/) use three of these words in their GPU sense. A GPU
-// thread is one of the many copies of a GPU function that run at the same
-// time, and a warp is a group of 32 GPU threads that run each instruction
-// together. Then a lane is one thread of a warp, numbered 0 ... 31; a block
-// is a group of 128 threads; and grid also names all blocks of one launch,
-// besides the importance grid (cuda/cuda_batch.cu, section CUDA FOR A
-// READER WHO HAS NEVER USED IT).
+// The GPU files (cuda/) use two of these words, lane and block, and also the
+// word grid, in their GPU sense. A GPU thread is one of the many copies of a
+// GPU function that run at the same time, and a warp is a group of 32 GPU
+// threads that run each instruction together.
+//
+// Then a lane is one thread of a warp, numbered 0 ... 31; a block is a group
+// of threads, 128 in this code (THREADS_PER_BLOCK); and grid also names all
+// blocks of one launch, besides the importance grid (cuda/cuda_batch.cu,
+// section CUDA FOR A READER WHO HAS NEVER USED IT).
 //
 // Units.
 //   - wavenumbers, loop momenta and the cutoff: h/Mpc. A logarithm such as
@@ -149,7 +169,7 @@
 // C and C++. interface.cpp, loops_wrapper.cpp and cuda/cuda_batch.cu are C++
 // files that include this header. extern "C" tells the C++ compiler that the
 // functions below have plain C names, so that the linker finds the functions
-// of structs.c and batch.c.
+// of structs.c. batch.h and batch_gpu.h do the same for theirs.
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -169,9 +189,10 @@ extern "C" {
 // Why a smallest momentum. A loop momentum q enters with the volume
 // q^3 d(ln q), and the linear spectrum P(q) falls towards q = 0 as well, so
 // the momenta below q_min add almost nothing. Every range of loop momenta
-// starts there: ln r >= ln q_min - ln k in a bucket (cudeft_fill_bucket),
-// and ln q >= ln q_min for the bispectrum. The cutoff must be larger
-// (MIN_LAMBDA in structs.c).
+// starts there. At each k of a bucket, the mask inside of add_block drops a
+// sample with ln r < ln q_min - ln k, and cudeft_fill_bucket starts the
+// range of ln r at ln q_min - ln k_max. The bispectrum has ln q >= ln q_min.
+// The cutoff must be larger (MIN_LAMBDA in structs.c).
 //
 // A table that starts above q_min. Then ln P continues as the straight line
 // of the first interval (cudeft_spectrum_logp).
@@ -195,13 +216,18 @@ extern "C" {
 // The largest number of wavenumbers in one bucket (cudeft_make_buckets).
 //
 // Fixed arrays. The arrays of a bucket (cudeft_bucket) and the sums of one
-// part of a round (sample_sums in batch.c) have this length. They need no
-// allocation, and live on the stack of each thread.
+// part of a round (sample_sums in batch.c) have this length, so their size
+// is known when the code is compiled. A bucket lives on the stack of the
+// calling thread (and on the GPU also in GPU memory). The sums of a part
+// start on the stack of an OpenMP thread, and go to a workspace that
+// integrate of batch.c allocates.
 //
 // Whole vectors. add_block (batch_samples.h) reads the wavenumbers 8 at a
 // time in 32 bits, so the length is a multiple of 8. The places after the
 // last wavenumber hold zeros (cudeft_bucket explains when add_block reads
-// them).
+// them). On the GPU, add_block of cuda/cuda_batch.cu gives each wavenumber
+// one thread of a block, so the length must stay at most
+// THREADS_PER_BLOCK = 128.
 #define CUDEFT_MAX_BATCH_K 64  // largest number of wavenumbers in one bucket
 
 // The largest number of integration variables: 2 at one loop, 3 for the
@@ -314,7 +340,7 @@ typedef struct
 //   allowed = max(epsrel |value|, epsabs'),
 //
 // with epsabs' = epsabs P(k) for the power spectrum, or epsabs |B_tree| for
-// the bispectrum, if epsabs_scale is 1, and epsabs' = epsabs if it is 0
+// the bispectrum, if epsabs_scale is not 0, and epsabs' = epsabs if it is 0
 // (cudeft_allowed_error; source/README.md, section Replicates and errors).
 // B_tree is the tree-level bispectrum of the triangle.
 //
@@ -340,7 +366,8 @@ typedef struct
   double epsrel;     // allowed relative error
   double epsabs;     // allowed absolute error [(Mpc/h)^3 or (Mpc/h)^6], or
                      // in units of P(k) or |B_tree| (epsabs_scale)
-  int epsabs_scale;  // 1: epsabs is in units of P(k) or |B_tree|; 0: absolute
+  int epsabs_scale;  // 1: epsabs is in units of P(k) or |B_tree|; 0:
+                     // absolute; any other number counts as 1
   int n_calls;       // scale of the largest number of samples, see
                      // cudeft_make_rounds
 } cudeft_options;
@@ -357,8 +384,8 @@ typedef struct
 // A k outside the table continues the first or the last line.
 // cudeft_spectrum_logp evaluates the line.
 //
-// No search. The rows are evenly spaced, so the interval of ln k is the
-// integer part of (ln k - logk0)/dk.
+// No search. The rows are evenly spaced, so the interval of ln k is
+// floor((ln k - logk0)/dk), clamped to 0 ... max_idx.
 //
 // Example. Rows at ln k = -9, -8, ..., 2 give nrows = 12, logk0 = -9, dk = 1
 // and max_idx = 10. ln k = -3.4 falls in the interval floor(5.6) = 5,
@@ -400,15 +427,17 @@ typedef struct
 // k3 = 0.1 h/Mpc.
 //
 // The factors B321_c. The one-loop term B321b closes a pair q, -q on one
-// side: F_3(k_i, q, -q) P(q), times a tree-level factor of the other two
-// sides. Side 1 has the factor
+// side k_i: F_3(k_i, q, -q) P(q), times the tree-level factor
+// 6 F_2(k_i, k_j) P_i P_j of side i with each other side j. Side 1 collects
+// its two pairs:
 //
 //   B321_c1 = 12 P1 [F_2(k1, k2) P2 + F_2(k1, k3) P3],
 //
 // and B321_c2, B321_c3 follow by exchanging the sides. 12 is twice the 6
-// of B321b in source/README.md, section The bispectrum, because the
-// integral evaluates the closed terms at q only and not at -q
-// (add_bispectrum in batch.c).
+// of B321b in source/README.md, section The bispectrum. The samples cover
+// only the cosines mu in [0, 1] of q with k1; the open terms take the other
+// half at -q, and the closed terms, which are the same at q and at -q, are
+// evaluated once with twice their factor (add_bispectrum in batch.c).
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -533,8 +562,13 @@ typedef struct
   double k6[CUDEFT_MAX_BATCH_K];       // k^6 [(h/Mpc)^6], the same at two
                                        // loops
   double P_k[CUDEFT_MAX_BATCH_K];      // P(k) [(Mpc/h)^3]
-  double adapt_w[CUDEFT_MAX_BATCH_K];  // 1/(allowed error)^2: the weight of
-                                       // k in the adaptation of the grid
+  double adapt_w[CUDEFT_MAX_BATCH_K];  // weight of k in the adaptation of
+                                       // the grid [1/(Mpc/h)^6]:
+                                       // 1/(allowed error)^2, or
+                                       // 1/max(P(k)^2, 1e-30) when
+                                       // cudeft_fill_bucket gets NULL (the
+                                       // first adaptation round, and the
+                                       // main rounds, which do not use it)
   double lnr_lo;                       // smallest ln r, r = q/k
   double lnr_hi;                       // largest ln r
   double L;                            // lnr_hi - lnr_lo
@@ -642,8 +676,10 @@ double cudeft_spectrum_logp(  // ln P(k)
 //     ln k, ln lambda and the angles, or above 50 in ln P;
 //   - a table whose ln k does not increase in equal steps (within 1e-3 of a
 //     step);
-//   - a table whose first or last straight line continues above ln P = 50 at
-//     a momentum that the calculation reads;
+//   - a table whose first or last straight line continues above ln P = 50
+//     inside the range of momenta that the test takes. structs.c gives the
+//     range of each check; the bispectrum also reads some momenta below it
+//     (cudeft_check_bispec_request in structs.c);
 //   - an epsrel or epsabs that is negative or NaN, both of them 0, and
 //     n_calls < 1.
 //

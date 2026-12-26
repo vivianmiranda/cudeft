@@ -20,6 +20,12 @@
 # name. So a library in the active conda environment wins over a copy in a
 # folder that only the environment variable CMAKE_PREFIX_PATH names.
 #
+# The order holds for find_path. find_package(NAME CONFIG) looks first at
+# NAME_DIR and NAME_ROOT, if they are set, such as spdlog_DIR. The search
+# modules of Python and OpenMP have their own rules: scikit-build-core
+# names the Python of the build, and FindOpenMP tests which flags of the
+# compiler build an OpenMP program.
+#
 # WHAT THE LIBRARIES DO
 #   - Armadillo is a C++ library of vectors and matrices. The C++ layer uses
 #     it only to hold the arrays that pass to and from Python.
@@ -46,8 +52,8 @@
 #     sets VARIABLE to VARIABLE-NOTFOUND, which counts as false, if the file is
 #     missing.
 # REQUIRED stops the configuration with an error if the library is missing.
-# All three search the folders of CMAKE_PREFIX_PATH before those of the
-# system.
+# find_path and find_package(NAME CONFIG) search the folders of
+# CMAKE_PREFIX_PATH before those of the system.
 
 # --- 1. THE FOLDERS TO SEARCH ---
 # CONDA_PREFIX is the folder of the active conda environment. ROOTDIR is the
@@ -81,8 +87,6 @@ find_path(SIMDE_INCLUDE_DIR simde/x86/avx2.h
 
 # --- 3. OPTIONAL DOWNLOAD ---
 # The headers of CARMA and SIMDe are downloaded if they are missing.
-# SOURCE_SUBDIR names a folder that does not exist, "absent", so CMake
-# downloads a project without building it.
 #
 # FetchContent downloads a git repository during the configuration, into the
 # build folder. FetchContent_Declare names the repository and the version;

@@ -2,7 +2,8 @@
 // loops_wrapper.cpp: from Armadillo vectors to the request structs of
 // structs.h
 //
-// p_mm_cpp and b_mmm_cpp do four things each:
+// p_mm_cpp and b_mmm_cpp first check the lengths of the vectors
+// (check_length), then do four things each:
 //
 //   1. describe the request in a cudeft_pmm_request or a
 //      cudeft_bispec_request, and the accuracy in a cudeft_options
@@ -14,14 +15,19 @@
 //   4. turn a failure into a C++ exception (check_status), or return the
 //      results.
 //
-// No copies in this layer. No number is copied on the way in or out: the
-// structs point to the memory of the NumPy arrays, and the vector of the
-// results becomes a NumPy array (loops_wrapper.hpp). The one exception is a
-// result of at most 16 numbers, which is copied. python/cudeft/__init__.py
-// copies the inputs before the call and the result after it
-// (source/README.md, FAQ Which arrays does a call copy?).
+// No copies in this layer. The structs point to the memory of the
+// Armadillo vectors, and the vector of the results becomes a NumPy array
+// (loops_wrapper.hpp). Vectors of at most 16 numbers are the exception:
+// Armadillo keeps them inside the object, so the moves of CARMA copy such
+// an input and such a result. python/cudeft/__init__.py copies the inputs
+// before the call and the result after it (source/README.md, FAQ Which
+// arrays does a call copy?).
 // ---------------------------------------------------------------------------
 #include "loops_wrapper.hpp"
+// batch.h declares its functions inside extern "C". A C++ compiler adds the
+// types of the parameters to the name of a function in the compiled file; a
+// C compiler does not. extern "C" makes this file use the plain C names, so
+// the linker finds the functions of batch.c.
 #include "batch.h"                // cudeft_pmm_batch, cudeft_bispec_batch
 
 #include <pybind11/pybind11.h>    // pybind11::gil_scoped_release
@@ -146,8 +152,9 @@ static void check_length(
 //
 // Side effects: debug messages with spdlog, shown only after
 // set_log_level_debug (interface.cpp). On stderr, the line of the C code
-// for an error, or one warning line for integrals above their allowed
-// error (cudeft_warn_missed).
+// for an error, and one warning line if integrals are above their allowed
+// error (cudeft_warn_missed). On the GPU, GPU 0 is the current GPU of the
+// calling thread afterwards (cudaSetDevice; batch_gpu.h).
 // Thread safety: releases the Python interpreter lock during the
 // calculation, so other Python threads run meanwhile.
 //
@@ -161,7 +168,9 @@ static void check_length(
 //   epsabs       - options.epsabs
 //   epsabs_scale - options.epsabs_scale, as 1 or 0
 //   n_calls      - options.n_calls
-//   device       - passed to cudeft_pmm_batch as a C string
+//   device       - passed to cudeft_pmm_batch as a C string: c_str()
+//                  points to the characters of device, which live for the
+//                  whole call
 //
 // Returns:
 //   the term at each k of logk_eval [(Mpc/h)^3] [nk]
@@ -189,15 +198,17 @@ vector p_mm_cpp(
 
   // --- 1. THE REQUEST ---
   // Borrowed memory. cudeft_pmm_request holds lengths and pointers. The
-  // pointers refer to the memory of the Armadillo vectors, which is the
-  // memory of the NumPy arrays. pybind11 keeps these objects alive until the
+  // pointers refer to the memory of the Armadillo vectors: the memory of the
+  // NumPy arrays, or a copy inside the vector for at most 16 numbers
+  // (loops_wrapper.hpp). pybind11 keeps these objects alive until the
   // call returns, and the request is a local variable of the call, so every
   // pointer stays valid while it is used. The members are pointers to const:
   // the C code only reads the arrays.
   //
   // Lengths. n_elem is the number of elements of a vector. The structs count
-  // with int, and the lengths of a request are far below the largest int,
-  // 2^31 - 1. The casts do not check this.
+  // with int. The code assumes that every vector has fewer elements than the
+  // largest int, 2^31 - 1: the casts do not check this, and a longer vector
+  // would give a wrong length.
   cudeft_pmm_request request;
   request.term      = term;
   request.lambda    = lambda;
@@ -213,8 +224,10 @@ vector p_mm_cpp(
   // One number for each wavenumber, in the order of logk_eval. fill::zeros
   // sets every element to 0, so every element is a defined number also if
   // the C code stops early. After a failure, check_status throws below, and
-  // the vector is not returned. An empty logk_eval gives an empty vector,
-  // and the C code returns at once.
+  // the vector is not returned. An empty logk_eval gives an empty vector:
+  // the C code still checks the table, the cutoff, the options and the
+  // device string, and then returns without a calculation (batch.h, the
+  // paragraph An empty list).
   vector results(logk_eval.n_elem, arma::fill::zeros);
 
   // --- 3. THE CALCULATION ---
@@ -255,8 +268,10 @@ vector p_mm_cpp(
 //
 // Side effects: debug messages with spdlog, shown only after
 // set_log_level_debug (interface.cpp). On stderr, the line of the C code
-// for an error, or one warning line for integrals above their allowed
-// error (cudeft_warn_missed).
+// for an error, and one warning line if integrals are above their allowed
+// error (cudeft_warn_missed). On the GPU (the one-loop term only), GPU 0 is
+// the current GPU of the calling thread afterwards (cudaSetDevice;
+// batch_gpu.h).
 // Thread safety: releases the Python interpreter lock during the
 // calculation, so other Python threads run meanwhile.
 //
@@ -272,7 +287,8 @@ vector p_mm_cpp(
 //   epsabs        - options.epsabs
 //   epsabs_scale  - options.epsabs_scale, as 1 or 0
 //   n_calls       - options.n_calls
-//   device        - passed to cudeft_bispec_batch as a C string
+//   device        - passed to cudeft_bispec_batch as a C string, as in
+//                   p_mm_cpp
 //
 // Returns:
 //   the term of each triangle [(Mpc/h)^6; the shapes (Mpc/h)^4] [ntri]

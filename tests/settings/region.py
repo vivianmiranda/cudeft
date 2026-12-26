@@ -2,11 +2,14 @@
 
 mcmc_settings.py and plot_mcmc_settings.py import this file. It defines a
 Gaussian posterior of the five parameters As_1e9, ns, H0, omegab and omegam:
-the forecast of LSST Y1 (fisher_lsst_y1.txt) times wide priors from Planck
-and from big-bang nucleosynthesis (BBN). It also draws the cosmologies: from
-the 95% region of the posterior, and broad ones from the whole range of the
-priors of the LSST Y1 analysis. It needs NumPy only. README.md explains the
-region (section The cosmologies).
+the forecast of LSST Y1 (fisher_lsst_y1.txt) times priors from Planck, 5
+times wider than the errors of Planck, and from big-bang nucleosynthesis
+(BBN).
+
+It also draws the cosmologies: from the 95% region of the posterior, and
+broad ones from the range of the priors of the LSST Y1 analysis, with
+Omega_b h^2 from the prior of BBN. It needs NumPy only. README.md explains
+the region (section The cosmologies).
 """
 
 import os
@@ -32,15 +35,18 @@ PRIOR_OMBH2 = (0.02218, 0.00055)  # Omega_b h^2, h = H0/(100 km/s/Mpc)
 
 # The 68% and 95% regions of a Gaussian of 5 variables: r^2, the squared
 # distance from the center in standard deviations, lies below these
-# quantiles of the chi-squared distribution with 5 degrees of freedom.
-R2_68 = 5.8876   # the 68% quantile
+# quantiles of the chi-squared distribution with 5 degrees of freedom. The
+# region called 68% holds 68.27%, the probability within one standard
+# deviation of one Gaussian variable; plot_mcmc_settings.py draws the
+# planes of two parameters at exactly 68% and 95%.
+R2_68 = 5.8876   # the 68.27% quantile
 R2_95 = 11.0705  # the 95% quantile
 
 SEED = 137        # of the random numbers of the cosmologies
 N_INSIDE_68 = 25  # cosmologies inside the 68% region
 N_INSIDE_95 = 25  # between the 68% and the 95% region
 N_SURFACE = 50    # on the surface of the 95% region
-N_BROAD = 25      # from the whole range of the priors
+N_BROAD = 25      # from the range of the priors (draw_broad)
 N_REGION = N_INSIDE_68 + N_INSIDE_95 + N_SURFACE
 SIGMA8_BROAD = (0.6, 1.0)  # the broad cosmologies have sigma_8 in this range
 
@@ -79,11 +85,13 @@ def posterior(forecast):
     where x are the five parameters, x0 and F the center and the Fisher
     matrix of the forecast, c_i and s_i the centers and the standard
     deviations of the priors, and g = (As_1e9, ns, Omega_b h^2) the
-    quantities that the priors measure. Omega_b h^2 = omegab (H0/100)^2 is
-    not linear in x. The loop therefore repeats a linear step (the method of
-    Gauss and Newton): it replaces g by its tangent at x and moves x to the
-    minimum of the chi2 of the tangent. With W = diag(1/s_i^2) and T the
-    tangent dg/dx [3, 5], the step solves
+    quantities that the priors measure.
+
+    Omega_b h^2 = omegab (H0/100)^2 is not linear in x. The loop therefore
+    repeats a linear step (the method of Gauss and Newton): it replaces g
+    by its tangent at x and moves x to the minimum of the chi2 of the
+    tangent. With W = diag(1/s_i^2) and T the tangent dg/dx [3, 5], the
+    step solves
 
         (F + T^T W T) dx = F (x0 - x) + T^T W (c - g).
 

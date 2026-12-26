@@ -2,8 +2,8 @@
 // structs.c: the linear spectrum, the checks of a request, and the bispectrum
 // at tree level
 //
-// These are the parts of the calculation that need no samples. The
-// processor (batch.c) and the GPU (cuda/cuda_batch.cu) both call them.
+// These are the parts of the calculation that need no samples. batch.c and
+// the processor side of cuda/cuda_batch.cu call them; no GPU thread does.
 // structs.h documents the public functions for their callers, and explains
 // the structs. source/README.md gives the equations in its sections The
 // linear spectrum as a table, The bispectrum and Counterterm shapes of the
@@ -33,10 +33,11 @@
 //   - IF_LARGER(a, b, x, y) is x if a > b, else y;
 //   - LOG is the natural logarithm;
 //   - MADD(a, b, c) is a*b + c with one rounding, fma of math.h;
-//   - KERNEL is the storage class of the kernels. static inline makes them
-//     local to this file: the linker never sees their names. So they do
-//     not clash with the GPU functions of the same names, such as
-//     pair_double of cuda/batch_stages.h.
+//   - KERNEL is the storage class of the kernels. static makes them local
+//     to this file: the linker never sees their names. So they do not
+//     clash with the GPU functions of the same names, such as pair_double
+//     of cuda/batch_stages.h. inline asks the compiler to copy the body
+//     into each caller.
 #define REAL double
 #define SPT(x) x##_double
 #define RC(x) (x)
@@ -57,6 +58,7 @@
 // value in h/Mpc or (Mpc/h)^3. The bound refuses NaN and infinite numbers,
 // and keeps the size of the tables and the powers of k and P finite. ln P has
 // no lower bound: a spectrum with a cutoff falls to P = 0 at large k.
+//
 // check_numbers takes the same bound for the angles of the triangles, in
 // radians.
 #define MAX_ABS_LN 50.0  // largest |ln k|, |angle|, ln lambda and ln P
@@ -65,7 +67,8 @@
 // bucket, which differ by up to a factor 4. Its table therefore reaches 4
 // times beyond the smallest and the largest momentum of the integrals
 // (pmm_buckets of batch.c).
-#define LN_REACH 1.38629436111989061883  // ln 4
+#define LN_REACH 1.38629436111989061883  // ln 4: how far the table of
+                                         // batch.c reaches past the momenta
 
 // The largest distance of a row of the table from its place on an evenly
 // spaced grid in ln k, in units of the spacing. It allows for the rounding of
@@ -130,6 +133,8 @@ int cudeft_spectrum_init(
     return CUDEFT_ERROR;
   }
 
+  // malloc of stdlib.h reserves the bytes of an array, or returns NULL if
+  // there is no memory; free returns them.
   spec->logp  = (double*) malloc((size_t) nrows*sizeof(double));
   spec->p_val = (double*) malloc((size_t) nrows*sizeof(double));
   spec->slope = (double*) malloc((size_t) nrows*sizeof(double));
@@ -252,7 +257,8 @@ static int check_numbers(
 // bispectrum share.
 //
 // The cutoff. It must be above MIN_LAMBDA, the smallest loop momentum, and
-// ln lambda at most MAX_ABS_LN. The forms !(a > b) refuse a NaN as well.
+// ln lambda at most MAX_ABS_LN. The negated comparisons !(...) refuse a NaN
+// as well, because every comparison with a NaN is false.
 //
 // The table. ln k passes check_numbers and increases in equal steps within
 // ROW_TOLERANCE, because the code finds the row of a momentum by arithmetic
@@ -308,6 +314,7 @@ static int check_spectrum(
                 "spaced ln k", i, log_klin[i]);
       return CUDEFT_ERROR;
     }
+    // isfinite of math.h is 0 for a NaN and for an infinite number.
     if (!isfinite(log_plin[i]) || log_plin[i] > MAX_ABS_LN) {
       log_error("cudeft: log_plin[%d] = %g must be a finite number of at most "
                 "%g", i, log_plin[i], MAX_ABS_LN);
@@ -318,8 +325,8 @@ static int check_spectrum(
 }
 
 // ---------------------------------------------------------------------------
-// Refuse a table that climbs above ln P = MAX_ABS_LN beyond its rows, at a
-// momentum that the calculation reads.
+// Refuse a table that climbs above ln P = MAX_ABS_LN beyond its rows, inside
+// the range of momenta that the caller gives (logk_low to logk_high).
 //
 // Why. Outside the rows, the first and the last straight line of ln P against
 // ln k continue (cudeft_spectrum_logp). A steep line can pass ln P = 709
@@ -454,6 +461,7 @@ int cudeft_check_pmm_request(
   double logk_low = CUDEFT_LOG_QMIN;  // ln of the smallest momentum
   double k_last   = 0.0;              // the largest wavenumber [h/Mpc]
   // One iteration: wavenumber i, which can lower logk_low and raise k_last.
+  // fmin and fmax of math.h give the smaller and the larger of two numbers.
   for (int i=0; i<request->nk; i++) {
     logk_low = fmin(logk_low, request->logk_eval[i]);
     k_last   = fmax(k_last, exp(request->logk_eval[i]));
@@ -475,11 +483,35 @@ int cudeft_check_pmm_request(
 // The terms without an integral skip the options, because they do not use
 // them. An empty list (ntri = 0) passes, and may have NULL arrays.
 //
-// The momenta that the calculation reads, for check_continuation. Every term
-// reads the spectrum at the three sides, up to k3 <= k1 + k2. The one-loop
-// term also reads it from q_min to k1 + k2 + lambda. A side k3 with
-// k3^2 <= SPT_MIN_NORM2 counts as 0 in the kernels, so SPT_MIN_NORM2 is the
-// smallest square that the test takes.
+// The momenta that the calculation reads. Every term reads the spectrum at
+// the three sides, up to k3 <= k1 + k2. The one-loop term also reads it at
+// q, from q_min to lambda, and at the open momenta |k_i - q| and |k_i + q|
+// of every sample, up to k1 + k2 + lambda.
+//
+// The range that check_continuation tests. It starts at the shortest side
+// of all triangles, or at q_min for the one-loop term if q_min is shorter.
+// It ends at the largest k1 + k2, plus lambda for the one-loop term. The
+// kernels count a side k3 with k3^2 <= SPT_MIN_NORM2 as 0, so the test
+// takes SPT_MIN_NORM2 as the smallest square of a side.
+//
+// Reads that can fall outside that range, where the test does not look:
+//   - open momenta below q_min. Where q nearly meets a side, |k_i - q| or
+//     |k_i + q| can be much shorter than q_min. Image a of B222, with q the
+//     longest of its three momenta, uses such a spectrum with a kernel that
+//     is not 0, down to sqrt(SPT_MIN_NORM2) = 1e-6 h/Mpc (bispectrum_open in
+//     spt_kernels.h). Shorter ones have kernels 0, but the code still reads
+//     their spectrum (add_bispectrum of batch.c, bispectrum_value_double of
+//     cuda/cuda_batch.cu);
+//   - the true k3 of a nearly closed triangle. cudeft_make_triangle reads P3
+//     at k3 itself, and QUAD1, QUAD2 and QUAD3 multiply P1 P3 and P2 P3 by
+//     shapes that are in general not 0 there;
+//   - a read at 1 h/Mpc on the processor. add_bispectrum reads the spectrum
+//     at 1 h/Mpc in place of a squared length that rounds to 0 or below. If
+//     k1 + k2 + lambda < 1 h/Mpc, this lies above the range. The kernel
+//     there is 0, and such a sample is very rare.
+// There the first or the last straight line continues further than the
+// test looked. A line that rises steeply away from the table can then give
+// an infinite spectrum, and an infinite spectrum times a kernel 0 gives NaN.
 //
 // Side effects: a message with log_error for a refused request.
 // Thread safety: any number of threads.
@@ -519,6 +551,8 @@ int cudeft_check_bispec_request(
     return CUDEFT_ERROR;
   }
   const int has_loop = (CUDEFT_BISPEC_1LOOP == request->term);
+  // INFINITY (math.h) for the terms without an integral: the first fmin
+  // then takes a side.
   double logk_low = has_loop ? CUDEFT_LOG_QMIN : INFINITY;  // smallest ln k
   double k_last   = 0.0;  // the largest k1 + k2 [h/Mpc]
   // One iteration: triangle i. Its shortest side can lower logk_low, and
@@ -631,8 +665,9 @@ cudeft_triangle cudeft_make_triangle(
 
   // --- 4. F_2 OF EACH PAIR OF SIDES ---
   // length_double gives the group of one momentum: its squared length, the
-  // inverse, and F = G = 1. The first argument of pair_double is the length
-  // of the sum of the pair.
+  // inverse, and F = G = 1, or all 0 but the squared length for a side that
+  // counts as zero. The first argument of pair_double is the length of the
+  // sum of the pair.
   const group_double k1 = length_double(t.k1_2);
   const group_double k2 = length_double(t.k2_2);
   const group_double k3 = length_double(t.k3_2);

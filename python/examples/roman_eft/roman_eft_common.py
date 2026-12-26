@@ -4,19 +4,19 @@ How to read this module
 -----------------------
 The two scripts of this folder import the module:
 
-  - fom_convergence_exercise.py tests that the numerical noise of the
-    Fisher derivatives leaves the figure of merit unchanged, for several
-    accuracy settings of CosmoLike and CAMB;
+  - fom_convergence_exercise.py tests, for several accuracy settings of
+    CosmoLike and CAMB, that the numerical noise of the Fisher derivatives
+    inflates the figure of merit by less than 0.5% (the prediction of
+    eq86_fom_diagnostic);
   - roman_eft_pca.py fits the one- and two-loop EFT models to synthetic
-    Roman data, as in Saraivanov, Rubira, Miranda & Eifler,
-    arXiv:2603.13031, and scans the scale cut k_UV.
+    Roman data, as in arXiv:2603.13031 ("Towards the Two-Loop EFTofLSS in
+    Galaxy Lensing Surveys"), and scans the scale cut k_UV.
 
 The sections of the module, in order:
 
   1. The survey and the fiducial model: the constants, the tomographic
      pairs and the redshift distributions n(z) of the sources.
-  2. The nonlinear spectrum of EuclidEmulator2 and the baryon tables of
-     cosmolike-core.
+  2. The boost of EuclidEmulator2 and the baryon tables of cosmolike-core.
   3. The covariance of the data, and RomanShearEngine, which computes the
      shear vector of a given matter power spectrum.
   4. The UV-IR scale cuts.
@@ -33,17 +33,51 @@ Terms
                   matter along the line of sight (weak gravitational
                   lensing). The images are sheared: stretched along one
                   direction.
-  xi_+, xi_-    = xi_plus and xi_minus, the two correlation functions of
-                  the shears of galaxy pairs at the angular separation
-                  theta, in two combinations of the shear components.
+  xi_+, xi_-    = xi_plus and xi_minus, the shear correlation functions of
+                  galaxy pairs at the angular separation theta. Relative
+                  to the line between the two galaxies, the shear has a
+                  tangential part gamma_t, which stretches the image
+                  perpendicular to the line, and a cross part gamma_x, at
+                  45 degrees to it. xi_+ = <gamma_t gamma_t> +
+                  <gamma_x gamma_x> and xi_- = <gamma_t gamma_t> -
+                  <gamma_x gamma_x>, averaged over the pairs. Both are
+                  weighted sums of the angular spectra C_ell over the
+                  multipoles ell (section "Roman Space Telescope and
+                  cosmic shear" of arXiv:2603.13031).
   real space    = the correlation functions of the angle theta, not the
                   spectra C_ell of the multipole ell.
+  Limber        = the Limber approximation: each multipole ell of C_ell
+                  takes the single wavenumber k = (ell + 1/2)/chi at the
+                  comoving distance chi, so C_ell is one integral of P_NL
+                  along the line of sight, linear in P_NL.
+  FKEM          = the non-Limber method of arXiv:1911.11947, which
+                  CosmoLike uses for the shear below the multipole
+                  lmax_nonlimber (225 in mcmc and fisher, 800 in post)
+                  when adopt_limber_ss = 0.
+  HMCode2020    = the halo-model fit of the nonlinear spectrum that CAMB
+                  computes (halofit_version "mead2020", the default of
+                  cosmolike-core).
+  LCDM          = the model with a cosmological constant (w_0 = -1,
+                  w_a = 0) and cold dark matter.
+  TATT          = the tidal alignment and tidal torquing model of
+                  intrinsic alignments, which adds one-loop terms to NLA
+                  (amplitudes A2 and B_TA); the scripts keep them at 0.
+  FAST-PT       = the code that computes the one-loop alignment terms of
+                  TATT; ia_code=0 selects its C version.
+  3x2pt         = the three two-point functions of a lensing survey: cosmic
+                  shear, galaxy-galaxy lensing and galaxy clustering.
+  native model  = the state of the compiled CosmoLike code inside
+                  cosmolike-core (cl.raw, its extension module): the
+                  survey, the cosmology, the nuisance parameters, the
+                  accuracy controls and the cached tables. A process has
+                  one; cl.initialize replaces it.
   source bin    = a tomographic bin: the galaxies of one range of
                   photometric redshift. Roman has eight. Each pair (i, j)
                   of bins with i <= j gives xi_+^{ij}(theta) and
                   xi_-^{ij}(theta).
   shear vector  = the 2 x 36 x 15 = 1080 values of xi_+ and xi_- of the
-                  36 pairs at the 15 angles (RomanShearEngine).
+                  36 pairs, each averaged over one of the 15 angular bins
+                  (RomanShearEngine).
   Sigma         = the 1080 x 1080 covariance of the shear vector.
   Fisher matrix = F = J^T Sigma^-1 J, with J the derivatives of the shear
                   vector with respect to the parameters. With the Gaussian
@@ -71,18 +105,23 @@ from scipy.linalg import solve_triangular
 # ---------------------------------------------------------------------------
 # 1. THE SURVEY AND THE FIDUCIAL MODEL
 #
-# The values follow the section "Roman Space Telescope and cosmic shear" and
-# Table I (the fiducial parameters and priors) of arXiv:2603.13031. The
-# README section The survey and the parameters lists them with their priors.
+# The section "Roman Space Telescope and cosmic shear" of arXiv:2603.13031
+# gives the eight source bins up to z = 4 and the 15 angular bins from 2.5
+# to 250 arcmin. Its Table I (the fiducial parameters and priors) gives A_s,
+# n_s, H_0, Omega_b, Omega_m and the nuisance parameters. The paper does not
+# list the area, the shape noise, the galaxy density or the parameters of
+# n(z); the constants hold the values of this code. The README section The
+# survey and the parameters lists every value with its prior.
 # ---------------------------------------------------------------------------
 
 # CosmoLike measures lengths in units of the Hubble distance c/H0, so its
 # wavenumbers are k[h/Mpc] times this number.
 COVER_H0_MPCH = 2997.92458  # c / (100 km/s/Mpc) [Mpc/h]
 
-# The fiducial cosmology of Table I of arXiv:2603.13031. The paper chose it as
-# the maximum a posteriori point (MAP, the point of highest posterior
-# probability) of a prior from the first acoustic peak of the CMB.
+# The fiducial cosmology. Table I of arXiv:2603.13031 gives A_s, n_s, H_0,
+# Omega_b and Omega_m: the maximum a posteriori point (MAP, the point of
+# highest posterior probability) of a prior from the first acoustic peak of
+# the CMB. mnu = 0, w_0 = -1 and w_a = 0 are values of this code.
 ROMAN_FIDUCIAL_COSMO = {
     "As_1e9": 2.08,  # 10^9 A_s, A_s the primordial scalar amplitude
     "omegam": 0.329,  # Omega_m, the matter density today / critical density
@@ -105,8 +144,12 @@ ROMAN_SOURCE_DENSITY_ARCMIN2 = 41.3  # galaxies of all 8 bins [arcmin^-2]
 
 # The nuisance parameters (Table I of arXiv:2603.13031).
 #   - Intrinsic alignments (IA): the tidal field aligns the shapes of
-#     galaxies, which mimics shear. The nonlinear alignment model (NLA) gives
-#     them the amplitude a_1 times a power law in (1 + z) of exponent eta_1.
+#     galaxies, which mimics shear. The nonlinear alignment model (NLA)
+#     gives them the amplitude a_1 [(1 + z)/(1 + z_0)]^eta_1, which
+#     cosmolike-core multiplies by Omega_m C_1 rho_crit / D(z), the usual
+#     normalization of linear alignments (C_1 rho_crit = 0.01389). The pivot
+#     is z_0 = 0.62, so a_1 sets the amplitude at z_0. The paper writes the
+#     power law (1 + z)^eta_1 and names no pivot.
 #   - The photo-z shift Delta z_i moves the n(z) of source bin i.
 #   - The shear calibration bias m_i multiplies xi^{ij} by (1 + m_i)(1 + m_j).
 # The last two have Gaussian priors of mean 0; the constants give the widths.
@@ -117,10 +160,13 @@ ROMAN_SIGMA_M = 0.005  # prior width of each m_i
 
 # The 11 hydrodynamical simulations whose tables of S = P_hydro/P_DMO
 # cosmolike-core holds (fetch_baryon_ratios). roman_eft_pca.py sets the
-# priors of the counterterms from all 11. BAHAMAS-1 and owls_AGN-1 also make
-# the two contaminated data vectors (README, section The fit of each model to
-# each data vector). Their feedback of active galactic nuclei (AGN) heats the
-# gas to T_AGN = 10^7.8 K and 10^8.0 K.
+# priors of the amplitudes of the principal components (PCs) of the
+# counterterm deviations from all 11.
+# BAHAMAS-1 and owls_AGN-1 also make the two contaminated data vectors
+# (README, section The fit of each model to each data vector). Their
+# feedback of active galactic nuclei (AGN) raises the temperature of the
+# heated gas by Delta T_heat = 10^7.8 K and 10^8.0 K (the T_AGN of the
+# paper).
 BUILTIN_HYDRO_SIMS = (
     "TNG100-1",
     "HzAGN-1",
@@ -197,12 +243,16 @@ def nz_left_edges(nz_centers: np.ndarray) -> np.ndarray:
 
     CosmoLike reads the redshift column of an n(z) table in one of two ways,
     which init_photoz_conventions chooses:
-      - zmid_convention=1: the column holds sample points, here the centers;
-      - zmid_convention=0: the column holds the left edge of each cell.
-    RomanShearEngine uses the second reading, so it needs this copy. The
-    function assumes evenly spaced cells, the first one starting at z = 0:
-    the left edges are then 0, dz, 2 dz, ... Example: the centers 0.005,
-    0.015, 0.025 (dz = 0.01) become 0, 0.01, 0.02.
+      - zmid_convention=1: the column holds the sample points, here the
+        cell centers;
+      - zmid_convention=0: the column holds the left edge z of each cell,
+        and CosmoLike puts the value of the row at z + dz/2.
+    Both readings place the values at the same redshifts, so the copy does
+    not move n(z); it changes only the format. RomanShearEngine uses the
+    second reading, so it needs this copy. The function assumes evenly
+    spaced cells, the first one starting at z = 0: the left edges are then
+    0, dz, 2 dz, ... Example: the centers 0.005, 0.015, 0.025 (dz = 0.01)
+    become 0, 0.01, 0.02.
 
     Arguments:
       nz_centers = n(z) table [nz, 1 + nbin]; column 0 holds evenly spaced
@@ -219,11 +269,16 @@ def nz_left_edges(nz_centers: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# 2. THE SPECTRUM OF EUCLIDEMULATOR2 AND THE BARYON TABLES
+# 2. THE BOOST OF EUCLIDEMULATOR2 AND THE BARYON TABLES
 # ---------------------------------------------------------------------------
 
 def has_euclidemu2() -> bool:
     """Tell whether the package euclidemu2 (EuclidEmulator2) is installed.
+
+    The test is the import only. A euclidemu2 without get_boost2 imports,
+    and compute_ee2_boost then raises AttributeError. The README section
+    Prerequisites and standalone pip setup says that the package of PyPI is
+    such a version.
 
     Returns:
       True if "import euclidemu2" succeeds, else False.
@@ -236,10 +291,10 @@ def has_euclidemu2() -> bool:
 
 
 def compute_ee2_boost(
-    cosmo: dict,          # cosmology dict (As_1e9, omegam, omegab, H0, ns, mnu, w, wa)
+    cosmo: dict,          # cosmology: As_1e9, omegam, omegab, H0, ns, ...
     k_h: np.ndarray,      # wavenumbers [h/Mpc] [nk]
     z_grid: np.ndarray,   # redshifts [nz]
-    emulator=None,        # optional reusable ee2.PyEuclidEmulator instance
+    emulator=None,        # optional ee2.PyEuclidEmulator to reuse
 ) -> np.ndarray:
     """Compute the nonlinear boost B = P_EE2/P_lin of EuclidEmulator2.
 
@@ -268,7 +323,10 @@ def compute_ee2_boost(
       float64 array [nz, nk] of the boost B, positive.
 
     Raises:
-      ModuleNotFoundError without euclidemu2.
+      ModuleNotFoundError without euclidemu2; AttributeError if the
+      installed euclidemu2 lacks get_boost2 (has_euclidemu2); and ValueError
+      from euclidemu2 for a cosmology outside its range (for example
+      Omega_m outside [0.24, 0.40] or 10^9 A_s outside [1.7, 2.5]).
     """
     import euclidemu2 as ee2
     from scipy.interpolate import interp1d
@@ -328,8 +386,9 @@ def fetch_baryon_ratios(
 
     A hydrodynamical simulation follows gas and stars besides dark matter.
     S is the ratio of its matter spectrum to that of the same universe with
-    dark matter only: it shows how baryonic feedback changes the power. For
-    each name, raw.init_baryons_contamination selects the table, and
+    dark matter only: it shows how baryonic feedback changes the power.
+
+    For each name, raw.init_baryons_contamination selects the table, and
     raw.baryon_ratio(k, a) reads it at the wavenumbers k and the scale
     factors a = 1/(1 + z). CosmoLike measures k in units of H0/c, so the
     function passes k_h times COVER_H0_MPCH. baryon_ratio returns [nk, nz];
@@ -369,7 +428,8 @@ def fetch_baryon_ratios(
             raw.init_baryons_contamination(name)
         else:
             raw.init_baryons_contamination(name, str(allsims_hdf5))
-        # raw.baryon_ratio(k_vec, a_vec) returns shape (nk, na); transpose to (nz, nk).
+        # raw.baryon_ratio(k_vec, a_vec) returns shape (nk, na); transpose
+        # to (nz, nk).
         mat = np.asarray(raw.baryon_ratio(k_internal, a_grid), dtype=np.float64)
         ratios[name] = np.ascontiguousarray(mat.T, dtype=np.float64)
     # A new native model: no baryon scenario, and no survey (docstring).
@@ -382,10 +442,10 @@ def fetch_baryon_ratios(
 # ---------------------------------------------------------------------------
 
 def compute_roman_shear_covariance(
-    threads: int = 8,
-    cosmo: dict | None = None,
-    nz_centers: np.ndarray | None = None,
-    cache_path: str | Path | None = None,
+    threads: int = 8,                      # number of CosmoLike threads
+    cosmo: dict | None = None,             # cosmology; None: the fiducial
+    nz_centers: np.ndarray | None = None,  # n(z) [400, 9]; None: built
+    cache_path: str | Path | None = None,  # .npz cache, or None
 ) -> dict:
     """Compute the 1080 x 1080 covariance Sigma of the shear vector, or read it.
 
@@ -406,9 +466,11 @@ def compute_roman_shear_covariance(
     the file after a change of the survey or of the fiducial model.
     Otherwise it computes the covariance and, with cache_path, writes it.
 
-    Side effects: when it computes, it starts a new native model of
-    cosmolike-core (cl.initialize) and leaves its own 3x2pt survey there,
-    and it writes cache_path, creating its folder.
+    Side effects: when it computes, it starts a new native model
+    (cl.initialize) and leaves its own 3x2pt survey there (see Terms), with
+    the IA model that compute_forecast installs, and it writes cache_path,
+    creating its folder. A read of the cache leaves the native model as it
+    was.
 
     Arguments:
       threads    = number of CosmoLike threads.
@@ -459,16 +521,20 @@ def compute_roman_shear_covariance(
     bias_dummy = np.array([1.18, 1.40, 1.55, 1.71, 1.90, 2.15, 2.52, 2.44])
     excluded = [(6, 0), (7, 0), (7, 1)]
 
-    # The numerical controls of the covariance; nonlimber_accuracyboost=2
-    # doubles the density of the non-Limber distance grid.
+    # The numerical controls of the covariance. nonlimber_accuracyboost=2
+    # doubles the density of the non-Limber distance grid. That grid and
+    # nonlimber=True below serve only the galaxy-galaxy and galaxy-shear
+    # spectra of the Gaussian term; the shear block kept here stays Limber.
     accuracy = cl.covariance.covariance_accuracy(nonlimber_accuracyboost=2)
 
     # The native model: the survey, the probes of 3x2pt, the nonlinear
     # spectrum, the n(z) read as sample points (zmid_convention=1) and
     # interpolated linearly (interpolation_type=1), NLA intrinsic alignments
-    # with one power law in (1 + z) for all bins (ia_redshift_evolution=3;
+    # with one power law in (1 + z)/1.62 for all bins (ia_redshift_evolution=3;
     # ia_code=0 selects the C version of FAST-PT), the bias model of the
-    # lenses, and Limber projections.
+    # lenses, and Limber projections. compute_forecast then installs its own
+    # IA model, constant amplitudes per bin (ia_redshift_evolution=2) that
+    # are all 0.
     cl.initialize(n_threads=int(threads))
     raw = cl.raw
     raw.init_survey_parameters(
@@ -491,8 +557,8 @@ def compute_roman_shear_covariance(
     raw.init_adopt_limber_ss(adopt_limber_ss=1)
 
     # CAMB with its default settings up to kmax = 20/Mpc, with 20 samples
-    # per log interval of k. refine_power_tables then inserts more ln k
-    # samples between those of CAMB, power_refinement per interval, and
+    # per log interval of k. refine_power_tables then divides each ln k
+    # interval of CAMB into power_refinement intervals (8 here), and
     # set_cosmology installs the tables.
     run = cl.run_camb(
         omegam=cdict["omegam"],
@@ -526,8 +592,9 @@ def compute_roman_shear_covariance(
     #   - a_edges: the scale factors of the edges of the radial integration
     #     panels, at z = 4, 2, 1.5, 1, 0.7, 0.4, 0.2 and 1e-5;
     #   - lnm_edges: the panels of the integrals over halo mass;
-    #   - gaussian: the Gaussian term with nonlimber=True, no intrinsic
-    #     alignments and no redshift-space distortions (rsd).
+    #   - gaussian: the Gaussian term with nonlimber=True (galaxy pairs
+    #     only, see above), no intrinsic alignments and no redshift-space
+    #     distortions (rsd).
     dens = np.full(ROMAN_NSOURCE, ROMAN_SOURCE_DENSITY_ARCMIN2 / ROMAN_NSOURCE)
     sigma_arr = np.full(ROMAN_NSOURCE, ROMAN_SIGMA_E)
     redshifts = np.array([4.0, 2.0, 1.5, 1.0, 0.7, 0.4, 0.2, 1.0e-5])
@@ -560,7 +627,9 @@ def compute_roman_shear_covariance(
         raise RuntimeError(f"Expected 1080 cosmic-shear rows, got {shear_idx.size}.")
 
     # The bin centers: init_binning installs the 15 angular bins, and
-    # get_binning_real_space returns their area-weighted centers [arcmin].
+    # get_binning_real_space returns their area-weighted centers [arcmin],
+    # (2/3)(t_hi^3 - t_lo^3)/(t_hi^2 - t_lo^2) for the edges t_lo and t_hi:
+    # the mean angle over the annulus of the bin.
     raw.init_binning(
         ntheta_bins=ROMAN_NTHETA,
         theta_min_arcmin=ROMAN_THETA_MIN_ARCMIN,
@@ -603,15 +672,15 @@ class RomanShearEngine:
     index (36 + 1) 15 + 2 = 557.
 
     cosmolike-core holds one native model for the whole process. A new
-    engine replaces it, and so do compute_roman_shear_covariance,
-    fetch_baryon_ratios and compute_uv_ir_scalecuts. reset installs the
-    survey of this engine again.
+    engine replaces it, and so do fetch_baryon_ratios,
+    compute_uv_ir_scalecuts and compute_roman_shear_covariance when it
+    computes. reset installs the survey of this engine again.
 
     Attributes:
       nz_centers         = n(z) table with cell centers [400, 9].
       threads            = number of CosmoLike threads.
       settings           = named accuracy setting: "mcmc", "fisher" or
-                           "post" (accuracy.py of cosmolike-core).
+                           "post" (cosmolike_core.accuracy).
       adopt_limber_ss    = 1: Limber shear; 0: FKEM, the non-Limber method
                            of arXiv:1911.11947, below the multipole
                            lmax_nonlimber of the setting.
@@ -621,13 +690,15 @@ class RomanShearEngine:
 
     def __init__(
         self,
-        nz_centers: np.ndarray,
-        threads: int = 8,
-        settings: str = "fisher",
-        adopt_limber_ss: int = 0,
-        **accuracy_overrides,
+        nz_centers: np.ndarray,      # n(z) with cell centers [400, 9]
+        threads: int = 8,            # number of CosmoLike threads
+        settings: str = "fisher",    # named accuracy setting
+        adopt_limber_ss: int = 0,    # 1: Limber shear; 0: FKEM
+        **accuracy_overrides,        # native controls by name
     ):
         """Store the settings and configure cosmolike-core (reset).
+
+        Side effects: replaces the native model of the process (reset).
 
         Arguments:
           nz_centers         = n(z) table [nz, 1 + nsource] with the cell
@@ -667,11 +738,17 @@ class RomanShearEngine:
             (zmid_convention=0, nz_left_edges) and interpolated by a cubic
             spline (interpolation_type=0);
           - NLA intrinsic alignments (ia_model=0) with one power law in
-            (1 + z) for all bins (ia_redshift_evolution=3); ia_code=0
+            (1 + z)/1.62 for all bins (ia_redshift_evolution=3); ia_code=0
             selects the C version of FAST-PT.
         The angular bin centers go to theta_arcmin.
 
         Side effects: replaces the native model of the process.
+
+        Returns:
+          None.
+
+        Raises:
+          TypeError or ValueError from cl.initialize.
         """
         import cosmolike_core as cl
 
@@ -703,10 +780,10 @@ class RomanShearEngine:
 
     def install_cosmology_tables(
         self,
-        cosmo: dict,
-        tables: dict,
-        ln_p_nonlinear_kz: np.ndarray | None = None,
-        ln_p_linear_kz: np.ndarray | None = None,
+        cosmo: dict,                                  # omegam, omegab, H0
+        tables: dict,                                 # get_camb_cosmology
+        ln_p_nonlinear_kz: np.ndarray | None = None,  # ln P_NL [nk, nz]
+        ln_p_linear_kz: np.ndarray | None = None,     # ln P_L [nk, nz]
     ):
         """Install a cosmology and its tables of the power spectrum.
 
@@ -734,6 +811,12 @@ class RomanShearEngine:
           ln_p_nonlinear_kz = None, or ln P_NL [nk, nz] on the grid of
                               tables, with P in (Mpc/h)^3.
           ln_p_linear_kz    = None, or ln P_L [nk, nz] in the same layout.
+
+        Returns:
+          None.
+
+        Raises:
+          ValueError from raw.set_cosmology for tables that it refuses.
         """
         import cosmolike_core as cl
 
@@ -756,23 +839,27 @@ class RomanShearEngine:
 
     def evaluate_xi(
         self,
-        a1: float = ROMAN_FIDUCIAL_A1,
-        eta1: float = ROMAN_FIDUCIAL_ETA1,
-        dz_source: np.ndarray | None = None,
-        m_source: np.ndarray | None = None,
+        a1: float = ROMAN_FIDUCIAL_A1,        # NLA amplitude a_1
+        eta1: float = ROMAN_FIDUCIAL_ETA1,    # NLA exponent eta_1
+        dz_source: np.ndarray | None = None,  # Delta z_i [8]; None: 0
+        m_source: np.ndarray | None = None,   # m_i [8]; None: 0
     ) -> np.ndarray:
         """Compute the shear vector at the installed cosmology.
 
         The nuisance parameters of the call:
-          - the intrinsic alignments: the NLA amplitude a_1 times a power
-            law in (1 + z) of exponent eta_1 (set_nuisance_ia; the
-            amplitudes A2 and B_TA of the TATT model stay 0);
+          - the intrinsic alignments: a_1 [(1 + z)/1.62]^eta_1 of the NLA
+            model (set_nuisance_ia; the amplitudes A2 and B_TA of TATT
+            stay 0);
           - the photo-z shifts Delta z_i of the source bins;
           - the shear calibration biases m_i.
         raw.xi_pm_tomo returns xi_+ and xi_- [ntheta, nsource, nsource]
         without the shear calibration: CosmoLike applies m only when it
         assembles a data vector, a step that this path skips. The function
         therefore multiplies each pair by (1 + m_i)(1 + m_j) itself.
+
+        Side effects: installs a_1, eta_1, Delta z_i and m_i in the native
+        model, which marks its cached tables out of date. m_i is stored for
+        the record only: xi_pm_tomo does not read it.
 
         Arguments:
           a1        = NLA amplitude a_1.
@@ -807,8 +894,8 @@ class RomanShearEngine:
 
         xi_p, xi_m = raw.xi_pm_tomo()
         # xi_p, xi_m have shape (ntheta, nsource, nsource).
-        # Pack in row order: all 36 pairs (i <= j) for xi_+, then 36 pairs for xi_-,
-        # with theta varying fastest within each pair.
+        # Pack in row order: all 36 pairs (i <= j) for xi_+, then 36 pairs
+        # for xi_-, with theta varying fastest within each pair.
         # xi_p[:, pi, pj] picks the 36 pairs at every angle, [15, 36]; .T
         # gives [36, 15], cal[:, None] multiplies each pair by its factor,
         # and ravel lists the angles of one pair before the next pair.
@@ -820,10 +907,10 @@ class RomanShearEngine:
 
 
 def shear_calibration_jacobian(
-    xi_fid: np.ndarray,
-    m_fid: np.ndarray | None = None,
-    nsource: int = ROMAN_NSOURCE,
-    ntheta: int = ROMAN_NTHETA,
+    xi_fid: np.ndarray,               # fiducial shear vector [1080]
+    m_fid: np.ndarray | None = None,  # fiducial m_i [nsource]; None: 0
+    nsource: int = ROMAN_NSOURCE,     # number of source bins
+    ntheta: int = ROMAN_NTHETA,       # number of angular bins
 ) -> np.ndarray:
     """Return the derivatives of the shear vector with respect to each m_k.
 
@@ -874,15 +961,15 @@ def shear_calibration_jacobian(
 # ---------------------------------------------------------------------------
 
 def compute_uv_ir_scalecuts(
-    cosmo: dict,
-    tables: dict,
-    ln_p_nl_kz: np.ndarray,
-    nz_centers: np.ndarray,
-    k_uv_grid: np.ndarray = DEFAULT_K_UV_GRID,
-    alphas: tuple[float, ...] = (0.01, 0.05),
-    threads: int = 8,
-    settings: str = "fisher",
-    include_ia: bool = False,
+    cosmo: dict,                                # omegam, omegab, H0
+    tables: dict,                               # get_camb_cosmology
+    ln_p_nl_kz: np.ndarray,                     # ln P_NL [nk, nz]
+    nz_centers: np.ndarray,                     # n(z) [400, 9]
+    k_uv_grid: np.ndarray = DEFAULT_K_UV_GRID,  # cuts k_UV [h/Mpc]
+    alphas: tuple[float, ...] = (0.01, 0.05),   # limits of the UV fraction
+    threads: int = 8,                           # number of CosmoLike threads
+    settings: str = "fisher",                   # named accuracy setting
+    include_ia: bool = False,                   # True: NLA alignments
 ) -> dict:
     """Find the angular scale cuts of every k_UV and every alpha.
 
@@ -896,30 +983,52 @@ def compute_uv_ir_scalecuts(
     each k_UV of the grid, P_NL splits into
       P_IR(k, z) = P_NL(k, z) Theta(k_UV/D(z) - k),
       P_UV(k, z) = P_NL(k, z) Theta(k - k_UV/D(z)),
-    with the step function Theta. CosmoLike reads ln P, so the removed side
-    gets ln P = -80 (P = 1.8e-35 (Mpc/h)^3) in place of zero power. The
-    shear is projected in the Limber approximation (adopt_limber_ss = 1),
-    without intrinsic alignments unless include_ia. The Limber integral is
-    linear in P, so xi_IR + xi_UV equals xi_tot, apart from the table cells
-    next to the step: CosmoLike interpolates ln P between the rows of its
-    table, and in a cell between a kept row and a removed row neither part
-    holds the full power.
+    with the step function Theta.
 
-    The criterion of arXiv:2603.13031. An entry passes if
+    The floor. CosmoLike reads ln P, so the removed side gets ln P = -80
+    (P = 1.8e-35 (Mpc/h)^3) in place of zero power.
+
+    The sum. The shear is projected in the Limber approximation
+    (adopt_limber_ss = 1), without intrinsic alignments unless include_ia.
+    The Limber integral is linear in P, so xi_IR + xi_UV equals xi_tot,
+    apart from the table cells next to the step. CosmoLike interpolates
+    ln P between the rows of its table, and in a cell between a kept row
+    and a removed row neither part holds the full power.
+
+    The criterion of arXiv:2603.13031 (section "IR-UV decomposition and
+    scale cuts"). An entry passes if
       |xi_UV| / (|xi_UV| + |xi_IR|) < alpha;
     the denominator has the floor 1e-300 against a division by zero.
 
-    Two rules make the cut regular, for each k_UV, block (xi_+ or xi_-) and
-    pair:
-      - large angles only: the kept entries run without a gap from
-        theta_UV to the largest angle. theta_UV is the first passing bin
-        above the last failing bin among the 12 smallest angles. A failing
-        bin among the three largest angles stays kept, because xi_+ crosses
-        zero there and the ratio is then large even without UV modes. If no
-        bin above the last failure passes, the pair keeps nothing.
-      - monotonic in k_UV: an entry is kept at one k_UV only if it is also
-        kept at every larger k_UV of the grid. A larger cut thus never keeps
-        fewer entries.
+    The rules of the paper. The paper keeps the angles above a minimum
+    theta_UV, chosen so that "every angular bin we include" passes. It asks
+    that a larger k_UV lead to a smaller theta_UV (monotonicity), and it
+    avoids "sharp changes" of theta_UV between close values of k_UV. The
+    sentence after its definition of monotonicity, read literally, states
+    the converse; the code follows the definition.
+
+    The rules of this code. They act on each row: one k_UV, one block (xi_+
+    or xi_-) and one pair, with the bins 0 to 14 counted from the smallest
+    angle.
+      - Large angles only, the rule of the paper. first_keep is the bin
+        after the last failure among the bins 0 to 11, or 0 if they all
+        pass. theta_UV is the first passing bin at or above first_keep. The
+        row keeps every bin from theta_UV to bin 14, and nothing if no bin
+        passes there.
+      - The three largest angles, a choice of this code that departs from
+        the paper. The bins 12 to 14 never set first_keep. A failure there
+        is kept if it lies above theta_UV, and dropped if it lies below:
+        failures at the bins 11 and 12 keep only the bins 13 and 14. The
+        xi_- rows follow the same rule.
+      - The reason of the code for this choice: xi_+ can cross zero at
+        large angles (the paper notes its zero crossing). Near a zero of
+        xi_+ = xi_IR + xi_UV the two parts have about the same size, so the
+        ratio is near 1/2, above every alpha, however little power the UV
+        modes carry.
+      - Monotonic in k_UV, the rule of the paper: an entry is kept at one
+        k_UV only if it is also kept at every larger k_UV of the grid. A
+        larger cut thus never keeps fewer entries.
+    The code has no rule against sharp changes of theta_UV.
 
     Side effects: creates a RomanShearEngine, which replaces the native
     model of cosmolike-core.
@@ -946,11 +1055,16 @@ def compute_uv_ir_scalecuts(
         xi_ir, xi_uv   [nk_uv, 1080] = shear of P_IR and of P_UV;
         masks          = {alpha: bool [nk_uv, 1080]}, True for a kept
                          entry;
-        theta_uv_plus  = {alpha: [nk_uv, 8, 8]}, the smallest kept angle
-                         of xi_+ of each pair [arcmin], symmetric in the
-                         two bins; 250 (ROMAN_THETA_MAX_ARCMIN) if the pair
-                         keeps no entry;
+        theta_uv_plus  = {alpha: [nk_uv, 8, 8]}, the center
+                         (theta_arcmin) of the first kept bin of xi_+ of
+                         each pair [arcmin], symmetric in the two bins; 250
+                         (ROMAN_THETA_MAX_ARCMIN) if the pair keeps no
+                         entry;
         theta_uv_minus = the same for xi_-.
+
+    Raises:
+      TypeError or ValueError from cl.initialize (RomanShearEngine), and
+      ValueError from raw.set_cosmology for tables that it refuses.
     """
     log10k = np.asarray(tables["log10k_2D"], dtype=np.float64)
     z_2d = np.asarray(tables["z_2D"], dtype=np.float64)
@@ -1017,15 +1131,18 @@ def compute_uv_ir_scalecuts(
         # row (k_UV, block, pair) of 15 entries; row_ok holds their
         # criterion, and r0 is the first entry of the row.
         #   - No failure: keep all 15.
-        #   - Else first_keep is the bin after the last failure among the 12
-        #     smallest angles, or 0 if they all pass. A failure among the
-        #     three largest angles does not move it: xi_+ crosses zero there.
+        #   - Else first_keep is the bin after the last failure among the
+        #     bins 0 to 11, or 0 if they all pass. A failure among the bins
+        #     12 to 14 does not move it, a choice of this code: xi_+ can
+        #     cross zero there, and the ratio is then near 1/2.
         #   - Keep the bins from the first passing bin at or above
-        #     first_keep up to the largest angle. This bin is first_keep
-        #     itself unless first_keep is 12; then the while loop walks over
-        #     the failing bins. If none passes, the row keeps nothing.
-        # Example: failures at the bins 3, 7 and 13 give first_keep = 8, and
-        # the row keeps the bins 8 to 14, bin 13 included.
+        #     first_keep up to bin 14. Below 12, bin first_keep always
+        #     passes. At first_keep = 12, bin 12 can fail; the while loop
+        #     then walks over the failing bins, which are dropped. If none
+        #     passes, the row keeps nothing.
+        # Examples: failures at the bins 3, 7 and 13 give first_keep = 8, and
+        # the row keeps the bins 8 to 14, bin 13 included. Failures at the
+        # bins 11 and 12 give first_keep = 12, and the row keeps 13 and 14.
         contig = np.zeros_like(raw_pass, dtype=bool)
         for ik in range(n_kuv):
             for block in (0, 1):
@@ -1051,10 +1168,11 @@ def compute_uv_ir_scalecuts(
                             if first_true < ROMAN_NTHETA:
                                 contig[ik, r0 + first_true:r1] = True
 
-        # Enforce monotonicity in k_UV: if masked at k_UV[ik], also masked at all
-        # smaller k_UV (walk backward from largest k_UV to smallest k_UV).
+        # The rule of k_UV: an entry kept at k_UV[ik] must also be kept at
+        # every larger k_UV, so a larger cut never keeps fewer entries.
         # mono[ik + 1] already holds the rule for every larger k_UV, so one
-        # backward pass applies it to all of them.
+        # backward pass, from the largest k_UV to the smallest, applies it
+        # to all of them.
         mono = contig.copy()
         for ik in range(n_kuv - 2, -1, -1):
             mono[ik] = mono[ik] & mono[ik + 1]
@@ -1104,17 +1222,17 @@ def compute_uv_ir_scalecuts(
 # ---------------------------------------------------------------------------
 
 def five_point_derivative(
-    m_m2: np.ndarray,
-    m_m1: np.ndarray,
-    m_p1: np.ndarray,
-    m_p2: np.ndarray,
-    step: float,
+    m_m2: np.ndarray,  # model at -2h
+    m_m1: np.ndarray,  # model at -h
+    m_p1: np.ndarray,  # model at +h
+    m_p2: np.ndarray,  # model at +2h
+    step: float,       # step h, in the unit of the parameter
 ) -> np.ndarray:
     """Compute the five-point central difference of a model vector.
 
-    With m(x) the model at the parameter moved by x from its fiducial value
-    and h the step,
-      dm/dtheta ~= [m(-2h) - 8 m(-h) + 8 m(+h) - m(+2h)] / (12 h).
+    With m(x) the model at the parameter p moved by x from its fiducial
+    value and h the step,
+      dm/dp ~= [m(-2h) - 8 m(-h) + 8 m(+h) - m(+2h)] / (12 h).
     The formula is exact for polynomials up to degree four, so its
     truncation error falls as h^4. The fiducial point m(0) has weight 0.
 
@@ -1130,11 +1248,11 @@ def five_point_derivative(
 
 
 def fourth_difference(
-    m_m2: np.ndarray,
-    m_m1: np.ndarray,
-    m_0: np.ndarray,
-    m_p1: np.ndarray,
-    m_p2: np.ndarray,
+    m_m2: np.ndarray,  # model at -2h
+    m_m1: np.ndarray,  # model at -h
+    m_0: np.ndarray,   # model at the fiducial point
+    m_p1: np.ndarray,  # model at +h
+    m_p2: np.ndarray,  # model at +2h
 ) -> np.ndarray:
     """Compute the fourth difference of five evaluations of a model.
 
@@ -1162,11 +1280,11 @@ def whitened_fourth_diff_noise(
     """Estimate the noise of one model evaluation, in whitened units.
 
     Whitening. The Cholesky factor of the covariance Sigma is the lower
-    triangular matrix L with Sigma = L L^T. The whitened vector w = L^-1 v
-    has w.w = v^T Sigma^-1 v: in whitened units the noise of the data has
+    triangular matrix L with Sigma = L L^T. The whitened vector u = L^-1 v
+    has u.u = v^T Sigma^-1 v: in whitened units the noise of the data has
     unit variance in every direction. solve_triangular computes L^-1 v by
     substitution, without the inverse; check_finite=False skips its scan
-    for infinite values.
+    for infinite and NaN values.
 
     The estimate is sigma_hat = |L^-1 Delta^4 m| / sqrt(70), with the
     variance factor 70 of the fourth difference. sigma_hat^2 estimates the
@@ -1188,41 +1306,48 @@ def whitened_fourth_diff_noise(
 def eq86_fom_diagnostic(
     fisher_data: np.ndarray,       # likelihood Fisher matrix [npar, npar]
     prior_diag: np.ndarray,        # diagonal Gaussian prior precisions [npar]
-    sigma_hat: np.ndarray,         # whitened 1-eval noise per column [npar]
+    sigma_hat: np.ndarray,         # noise of one evaluation [npar]
     eps_vec: np.ndarray,           # finite-difference step per column [npar]
     param_names: tuple[str, ...],  # parameter names [npar]
-    pair_names: tuple[str, str],   # target FoM pair, e.g. ("omegam", "As_1e9") or ("w", "wa")
-    stencil: str = "5pt",          # "5pt" (weight 130/144) or "3pt" (weight 1/2)
+    pair_names: tuple[str, str],   # the pair of the FoM, e.g. ("w", "wa")
+    stencil: str = "5pt",          # "5pt" (130/144) or "3pt" (1/2)
 ) -> dict:
     """Predict how much derivative noise inflates a figure of merit.
 
-    Noise in column j of the Jacobian adds, on average, a_j to the diagonal
-    element F_jj of the Fisher matrix, and nothing to the other elements:
-    F -> F + diag(a). The noise thus acts like a false Gaussian prior of
-    variance 1/a_j on theta_j, and the figure of merit (FoM) comes out too
-    large. With F = fisher_data + diag(prior_diag) and C = F^-1, the
-    function computes for each column j:
-      a_j     = w (sigma_hat_j / eps_j)^2;
-      sigma_j = sqrt(C_jj), the marginalized error of theta_j;
+    The effect. Noise in column j of the Jacobian adds, on average, a_j to
+    the diagonal element j of the Fisher matrix, and nothing to the other
+    elements. With F_tot = fisher_data + diag(prior_diag), the priors
+    included, the noise turns F_tot into F_tot + diag(a). It acts like a
+    false Gaussian prior of variance 1/a_j on the parameter p_j, and the
+    figure of merit (FoM) comes out too large.
+
+    The terms. With C = F_tot^-1, the function computes for each column j:
+      a_j     = W_st (sigma_hat_j / eps_j)^2, W_st the stencil weight;
+      sigma_j = sqrt(C_jj), the marginalized error of p_j;
       R_j^2   = C_jw C_w^-1 C_wj / sigma_j^2, the squared multiple
-                correlation of theta_j with the pair w, in [0, 1]. C_jw is
-                row j of C in the two columns of the pair, and C_w the 2 x 2
-                block of the pair.
-    To first order in a, the inflation is
+                correlation of p_j with the pair w of the FoM, in [0, 1].
+                C_jw is row j of C in the two columns of the pair, and C_w
+                the 2 x 2 block of the pair.
+
+    The test. To first order in a, the inflation is
       delta ln FoM ~= (1/2) sum_j R_j^2 a_j sigma_j^2.
     The test passes if sum_j R_j^2 a_j sigma_j^2 < 1e-2, which keeps the
     predicted inflation below 0.5%. The function also returns the exact
-    ratio FoM(F + diag(a)) / FoM(F).
+    ratio FoM(F_tot + diag(a)) / FoM(F_tot).
 
-    The weight w. A five-point derivative combines the noise of four
-    evaluations with the weights 1, 8, 8 and 1 over 12 eps, so its whitened
-    squared length is (1 + 64 + 64 + 1)/144 (sigma_hat/eps)^2 on average:
-    w = 130/144. A three-point derivative, [m(+eps) - m(-eps)]/(2 eps),
-    gives w = (1 + 1)/4 = 1/2.
+    The stencil weight W_st. A five-point derivative combines the noise of
+    four evaluations with the weights 1, 8, 8 and 1 over 12 eps, so its
+    whitened squared length is (1 + 64 + 64 + 1)/144 (sigma_hat/eps)^2 on
+    average: W_st = 130/144. A three-point derivative,
+    [m(+eps) - m(-eps)]/(2 eps), gives W_st = (1 + 1)/4 = 1/2.
 
     An analytic column has sigma_hat_j = 0 or eps_j = 0, and gets a_j = 0.
-    The label eq86 in the name of the function and of the key dln_fom_eq86
-    is a name only.
+
+    The labels. eq86 in the name of the function and of the key
+    dln_fom_eq86, and the "Eq. (86)" and "Table 16" that the scripts print,
+    are the numbers of this test in a note outside the repository. They are
+    not equations or tables of arXiv:2603.13031. The README section
+    Estimating derivative noise and FoM inflation derives the formula.
 
     Arguments:
       fisher_data = likelihood Fisher matrix J^T Sigma^-1 J [npar, npar].
@@ -1241,8 +1366,8 @@ def eq86_fom_diagnostic(
     Returns:
       dict with
         pair, stencil   = the inputs;
-        fom             = FoM of F, priors included;
-        fom_noisy       = FoM of F + diag(a);
+        fom             = FoM of F_tot, priors included;
+        fom_noisy       = FoM of F_tot + diag(a);
         fom_ratio_exact = fom_noisy / fom;
         sum_R2_a_sigma2 = sum_j R_j^2 a_j sigma_j^2;
         dln_fom_eq86    = half that sum, the predicted delta ln FoM;
@@ -1252,9 +1377,10 @@ def eq86_fom_diagnostic(
 
     Raises:
       ValueError if a name of pair_names is not in param_names, and
-      numpy.linalg.LinAlgError if F is singular.
+      numpy.linalg.LinAlgError if F_tot is singular.
     """
-    # F with the priors, made symmetric against rounding, and C = F^-1.
+    # F_tot with the priors, made symmetric against rounding, and
+    # C = F_tot^-1.
     names = tuple(param_names)
     npar = len(names)
     f_tot = np.asarray(fisher_data, dtype=np.float64) + np.diag(
@@ -1290,7 +1416,7 @@ def eq86_fom_diagnostic(
     sum_x = float(np.sum(r2_a_sig2))
     dln_fom = 0.5 * sum_x
 
-    # The exact effect: the FoM of F + diag(a).
+    # The exact effect: the FoM of F_tot + diag(a).
     cov_noisy = np.linalg.inv(f_tot + np.diag(a_j))
     fom_noisy = float(1.0 / np.sqrt(np.linalg.det(cov_noisy[np.ix_(idx_w, idx_w)])))
 
