@@ -397,7 +397,7 @@ What changes:
 ```math
 v = \exp\left(\ln J + 6 \ln k + \ln P(q_1) + \ln P(q_2) + \ln P(k)\right)
 \left[ K_\mathrm{closed} + \sum_e K_e \frac{P(k s_e)}{P(k)} \right] .
-\tag{1}
+\qquad (1)
 ```
 
 Here $`J`$ is the volume of the sample, $`q_i = k r_i`$ the loop momenta, and
@@ -488,7 +488,7 @@ calculation add, for each replicate,
 ```math
 S = \sum_{\text{easy}} g_i + \sum_{\text{hard}} f_i
   + 64 \sum_{\substack{\text{easy}\\ i \bmod 64 = 0}} \left(f_i - g_i\right) .
-\tag{2}
+\qquad (2)
 ```
 
 - The correction points are the easy points whose number is a multiple of 64.

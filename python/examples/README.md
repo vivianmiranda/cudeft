@@ -36,7 +36,7 @@ linear power spectrum $`P_\mathrm{lin}(k, z)`$:
 ```math
 P(k, z) = P_\mathrm{lin}(k, z) + P_\mathrm{1loop}(k, z)
 + P_\mathrm{2loop}(k, z) + \text{counterterms} .
-\tag{1}
+\qquad (1)
 ```
 
 Here $`k`$ is the wavenumber in h/Mpc and $`z`$ the redshift. The one-loop
@@ -278,7 +278,7 @@ $`D(z)^{2m}`$:
 ```math
 P_\mathrm{1loop}(k, z) = D(z)^4\, P_\mathrm{1loop}(k, 0) , \qquad
 P_\mathrm{2loop}(k, z) = D(z)^6\, P_\mathrm{2loop}(k, 0) .
-\tag{2}
+\qquad (2)
 ```
 
 Two approximations enter. The kernels $`F_n`$ of `cudeft` are those of a universe

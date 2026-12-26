@@ -126,7 +126,7 @@ kernel $`F_n`$:
 (2\pi)^3 \delta_D(\mathbf{k} - \mathbf{q}_1 - \dots - \mathbf{q}_n)\,
 F_n(\mathbf{q}_1, \dots, \mathbf{q}_n)\,
 \delta_L(\mathbf{q}_1) \cdots \delta_L(\mathbf{q}_n) .
-\tag{1}
+\qquad (1)
 ```
 
 The divergence of the velocity has the same series with kernels $`G_n`$. The
@@ -137,7 +137,7 @@ second order
 F_2(\mathbf{a}, \mathbf{b}) = \frac{5}{7}
 + \frac{\mathbf{a}\cdot\mathbf{b}}{2}\left(\frac{1}{a^2} + \frac{1}{b^2}\right)
 + \frac{2}{7}\frac{(\mathbf{a}\cdot\mathbf{b})^2}{a^2 b^2} .
-\tag{2}
+\qquad (2)
 ```
 
 **The recursion.** The higher kernels follow from the equations of motion of a
@@ -153,7 +153,7 @@ $`\mathbf{b}`$. Then
 F_n = \frac{1}{(2n+3)(n-1)} \sum_{\text{splits}} w_m \left[(2n+1)\mathcal{A} + 2\mathcal{B}\right] ,
 \qquad
 G_n = \frac{1}{(2n+3)(n-1)} \sum_{\text{splits}} w_m \left[3\mathcal{A} + 2n\mathcal{B}\right] ,
-\tag{3}
+\qquad (3)
 ```
 
 ```math
@@ -163,7 +163,7 @@ G_n = \frac{1}{(2n+3)(n-1)} \sum_{\text{splits}} w_m \left[3\mathcal{A} + 2n\mat
 \mathcal{B} = G_a G_b\, \frac{(\mathbf{a}\cdot\mathbf{b})\, |\mathbf{a}+\mathbf{b}|^2}{2 a^2 b^2} ,
 \qquad
 w_m = \frac{2\, m!\, (n-m)!}{n!} .
-\tag{4}
+\qquad (4)
 ```
 
 Here $`F_a`$ and $`G_a`$ are the kernels of the group $`\mathbf{a}`$ with its own
@@ -191,7 +191,7 @@ The power spectrum of the matter is a series in $`P`$:
 
 ```math
 P_{mm}(k) = P(k) + P_{\text{1-loop}}(k) + P_{\text{2-loop}}(k) + \text{counterterms} .
-\tag{5}
+\qquad (5)
 ```
 
 Each order of the series grows with the growth factor $`D(z)`$: the linear term
@@ -206,7 +206,7 @@ P_{22}(k) = 2 \int_{\mathbf q} F_2(\mathbf{q}, \mathbf{k}-\mathbf{q})^2\,
 P(q)\, P(|\mathbf{k}-\mathbf{q}|) ,
 \qquad
 P_{13}(k) = 6\, P(k) \int_{\mathbf q} F_3(\mathbf{k}, \mathbf{q}, -\mathbf{q})\, P(q) .
-\tag{6}
+\qquad (6)
 ```
 
 The digits name the orders of the two kernels: $`P_{22}`$ correlates two
@@ -218,7 +218,7 @@ by 1:
 ```math
 P_{\text{quad}}(k) = 2 \int_{\mathbf q} F_2(\mathbf{q}, \mathbf{k}-\mathbf{q})\,
 P(q)\, P(|\mathbf{k}-\mathbf{q}|) .
-\tag{7}
+\qquad (7)
 ```
 
 It is a shape, not a part of $`P_{mm}`$: a counterterm of the effective field
@@ -237,12 +237,12 @@ to Two Loops"):
 P_{15}(k) = 30\, P(k) \int_{\mathbf{q}_1, \mathbf{q}_2}
 F_5(\mathbf{k}, \mathbf{q}_1, -\mathbf{q}_1, \mathbf{q}_2, -\mathbf{q}_2)\,
 P(q_1)\, P(q_2) ,
-\tag{8}
+\qquad (8)
 ```
 
 ```math
 P_{33a}(k) = 9\, P(k) \left[\int_{\mathbf q} F_3(\mathbf{k}, \mathbf{q}, -\mathbf{q})\, P(q)\right]^2 ,
-\tag{9}
+\qquad (9)
 ```
 
 ```math
@@ -250,14 +250,14 @@ P_{24}(k) = 24 \int_{\mathbf{q}_1, \mathbf{q}_2}
 F_2(\mathbf{q}_1, \mathbf{k}-\mathbf{q}_1)\,
 F_4(\mathbf{q}_1, \mathbf{k}-\mathbf{q}_1, \mathbf{q}_2, -\mathbf{q}_2)\,
 P(q_1)\, P(|\mathbf{k}-\mathbf{q}_1|)\, P(q_2) ,
-\tag{10}
+\qquad (10)
 ```
 
 ```math
 P_{33b}(k) = 6 \int_{\mathbf{q}_1, \mathbf{q}_2}
 F_3(\mathbf{q}_1, \mathbf{q}_2, \mathbf{k}-\mathbf{q}_1-\mathbf{q}_2)^2\,
 P(q_1)\, P(q_2)\, P(|\mathbf{k}-\mathbf{q}_1-\mathbf{q}_2|) .
-\tag{11}
+\qquad (11)
 ```
 
 The code calls $`P_{15}`$ and $`P_{24}`$ by the names P51 and P42. Equation (9)
@@ -283,7 +283,7 @@ $`\mathbf{k}_2`$ in the $`xz`$ plane:
 \mathbf{k}_1 = k_1 (0, 0, 1) , \qquad
 \mathbf{k}_2 = k_2 (\sin\theta, 0, \cos\theta) , \qquad
 \mathbf{k}_3 = -\mathbf{k}_1 - \mathbf{k}_2 .
-\tag{12}
+\qquad (12)
 ```
 
 So $`\theta = 0`$ is a flattened triangle with $`k_3 = k_1 + k_2`$, and
@@ -295,7 +295,7 @@ $`\theta = \pi`$ with $`k_1 = k_2`$ is the limit $`k_3 \to 0`$. Below, $`P_i = P
 B_{\text{tree}} = 2 \left[F_2(\mathbf{k}_1, \mathbf{k}_2)\, P_1 P_2
 + F_2(\mathbf{k}_1, \mathbf{k}_3)\, P_1 P_3
 + F_2(\mathbf{k}_2, \mathbf{k}_3)\, P_2 P_3\right] .
-\tag{13}
+\qquad (13)
 ```
 
 **One loop, term "1".** Four integrals over one loop momentum $`\mathbf{q}`$
@@ -308,7 +308,7 @@ F_2(-\mathbf{q}, \mathbf{q}+\mathbf{k}_1)\,
 F_2(-\mathbf{q}-\mathbf{k}_1, \mathbf{q}-\mathbf{k}_2)\,
 F_2(\mathbf{k}_2-\mathbf{q}, \mathbf{q})\,
 P(q)\, P(|\mathbf{q}+\mathbf{k}_1|)\, P(|\mathbf{q}-\mathbf{k}_2|) ,
-\tag{14}
+\qquad (14)
 ```
 
 ```math
@@ -316,19 +316,19 @@ B_{321a} = 6\, P_1 \int_{\mathbf q}
 F_3(-\mathbf{k}_1, -\mathbf{q}, \mathbf{q}-\mathbf{k}_2)\,
 F_2(\mathbf{q}, \mathbf{k}_2-\mathbf{q})\,
 P(q)\, P(|\mathbf{k}_2-\mathbf{q}|) + \text{5 perms} ,
-\tag{15}
+\qquad (15)
 ```
 
 ```math
 B_{321b} = 6\, F_2(\mathbf{k}_1, \mathbf{k}_2)\, P_1 P_2
 \int_{\mathbf q} F_3(\mathbf{k}_1, \mathbf{q}, -\mathbf{q})\, P(q) + \text{5 perms} ,
-\tag{16}
+\qquad (16)
 ```
 
 ```math
 B_{411} = 12\, P_1 P_2 \int_{\mathbf q}
 F_4(\mathbf{q}, -\mathbf{q}, -\mathbf{k}_1, -\mathbf{k}_2)\, P(q) + \text{2 perms} .
-\tag{17}
+\qquad (17)
 ```
 
 ## Counterterm shapes of the bispectrum <a name="shapes"></a>
@@ -348,21 +348,21 @@ B_{\text{soundspeed}} = (k_1^2 + k_2^2 + k_3^2)\,
 = \tfrac{1}{2}(k_1^2 + k_2^2 + k_3^2)\, B_{\text{tree}} ,
 \qquad
 B_{\text{quad1}} = S(e) \text{ with } e_{12} = k_3^2 ,\ e_{13} = k_2^2 ,\ e_{23} = k_1^2 ,
-\tag{18}
+\qquad (18)
 ```
 
 ```math
 B_{\text{quad2}} = S(e) \text{ with }
 e_{ij} = \tfrac{1}{2}(k_i^2 + k_j^2) + 2\, \mathbf{k}_i\cdot\mathbf{k}_j
 + \tfrac{1}{2}(\mathbf{k}_i\cdot\mathbf{k}_j)^2 \left(\frac{1}{k_i^2} + \frac{1}{k_j^2}\right) ,
-\tag{19}
+\qquad (19)
 ```
 
 ```math
 B_{\text{quad3}} = S(e) \text{ with }
 e_{ij} = \frac{(k_i^2 + \mathbf{k}_i\cdot\mathbf{k}_j)(k_j^2 + \mathbf{k}_i\cdot\mathbf{k}_j)\,
 \mathbf{k}_i\cdot\mathbf{k}_j}{k_i^2 k_j^2} .
-\tag{20}
+\qquad (20)
 ```
 
 In quad1, $`e_{12} = k_3^2 = |\mathbf{k}_1 + \mathbf{k}_2|^2`$: each pair carries the
@@ -409,7 +409,7 @@ is the longer one:
 ```math
 P_{22}(k) = 4 \int_{|\mathbf{k}-\mathbf{q}| > q}
 F_2(\mathbf{q}, \mathbf{k}-\mathbf{q})^2\, P(q)\, P(|\mathbf{k}-\mathbf{q}|) .
-\tag{21}
+\qquad (21)
 ```
 
 In this region only $`q`$ can be small, and the large part of $`P_{22}`$ sits at the
@@ -459,7 +459,7 @@ F_2(\mathbf{k}_3-\mathbf{q}, \mathbf{q})\,
 F_2(\mathbf{k}_2+\mathbf{q}, -\mathbf{q})\,
 F_2(\mathbf{k}_3-\mathbf{q}, \mathbf{k}_2+\mathbf{q})\,
 P(q)\, P(|\mathbf{k}_3-\mathbf{q}|)\, P(|\mathbf{k}_2+\mathbf{q}|) .
-\tag{21b}
+\qquad (21b)
 ```
 
 The three lengths $`q`$, $`|\mathbf{k}_3-\mathbf{q}|`$ and $`|\mathbf{k}_2+\mathbf{q}|`$
@@ -496,7 +496,7 @@ $`\hat{\mathbf{k}}`$ and $`\mathbf{r}`$ only, not on $`k`$. For example,
 P_{22}(k) = k^3 \int \frac{d^3r}{(2\pi)^3}\;
 \underbrace{2 F_2(\mathbf{r}, \hat{\mathbf{k}}-\mathbf{r})^2}_{\text{kernel: no } k}\;
 \underbrace{P(kr)\, P(k|\hat{\mathbf{k}}-\mathbf{r}|)}_{\text{spectra}} .
-\tag{22}
+\qquad (22)
 ```
 
 The factor $`k^3`$ is the volume of the change of variables ($`k^6`$ at two loops).
@@ -533,7 +533,7 @@ before this map ([The importance grid](#grid)).
 
 ```math
 \ln r = \ell_{\mathrm{lo}} + L\, x_0 , \qquad \mu = x_1 ,
-\tag{23}
+\qquad (23)
 ```
 
 Here $`\mu \in [0, 1]`$ is not the cosine $`c`$ of $`\mathbf{q}`$ with $`\mathbf{k}`$
@@ -546,7 +546,7 @@ $`\mathbf{k}`$, $`d^3q = k^3 r^3\, d\ln r\, dc\, d\phi`$, and
 
 ```math
 \int_{\mathbf q} f = \frac{k^3}{4\pi^2} \int d\ln r\; r^3 \int_{-1}^{1} dc\, f .
-\tag{24}
+\qquad (24)
 ```
 
 **The mirror point.** Each point is evaluated twice: at its lattice coordinate
@@ -579,7 +579,7 @@ carries $`2F_2`$ in each branch, and no closed term.
 \ln r_a = \ell_{\mathrm{lo}} + L x_0 , \quad
 \ln r_b = \ell_{\mathrm{lo}} + L x_1 , \quad
 \mu_1 = x_2 , \quad \mu_2 = 2x_3 - 1 , \quad \varphi = \pi x_4 ,
-\tag{25}
+\qquad (25)
 ```
 
 with $`r_1 = \min(r_a, r_b)`$ and $`r_2 = \max(r_a, r_b)`$: $`\mathbf{r}_1`$ is
@@ -592,7 +592,7 @@ $`(\mathbf{k}, \mathbf{r}_2)`$. The kernels need only the dot products
 A = \mathbf{r}_1\cdot\hat{\mathbf{k}} = r_1\mu_1 , \qquad
 B = \mathbf{r}_2\cdot\hat{\mathbf{k}} = r_2\mu_2 , \qquad
 C = \mathbf{r}_1\cdot\mathbf{r}_2 = r_1 r_2 \left(\mu_1\mu_2 + \sqrt{1-\mu_1^2}\sqrt{1-\mu_2^2}\cos\varphi\right) .
-\tag{26}
+\qquad (26)
 ```
 
 These $`A`$, $`B`$, $`C`$ are the arguments of `kernels_two_loops`; they are not the
@@ -615,7 +615,7 @@ $`2\pi \times 2 \times 2 \times 2 \times \pi = 16\pi^2`$, and
 ```math
 \int_{\mathbf{q}_1, \mathbf{q}_2} f = \frac{k^6}{4\pi^4}
 \int_{[0,1]^5} d^5x\; L^2\, r_1^3\, r_2^3\, f .
-\tag{27}
+\qquad (27)
 ```
 
 **The sorted pair.** Sorting puts every sample into the half $`r_1 \le r_2`$ of the
@@ -656,7 +656,7 @@ integrand that equation (27) needs.
 ```math
 \ln q = \ln q_{\min} + (\ln\Lambda - \ln q_{\min})\, x_0 , \qquad
 \mu = x_1 , \qquad \phi = \pi x_2 ,
-\tag{28}
+\qquad (28)
 ```
 
 where $`\mu`$ is the cosine of $`\mathbf{q}`$ with $`\mathbf{k}_1`$ and $`\phi`$ its
@@ -683,7 +683,7 @@ at the smallest $`k`$ (`cudeft_fill_bucket`):
 ```math
 \ell_{\mathrm{lo}} = \ln\frac{q_{\min}}{k_{\max}} , \qquad
 \ell_{\mathrm{lo}} + L = \ln\frac{\Lambda}{k_{\min}} .
-\tag{29}
+\qquad (29)
 ```
 
 At one wavenumber, a sample whose shorter loop momentum is below $`q_{\min}`$, or
@@ -719,7 +719,7 @@ coordinates
 
 ```math
 u_d(i) = \mathrm{frac}\left(o_d + i\,\alpha_d\right) , \qquad d = 0, \dots, n-1 ,
-\tag{30}
+\qquad (30)
 ```
 
 where $`\mathrm{frac}`$ keeps the part after the decimal point, $`o_d`$ is a shift
@@ -804,7 +804,7 @@ samples, one in each replicate.
 ```math
 I_\rho = \frac{1}{N} \sum_{i=0}^{N-1} J(x_i^{\rho})\, f(x_i^{\rho}) , \qquad
 \rho = 1, \dots, R .
-\tag{31}
+\qquad (31)
 ```
 
 $`J`$ is the volume of the sample (equations (24), (27) and (28), with the
@@ -816,7 +816,7 @@ standard deviation of that mean (`cudeft_replicate_error`):
 ```math
 \bar I = \frac{1}{R}\sum_\rho I_\rho , \qquad
 \sigma = \sqrt{\frac{1}{R(R-1)} \sum_\rho \left(I_\rho - \bar I\right)^2} .
-\tag{32}
+\qquad (32)
 ```
 
 A random shift makes each replicate an unbiased estimate, and the shifts are
@@ -828,7 +828,7 @@ lattice cannot give.
 ```math
 \sigma_{\mathrm{allowed}} = \max\left(\epsilon_{\mathrm{rel}}\, |\bar I|,\;
 \epsilon_{\mathrm{abs}}\right) .
-\tag{33}
+\qquad (33)
 ```
 
 With `epsabs_scale=True`, $`\epsilon_{\mathrm{abs}}`$ is `epsabs` times
@@ -889,7 +889,7 @@ and maps linearly into that cell, from its edge $`e_c`$ to $`e_{c+1}`$
 ```math
 x = e_c + (64u - c)(e_{c+1} - e_c) , \qquad
 \frac{dx}{du} = 64\, (e_{c+1} - e_c) .
-\tag{34}
+\qquad (34)
 ```
 
 Each cell gets the same share of the samples, $`1/64`$. A narrow cell therefore
@@ -930,7 +930,7 @@ it continues the first and the last line (`cudeft_spectrum_logp` of
 ```math
 \ln P(k) = \ln P_i + \gamma_i\, (\ln k - \ln k_i) , \qquad
 \gamma_i = \frac{\ln P_{i+1} - \ln P_i}{\Delta} ,
-\tag{35}
+\qquad (35)
 ```
 
 where $`i`$ is the row below $`\ln k`$ and $`\Delta`$ the spacing. Because the rows
@@ -1048,7 +1048,7 @@ is
 ```math
 \sum_{\text{hard}} J f_{64} + \sum_{\text{easy}} J f_{32}
 + 64 \sum_{\text{easy, point number a multiple of 64}} J\,(f_{64} - f_{32}) .
-\tag{36}
+\qquad (36)
 ```
 
 The last sum takes the easy samples among the points whose number is a multiple

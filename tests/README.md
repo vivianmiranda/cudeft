@@ -200,7 +200,7 @@ below its allowed error,
 ```math
 \sigma \le \max\left( \epsilon_\mathrm{rel}\, \lvert I \rvert ,\;
 \epsilon_\mathrm{abs}\, P_\mathrm{lin}(k) \right) ,
-\tag{1}
+\qquad (1)
 ```
 
 for `p_mm` with `epsabs_scale=True`. The arguments `epsrel` and `epsabs` set
@@ -227,7 +227,7 @@ element must satisfy
 ```math
 \lvert x - x_\mathrm{ref} \rvert \le
 5 \left( \epsilon + \epsilon_\mathrm{ref} \right) \lvert x_\mathrm{ref} \rvert .
-\tag{2}
+\qquad (2)
 ```
 
 - $`\epsilon = 2 \times 10^{-3}`$ is the `epsrel` of the test.
@@ -591,7 +591,7 @@ evaluates
 
 ```math
 P(k) = A\, k^{0.96}\, T(k)^2 ,
-\tag{3}
+\qquad (3)
 ```
 
 with $`A = 2 \times 10^6`$ and the fitting formula of the transfer function $`T`$

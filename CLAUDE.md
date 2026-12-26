@@ -103,7 +103,8 @@ maps to it.
 - READMEs follow the layout of Cocoa's main README: `# Table of contents` as a numbered list with nested
   numbered items; unnumbered `#` headings with `<a name>` anchors; FAQ entries `## :interrobang: FAQ: ...?`
   under `# Appendices about <topic>` groups; steps as `**Step :one:**`. Cite a section by its title, never by a
-  number. Inline math as $`x`$ on one line, display math in ```` ```math ```` blocks with `\tag{n}`.
+  number. Inline math as $`x`$ on one line, display math in ```` ```math ```` blocks that end with `\qquad (n)`.
+  Never `\tag{n}`: GitHub writes it as the MathML element `mlabeledtr`, which Chrome does not draw.
 - Python docstrings: `Arguments:`, `Returns:` and `Raises:`, as in `python/cudeft/__init__.py`.
 - Every number in a README comes from a program of the repository, from a data file that a test reads
   (`tests/data`), from a formula of the code, or is a documented fact of the hardware or of statistics, with its
