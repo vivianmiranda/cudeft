@@ -440,6 +440,7 @@ def test_order_and_types_of_the_inputs():
     ({"lambda_": np.inf}, "lambda"),
     ({"epsrel": np.nan}, "epsrel"),
     ({"epsabs_scale": "False"}, "epsabs_scale"),
+    ({"log_plin": np.where(np.arange(len(LOG_P)) == 300, -np.inf, LOG_P)}, "log_plin[300]"),
     ({"logk_eval": [], "device": "tpu"}, "is not 'auto', 'cpu' or 'gpu'"),
 ])
 def test_wrong_arguments(changes, message, capfd):
@@ -457,6 +458,30 @@ def test_wrong_arguments(changes, message, capfd):
     with pytest.raises(ValueError) as error:
         cudeft.p_mm(**arguments)
     assert message in str(error.value) + capfd.readouterr().err
+
+
+def test_tables_with_steep_rows():
+    """Tables with large steps of ln P are valid, and give the right values.
+
+    A power law is a straight line of ln P against ln k, so 2 rows define it:
+    its results must agree with those of 64 rows. A spectrum with a cutoff,
+    P exp(-(k/3 h/Mpc)^2), falls to P = 0 at the end of the table. Beyond
+    k = 25 h/Mpc it adds nothing to the integrals, so a table that stops
+    falling at ln P = -49 must give the same results.
+    """
+    k = np.log([0.05, 0.2])
+
+    def p_mm(log_plin, log_klin, term):
+        return cudeft.p_mm(k, log_plin, log_klin, CUTOFF, term, epsrel=1.0e-2, device="cpu")
+
+    many = np.linspace(np.log(1.0e-5), np.log(100.0), 64)
+    few = many[[0, -1]]
+    cutoff = LOG_P - (np.exp(LOG_K)/3.0)**2
+    for term in ("1", "2"):
+        np.testing.assert_allclose(p_mm(5.0 - 1.5*few, few, term),
+                                   p_mm(5.0 - 1.5*many, many, term), rtol=1.0e-8)
+        np.testing.assert_allclose(p_mm(cutoff, LOG_K, term),
+                                   p_mm(np.maximum(cutoff, -49.0), LOG_K, term), rtol=1.0e-8)
 
 
 def test_compiled_module_checks_the_lengths():

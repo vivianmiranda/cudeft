@@ -60,7 +60,7 @@ once therefore passes in every run on that installation.
 Table 1 lists the tests in the order of the file. Some tests have several
 **cases**: the line `@pytest.mark.parametrize` above such a test gives a list
 of arguments, and pytest runs the test once for each entry. pytest counts each
-case as one test, so the file has 38 tests.
+case as one test, so the file has 40 tests.
 
 **Table 1.** The tests of `test_cudeft.py`.
 
@@ -72,7 +72,8 @@ case as one test, so the file has 38 tests.
 | `test_reference_values_on_the_gpu` | [The GPU](#gpu) | 4 | within the requested errors |
 | `test_threads_and_repeated_calls` | [Digit by digit](#digit_by_digit) | 1 | every digit |
 | `test_order_and_types_of_the_inputs` | [Digit by digit](#digit_by_digit) | 1 | every digit |
-| `test_wrong_arguments` | [Arguments](#arguments) | 13 | the text of the message or of stderr |
+| `test_wrong_arguments` | [Arguments](#arguments) | 14 | the text of the message or of stderr |
+| `test_tables_with_steep_rows` | [Arguments](#arguments) | 1 | relative $`10^{-8}`$ between two tables |
 | `test_compiled_module_checks_the_lengths` | [Arguments](#arguments) | 1 | the text of the message |
 | `test_warning_above_the_allowed_error` | [Arguments](#arguments) | 1 | the text of stderr |
 | `test_squeezed_triangle_on_the_gpu` | [The GPU](#gpu) | 1 | relative $`2 \times 10^{-3}`$ to the processor |
@@ -120,7 +121,7 @@ python -m pytest tests
 
 While the tests run, pytest prints one character for each test: a dot for a
 test that passes, `s` for a skipped test and `F` for a test that fails. The
-last line counts the results, such as `33 passed, 5 skipped`. No test may
+last line counts the results, such as `35 passed, 5 skipped`. No test may
 fail. pytest also ends with an exit status, 0 if no test fails and 1 if a test
 fails, which the command `echo $?` prints.
 
@@ -344,7 +345,7 @@ Results that must agree in every bit.
 
 ## Arguments <a name="arguments"></a>
 
-**`test_wrong_arguments`** (13 cases)
+**`test_wrong_arguments`** (14 cases)
 
 - What it proves: a wrong argument gives a `ValueError`, and the text names
   the argument (Table 2).
@@ -374,7 +375,19 @@ Results that must agree in every bit.
 | `lambda_=inf` | `lambda` | C, stderr | the cutoff must be finite |
 | `epsrel=nan` | `epsrel` | C, stderr | not a number |
 | `epsabs_scale="False"` | `epsabs_scale` | Python | a string: Python would read it as `True` |
+| `log_plin` with one value $`-\infty`$ | `log_plin[300]` | C, stderr | $`P = 0`$ has no logarithm |
 | `logk_eval=[], device="tpu"` | `is not 'auto', 'cpu' or 'gpu'` | C, stderr | an unknown device, also without a wavenumber |
+
+**`test_tables_with_steep_rows`** (1 case)
+
+- What it proves: tables with large steps of $`\ln P`$ are valid and give the right
+  values.
+- How: a power law from 2 rows must give the results of the same power law from
+  64 rows, and a spectrum with an exponential cutoff those of a table that
+  stops falling at $`\ln P = -49`$, where it adds nothing to the integrals.
+- A failure means: a check refuses a valid table (`check_spectrum` of
+  `source/structs.c`), or the finer table of `table_init` in `source/batch.c`
+  misses the straight lines of the input.
 
 **`test_compiled_module_checks_the_lengths`** (1 case)
 
@@ -592,6 +605,7 @@ python -m pytest tests/test_cudeft.py::test_bispectrum_at_tree_level -l
 | `test_threads_and_repeated_calls` | the order of a sum, a value kept from one call to the next, memory read before it is written, or a crash at the exit of Python |
 | `test_order_and_types_of_the_inputs` | the buckets, the copies of the inputs in `python/cudeft/__init__.py`, or the copy of the result |
 | `test_wrong_arguments` | a check of `python/cudeft/__init__.py`, `source/structs.c` or `source/batch.c`, or the text of its message |
+| `test_tables_with_steep_rows` | `check_spectrum` of `source/structs.c` or `table_init` of `source/batch.c` |
 | `test_compiled_module_checks_the_lengths` | `check_length` of `source/loops_wrapper.cpp` |
 | `test_warning_above_the_allowed_error` | the count of the integrals above their allowed error, or `cudeft_warn_missed` of `source/batch.c` |
 | `test_squeezed_triangle_on_the_gpu` | the limits of the hard samples of the bispectrum (`HARD_*` of `source/cuda/structs_cuda.h`) |
@@ -603,7 +617,7 @@ The four cases of `test_reference_values_on_the_gpu` and
 `True`. It needs two things: the package was
 installed with `CUDEFT_GPU=ON`, and CUDA finds a GPU when pytest starts.
 Otherwise pytest skips the five tests with the reason `no GPU`, and the last
-line counts `33 passed, 5 skipped`.
+line counts `35 passed, 5 skipped`.
 
 **Step :one:** List the GPUs that the computer has. The program `nvidia-smi`
 comes with the NVIDIA driver.

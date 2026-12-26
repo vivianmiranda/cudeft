@@ -151,8 +151,8 @@ arma::Col<double> p_mm_cpp(
 //   - CUDEFT_BISPEC_0LOOP (0), the tree level, and the counterterm shapes
 //     CUDEFT_BISPEC_SOUNDSPEED (2) and CUDEFT_BISPEC_QUAD1 to QUAD3 (3 to 5):
 //     formulas without an integral (cudeft_eval_bispec_tree of structs.c).
-//     They ignore epsrel, epsabs, epsabs_scale, n_calls and device, and
-//     the C code does not check these five.
+//     They ignore epsrel, epsabs, epsabs_scale and n_calls, and the C code
+//     does not check these four. device must be a valid name.
 //
 // Side effects: debug messages with spdlog, shown only after
 // set_log_level_debug (interface.cpp), and on an error the line of the C

@@ -15,9 +15,10 @@
 // Bits. The GPU adds the samples with atomicAdd. atomicAdd lets many GPU
 // threads add to one number without losing an addition, but the order of
 // the additions follows the timing of the threads and changes from run to
-// run. The last bits of a GPU result are therefore not reproducible,
-// unlike those of the processor (source/README.md, section How the bits
-// stay reproducible).
+// run. A GPU result therefore changes from run to run, by more than
+// rounding, because the sums also move the importance grid, but by much less
+// than the requested error. The processor gives the same bits every time
+// (source/README.md, section How the bits stay reproducible).
 //
 // Streams. A stream is the queue in which the GPU executes copies and
 // stages, in their order (cuda/cuda_batch.cu, section CUDA FOR A READER WHO

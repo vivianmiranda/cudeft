@@ -192,17 +192,23 @@
 
 // Hard samples of the bispectrum (bispectrum_value_float of cuda_batch.cu).
 // The same rules, with the loop momentum q against the sides k_i of the
-// triangle: a sample is hard if q is below 0.015 times or above 45 times the
-// shortest side, or if a squared length |k_i - q|^2 or |k_i + q|^2 is below
-// 5e-5 max(q^2, longest side^2).
+// triangle. A sample is hard if:
+//   - q is below 0.015 times the shortest side, or above 45 times the
+//     longest one;
+//   - q is above 200 times the shortest side;
+//   - a squared length |k_i - q|^2 or |k_i + q|^2 is below
+//     5e-5 max(q^2, longest side^2).
 //
-// Why the shortest side bounds q from above. Each side k_i has its own
+// Why the shortest side has a limit of its own. Each side k_i has its own
 // terms, such as F_3(k_i, q, -q): a sum of terms of order 1 that cancel to
-// order (k_i/q)^2. At q = 45 k_i that is 5e-4, and a 32-bit number keeps
-// about 4 digits of it. For a triangle with a very short side, most samples
-// are therefore hard, and the GPU computes them in 64 bits.
+// order (k_i/q)^2. At q = 200 k_i that is 2.5e-5, and a 32-bit number, exact
+// to 6e-8, keeps 2 to 3 digits of it. The terms of a short side are small
+// next to those of the other sides, so this is enough. Without this limit,
+// a triangle with a very short side has samples without any correct digit
+// in these terms, and its error falls very slowly.
 #define HARD_MIN_Q 0.015f              // smaller q/(shortest side)
-#define HARD_MAX_Q 45.0f               // larger q/(shortest side)
+#define HARD_MAX_Q 45.0f               // larger q/(longest side)
+#define HARD_MAX_Q_SHORT 200.0f        // larger q/(shortest side)
 #define HARD_MIN_SIDE2 5e-5f           // a smaller |k_i +- q|^2, in units of
                                        // max(q^2, longest side^2)
 

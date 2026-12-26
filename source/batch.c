@@ -246,6 +246,11 @@
                                           // a fixed number, so that the
                                           // threads do not change the sums
 
+// The largest number of rows of the table of the samples (table_init). A row
+// takes 24 bytes, so this is 96 MB. An ordinary spectrum needs a few
+// thousand rows.
+#define MAX_TABLE_ROWS 4.0e6
+
 // The two-loop kernels in 32 bits. A sample needs 64 bits if a momentum is
 // very small or large in units of k, or if a sum of momenta nearly cancels.
 // Every CORRECTION_STEP-th point that is not hard is computed in both
@@ -861,8 +866,10 @@ cudeft_rounds cudeft_make_rounds(
   rounds.first_goal = first_goal[i];
   rounds.seed       = seed[i];
   rounds.max_points = (uint64_t) n_calls*factor[i]/CUDEFT_NREP;
+  rounds.n_calls    = n_calls;
   if (rounds.max_points < least_cap[i]) {
     rounds.max_points = least_cap[i];
+    rounds.n_calls    = (int) (least_cap[i]*CUDEFT_NREP/factor[i]);
   }
   return rounds;
 }
@@ -1024,6 +1031,9 @@ static void table_free(spectrum_table* table)
 //   2. The rows: P and the change of ln P of each row, then the 32-bit copy
 //      in units of the largest P.
 //
+// The size. One steep interval of the input sets parts for all intervals. A
+// table that would need more than MAX_TABLE_ROWS rows is refused.
+//
 // Side effects: allocates table->rows and table->rows_f32.
 // Thread safety: any number of threads, each with its own table.
 //
@@ -1035,8 +1045,8 @@ static void table_free(spectrum_table* table)
 //           momenta continue the first line of the table
 //
 // Returns:
-//   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr if there is no
-//   memory
+//   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr if the table is too
+//   large or there is no memory; the table then owns nothing
 // ---------------------------------------------------------------------------
 static int table_init(
     spectrum_table* table,        // output, freed with table_free
@@ -1057,9 +1067,21 @@ static int table_init(
   for (int i=0; i<=spec->max_idx; i++) {
     steepest = fmax(steepest, fabs(spec->slope[i]*spec->dk));
   }
+  const double gap = ceil((spec->logk0 - log(k_min))*spec->inv_dk);
+  // The number of rows, first in doubles: a steep or very fine input can ask
+  // for more rows than an int counts.
+  const double reach = ceil((log(k_max) - spec->logk0)*spec->inv_dk);
+  const double nrows = (1.0 + steepest/MAX_SMALL_EXPONENT)
+                       *(fmax(gap, 0.0) + fmax(reach, spec->max_idx + 1.0));
+  if (!(nrows <= MAX_TABLE_ROWS)) {
+    log_error("cudeft: ln P changes by up to %g between two rows of the "
+              "linear spectrum, and its table would need %g rows, more than "
+              "%g. Cut the table where P is negligible", steepest, nrows,
+              MAX_TABLE_ROWS);
+    return CUDEFT_ERROR;
+  }
   const int parts = 1 + (int) (steepest/MAX_SMALL_EXPONENT);
   table->density  = parts*spec->inv_dk;
-  const double gap = ceil((spec->logk0 - log(k_min))*spec->inv_dk);
   const int before = parts*(int) fmax(gap, 0.0);  // rows before the input
   table->logk0     = spec->logk0 - before/table->density;
   const double end = ceil((log(k_max) - table->logk0)*table->density);
@@ -1423,8 +1445,7 @@ static inline double larger(
 //
 // The ten lengths. pair takes the shorter of each pair of signs: |k - r1|^2
 // and |k + r1|^2 are 1 + r1^2 -+ 2 A, so the shorter is 1 + r1^2 - 2 |A|.
-// triple takes the shortest of the four signs of |k +- r1 +- r2|^2. fmin
-// and fmax of math.h give the smaller and the larger of two numbers.
+// triple takes the shortest of the four signs of |k +- r1 +- r2|^2.
 //
 // Side effects: none. Thread safety: any number of threads.
 //
@@ -1577,7 +1598,7 @@ static void place_two_loops(
     const double mu1  = x[2];
     const double mu2  = fma(2.0, x[3], -1.0);
     const double cphi = cos(CUDEFT_PI*x[4]);
-    // The sines; fmax keeps 1 - mu^2 from rounding below 0.
+    // The sines; larger keeps 1 - mu^2 from rounding below 0.
     const double s1   = sqrt(larger(1.0 - mu1*mu1, 0.0));
     const double s2   = sqrt(larger(1.0 - mu2*mu2, 0.0));
     const double r1   = exp(lnr1);
@@ -2181,18 +2202,22 @@ int cudeft_has_batch_gpu(void)
 // Parameters:
 //   nmissed - integrals of the request above their allowed error
 //   n       - integrals of the request
+//   ndim    - number of variables of the integrals: 2, 3 or 5
 //   options - the accuracy and the number of samples
 // ---------------------------------------------------------------------------
 void cudeft_warn_missed(
     const int nmissed,             // integrals above their allowed error
     const int n,                   // integrals of the request
+    const int ndim,                // number of variables: 2, 3 or 5
     const cudeft_options* options  // the accuracy and n_calls
   )
 {
   if (nmissed > 0) {
     log_warn("cudeft: %d of %d integrals reached the largest number of "
              "samples with an error above the allowed one. Raise n_calls "
-             "(%d) or allow a larger error", nmissed, n, options->n_calls);
+             "above %d, or allow a larger error: epsrel, or epsabs for a "
+             "value near zero", nmissed, n,
+             cudeft_make_rounds(ndim, options->n_calls).n_calls);
   }
 }
 
@@ -2349,7 +2374,7 @@ static int pmm_buckets(
     }
   }
   table_free(&table);
-  cudeft_warn_missed(nmissed, request->nk, options);
+  cudeft_warn_missed(nmissed, request->nk, ndim, options);
   return status;
 }
 
@@ -2500,7 +2525,7 @@ static int bispectrum_one_loop(
                        &results[i], &nmissed);
   }
   table_free(&table);
-  cudeft_warn_missed(nmissed, request->ntri, options);
+  cudeft_warn_missed(nmissed, request->ntri, 3, options);
   return status;
 }
 

@@ -74,8 +74,13 @@ samples grows in rounds until every error is below its allowed error
 
 The shifts come from fixed seeds, so a call on the processor gives the same
 bits every time, on any number of threads. The functions return the values
-only: no error, and no sign that an integral reached the largest number of
-samples before its allowed error.
+only, without their errors. One line on stderr counts the integrals that
+reached the largest number of samples before their allowed error.
+
+Processes. After a call on the processor, a process that is a copy of this one
+(the start method "fork" of multiprocessing) can wait forever in its first
+call, because the threads of OpenMP do not survive the copy. Use the start
+method "spawn", or make the first call after the processes have started.
 
 Example
 -------
@@ -341,7 +346,8 @@ def p_mm(
                      any number of threads.
 
                      The GPU adds its sums in an order that changes from run
-                     to run, so the last bits of its results change as well.
+                     to run, so its results change as well, by much less than
+                     the requested error.
                      source/cuda/README.md explains its arithmetic.
 
     Returns:

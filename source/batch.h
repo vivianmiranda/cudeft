@@ -401,7 +401,8 @@ double cudeft_adapt_weight(double allowed);
 // an error above the allowed one. The request still returns their values.
 //
 // Each device calls it once at the end of a request, so a request with many
-// such integrals writes one line.
+// such integrals writes one line. The line names the n_calls above which a
+// larger n_calls adds samples (cudeft_make_rounds).
 //
 // Side effects: one line on stderr if nmissed > 0.
 // Thread safety: any number of threads.
@@ -409,11 +410,13 @@ double cudeft_adapt_weight(double allowed);
 // Parameters:
 //   nmissed - integrals of the request above their allowed error
 //   n       - integrals of the request
+//   ndim    - number of variables of the integrals: 2, 3 or 5
 //   options - the accuracy and the number of samples
 // ---------------------------------------------------------------------------
 void cudeft_warn_missed(
     int nmissed,                    // integrals above their allowed error
     int n,                          // integrals of the request
+    int ndim,                       // number of variables: 2, 3 or 5
     const cudeft_options* options   // the accuracy and n_calls
   );
 

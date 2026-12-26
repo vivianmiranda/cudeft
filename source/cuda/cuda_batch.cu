@@ -110,10 +110,11 @@
 // The samples follow from the seed, as on the processor. The sums of a
 // round, however, use atomicAdd: the blocks add their totals in the order in
 // which they finish, and this order changes from run to run. A sum of
-// floating-point numbers depends on its order, so the last bits of a result
-// on the GPU change from run to run (source/README.md, section How the bits
-// stay reproducible). The results agree with those of the processor within
-// their errors.
+// floating-point numbers depends on its order. The sums also move the edges of
+// the importance grid, and with them the samples, so a result on the GPU
+// changes from run to run by more than rounding, but by much less than its
+// error (source/README.md, section How the bits stay reproducible). The
+// results agree with those of the processor within their errors.
 //
 // THREADS OF THE PROCESSOR
 // integrate_buckets starts WORKERS_PER_GPU threads of OpenMP for each GPU.
@@ -1925,8 +1926,10 @@ static __device__ __forceinline__ double bispectrum_value_double(
 // spectra need the momenta in h/Mpc: ln |k_i -+ q| = ln k1 + 0.5 ln of the
 // squared length in units of k1^2.
 //
-// The hard test (structs_cuda.h): the sample is easy if q lies between 0.015
-// and 45 times the shortest side, and every squared length |k_i -+ q|^2 is at least 5e-5 max(q^2, longest side^2).
+// The hard test (structs_cuda.h): the sample is easy if q is at least 0.015
+// times the shortest side, at most 45 times the longest side and at most 200
+// times the shortest one, and if every squared length |k_i -+ q|^2 is at
+// least 5e-5 max(q^2, longest side^2).
 //
 // The factor scale. Every spectrum of a side or of an open momentum is
 // multiplied by scale, and the sum of the terms, which has two such spectra
@@ -1979,7 +1982,8 @@ static __device__ __forceinline__ int bispectrum_value_float(
   // units of k1.
   const float least = fmaxf(triangle.k_max2, q2)*HARD_MIN_SIDE2;
   int is_easy = q_k1 >= HARD_MIN_Q*triangle.k_min &&
-                q_k1 <= HARD_MAX_Q*triangle.k_min;
+                q_k1 <= HARD_MAX_Q*triangle.k_max &&
+                q_k1 <= HARD_MAX_Q_SHORT*triangle.k_min;
   #pragma unroll
   for (int i=0; i<3; i++) {
     is_easy = is_easy && point.minus2[i] >= least && point.plus2[i] >= least;
@@ -2391,10 +2395,9 @@ static int failed(             // CUDEFT_ERROR after an error of CUDA
 // The code waits (wait_for) before it reads the target of a download, and
 // before it changes the source of an upload of the same round.
 //
-// The messages. Each function has one message, after its most common use:
-// "copying the input", "copying the sums" and "clearing the sums". download
-// also copies the cells and the length of the list, and clear also clears
-// the cells, the hits and the length of the list.
+// The messages. Each function has one message that names what it does:
+// "copying to the GPU", "copying from the GPU" and "clearing memory of the
+// GPU".
 //
 // Side effects: queue a copy or a fill of GPU memory. Thread safety: one
 // worker calls them for its own state.
@@ -2450,7 +2453,8 @@ static int clear(
 //
 // cudaStreamSynchronize returns when every launch and copy before it in the
 // stream is done. An error that a stage met while it ran shows here, so the
-// message "adding the samples failed" can stand for any stage of the round.
+// message "waiting for the GPU failed" can stand for any stage of the
+// round.
 //
 // Side effects: blocks the calling thread. Thread safety: one worker calls
 // it for its own state.
@@ -3362,7 +3366,8 @@ static int integrate_buckets(
     }
     status |= close_state(&state);
   }
-  cudeft_warn_missed(nmissed, request->nk, options);
+  cudeft_warn_missed(nmissed, request->nk,
+                     (CUDEFT_PMM_2LOOP == request->term) ? 5 : 2, options);
   return status;
 }
 
@@ -3791,7 +3796,7 @@ extern "C" int cudeft_gpu_bispec_1loop_batch(
       }
     }
     status |= close_state(&state);
-    cudeft_warn_missed(nmissed, request->ntri, options);
+    cudeft_warn_missed(nmissed, request->ntri, 3, options);
   }
   free(row);
   free(host);

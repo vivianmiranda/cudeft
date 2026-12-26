@@ -432,8 +432,9 @@ $`1/\sqrt{N}`$. An importance grid puts more samples where the integrand is larg
 
 # Known limits <a name="limits"></a>
 
-- **Even rows.** The linear spectrum must have equal steps in $`\ln k`$, within
-  0.1% of a step. The code refuses another table: interpolate it first.
+- **The table.** The linear spectrum must have equal steps in $`\ln k`$, within
+  0.1% of a step, and finite numbers. The code refuses another table: interpolate
+  it first, and replace $`P = 0`$ by a small number.
 - **No errors, one warning.** The functions return the values, not their errors.
   An integral that does not reach the requested error before the largest number of
   samples returns the value it has, and one line on the standard error stream
@@ -457,6 +458,11 @@ $`1/\sqrt{N}`$. An importance grid puts more samples where the integrand is larg
   importance grid, but by much less than the requested error.
 - **Several GPUs.** `p_mm` spreads its buckets over all GPUs that CUDA shows, and
   `b_mmm` uses the first one. The code was tested with one GPU only.
+- **Processes.** After a first call on the processor, do not copy the Python
+  process with `fork`, the default of `multiprocessing` on Linux: the threads of
+  OpenMP do not survive the copy, and the next call in the copy waits forever. Use `multiprocessing.set_start_method("spawn")`, or start
+  the processes before the first call.
+- **Stopping a call.** Ctrl-C takes effect when the running call of `cudeft` ends.
 - **Processors.** On x86 processors, the build uses the AVX2 instructions
   (`-march=x86-64-v3`), so the package runs only on processors that have them.
 

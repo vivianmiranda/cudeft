@@ -548,6 +548,8 @@ typedef struct
   uint64_t npoints;     // points of a replicate in each of them
   uint64_t first_goal;  // points of a replicate after the first main round
   uint64_t max_points;  // largest number of points of a replicate
+  int n_calls;          // the n_calls that gives max_points: a smaller one
+                        // changes nothing
   uint64_t seed;        // of the random shifts of the lattice
 } cudeft_rounds;
 
@@ -623,10 +625,10 @@ double cudeft_spectrum_logp(  // ln P(k)
 //     list that is not empty;
 //   - a table of fewer than 2 rows or with a NULL array, and a cutoff
 //     lambda <= 1e-4 h/Mpc (the smallest loop momentum);
-//   - a number that is NaN or infinite, or beyond e^50 or e^-50 in its
-//     units, in ln k, ln P, ln lambda and the angles;
+//   - a NaN or an infinite number, and a number of absolute value above 50 in
+//     ln k, ln lambda and the angles, or above 50 in ln P;
 //   - a table whose ln k does not increase in equal steps (within 1e-3 of a
-//     step), or whose ln P changes by 10 or more between two rows;
+//     step);
 //   - an epsrel or epsabs that is negative or NaN, both of them 0, and
 //     n_calls < 1.
 //

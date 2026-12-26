@@ -46,10 +46,11 @@
 #define MIN_LAMBDA 1.0e-4  // smallest loop momentum, and bound of lambda
                            // [h/Mpc]
 
-// The largest |ln x| of a wavenumber, of the cutoff and of the linear
-// spectrum. ln x = 50 is x = 5e21 and ln x = -50 is 2e-22, far outside every
-// physical value in h/Mpc or (Mpc/h)^3. The bound refuses NaN and infinite
-// numbers, and keeps the size of the tables and the powers of k finite.
+// The largest |ln x| of a wavenumber and of the cutoff, and the largest ln P.
+// ln x = 50 is x = 5e21 and ln x = -50 is 2e-22, far outside every physical
+// value in h/Mpc or (Mpc/h)^3. The bound refuses NaN and infinite numbers,
+// and keeps the size of the tables and the powers of k and P finite. ln P has
+// no lower bound: a spectrum with a cutoff falls to P = 0 at large k.
 #define MAX_ABS_LN 50.0
 
 // The largest distance of a row of the table from its place on an evenly
@@ -58,12 +59,6 @@
 // have the spacing 0.0096, and 7 significant digits of k move a row by at
 // most 5e-7 in ln k, or 5e-5 of the spacing.
 #define ROW_TOLERANCE 1.0e-3
-
-// The largest change of ln P from one row of the table to the next. A row
-// step of 10 is a factor 22,000 in P. The table of the samples has 10 rows
-// for each unit of ln P in every interval (table_init of batch.c), so a
-// single steep interval would make the whole table large.
-#define MAX_ROW_STEP 10.0
 
 // ============================================================================
 // [SECTION] LINEAR SPECTRUM
@@ -244,10 +239,10 @@ static int check_numbers(
 // The cutoff. It must be above MIN_LAMBDA, the smallest loop momentum, and
 // ln lambda at most MAX_ABS_LN. The forms !(a > b) refuse a NaN as well.
 //
-// The table. Its numbers pass check_numbers. ln k increases in equal steps
-// within ROW_TOLERANCE, because the code finds the row of a momentum by
-// arithmetic and not by a search. ln P changes by less than MAX_ROW_STEP
-// from one row to the next.
+// The table. ln k passes check_numbers and increases in equal steps within
+// ROW_TOLERANCE, because the code finds the row of a momentum by arithmetic
+// and not by a search. ln P is finite and at most MAX_ABS_LN. P = 0 is not
+// possible in ln P: such a row needs a small number instead.
 //
 // Side effects: a message with log_error for a refused request.
 // Thread safety: any number of threads.
@@ -282,8 +277,7 @@ static int check_spectrum(
               nrows);
     return CUDEFT_ERROR;
   }
-  if (CUDEFT_OK != check_numbers("log_klin", log_klin, nrows) ||
-      CUDEFT_OK != check_numbers("log_plin", log_plin, nrows)) {
+  if (CUDEFT_OK != check_numbers("log_klin", log_klin, nrows)) {
     return CUDEFT_ERROR;
   }
 
@@ -299,9 +293,9 @@ static int check_spectrum(
                 "spaced ln k", i, log_klin[i]);
       return CUDEFT_ERROR;
     }
-    if (i > 0 && !(fabs(log_plin[i] - log_plin[i - 1]) < MAX_ROW_STEP)) {
-      log_error("cudeft: log_plin changes from %g to %g between the rows %d "
-                "and %d", log_plin[i - 1], log_plin[i], i - 1, i);
+    if (!isfinite(log_plin[i]) || log_plin[i] > MAX_ABS_LN) {
+      log_error("cudeft: log_plin[%d] = %g must be a finite number of at most "
+                "%g", i, log_plin[i], MAX_ABS_LN);
       return CUDEFT_ERROR;
     }
   }

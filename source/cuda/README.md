@@ -442,8 +442,9 @@ except the limit of $`r_2`$: 45 on the GPU and 12 on the processor
 ([The mixed 32-bit and 64-bit calculation](../README.md#mixed)).
 
 **The bispectrum.** `bispectrum_value_float` sends a sample to 64 bits if $`q`$
-is below 0.015 times (`HARD_MIN_Q`) or above 45 times (`HARD_MAX_Q`) the
-shortest side, or if a squared length $`|\mathbf{k}_i \pm \mathbf{q}|^2`$ is below
+is below 0.015 times the shortest side (`HARD_MIN_Q`), above 45 times the longest
+side (`HARD_MAX_Q`) or above 200 times the shortest side (`HARD_MAX_Q_SHORT`), or
+if a squared length $`|\mathbf{k}_i \pm \mathbf{q}|^2`$ is below
 $`5 \times 10^{-5} \max(q^2, k_{\max}^2)`$ (`HARD_MIN_SIDE2`). The kernels with
 the shortest side $`k_{\min}`$ cancel to a rest of order $`(k_{\min}/q)^2`$, so a
 triangle with a very short side has mostly hard samples and takes longer.
@@ -606,10 +607,12 @@ because every addition rounds
   [../batch.c](../batch.c). The GPU and the processor place the same points.
 - **The order of the sums is not.** The blocks add their totals with
   `atomicAdd` in the order in which they finish, which changes from run to
-  run. The last bits of a result therefore change from run to run.
+  run. The last bits of the sums therefore change from run to run.
 - **The grid follows.** The weights of the cells are added the same way, so
-  the edges of the grid, and with them the samples of the later rounds, can
-  differ in their last bits.
+  the edges of the grid differ in their last bits too. Such a difference can
+  move a sample into another cell, or from the easy to the hard samples. The
+  results therefore change from run to run by more than rounding, but by much
+  less than the requested error.
 - **The list.** The order of the list of hard samples changes from run to run,
   but each item names its own point.
 

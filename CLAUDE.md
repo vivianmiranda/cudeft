@@ -25,7 +25,8 @@ tests/                 pytest; tests/data/reference.txt holds the reference valu
 
 - CMake is the only build system, started by `pip install .`. `CUDEFT_GPU=ON` adds the CUDA code.
 - No global variables in the library. Functions receive structs. A result never depends on an earlier call or on
-  the number of threads: the tests compare bits. On the GPU the last bits may change (atomic sums).
+  the number of threads: the tests compare bits. On the GPU a result changes from run to run (atomic sums), by
+  much less than the requested error.
 - No fast-math flag. The kernels subtract large numbers that almost cancel.
 - Tables are evenly spaced and rows follow from arithmetic: no searches.
 - One kernel text: a change of the physics goes into `spt_kernels.h`, which the CPU, the GPU and the scalar code

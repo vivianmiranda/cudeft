@@ -91,6 +91,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # functions.
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_CUDA_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 # Find the libraries and define the target cudeft_dependencies, which carries
