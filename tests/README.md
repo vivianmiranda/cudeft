@@ -127,8 +127,9 @@ python -m pytest tests
 While the tests run, pytest prints one character for each test: a dot for a
 test that passes, `s` for a skipped test and `F` for a test that fails. The
 last line counts the results and gives the time of the run, between lines of
-`=` signs, such as `42 passed, 5 skipped in 3.66s` on the 24 cores of an Intel
-Xeon 6527P without a GPU, one thread on each core. No test may fail. The words of the last line mean:
+`=` signs, such as `42 passed, 5 skipped in 3.28s` on the 24 cores of an Intel
+Xeon 6527P without a GPU, with `OMP_NUM_THREADS=24`. No test may fail. The
+words of the last line mean:
 
 - `passed`: every `assert` of the test holds;
 - `failed`: an `assert` is false, or the test stops with an exception that it

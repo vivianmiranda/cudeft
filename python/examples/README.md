@@ -92,11 +92,14 @@ cd python/examples
 **Step :two:** Use one thread for each core of the processor, here for 24
 cores. Without this step, OpenMP starts one thread for each hardware thread,
 two on each core with hyperthreading, and the two threads of a core share its
-arithmetic units ([Accuracy, threads and the GPU](../../README.md#accuracy) of
-the main README). The results have the same digits for any number of threads.
+arithmetic units. Do not set `OMP_PROC_BIND` or `OMP_PLACES`: the examples run
+CAMB and `cudeft`, which bring two copies of the OpenMP library, and with
+binding one of them runs all its threads on one core
+([Accuracy, threads and the GPU](../../README.md#accuracy) of the main
+README). The results have the same digits for any number of threads.
 
 ```bash
-export OMP_NUM_THREADS=24 OMP_PLACES=cores OMP_PROC_BIND=close
+export OMP_NUM_THREADS=24
 ```
 
 **Step :three:** Run the main example. Choose one of the three commands.
