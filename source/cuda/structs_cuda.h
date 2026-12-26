@@ -192,13 +192,28 @@
 
 // Hard samples of the bispectrum (bispectrum_value_float of cuda_batch.cu).
 // The same rules, with the loop momentum q against the sides k_i of the
-// triangle: q below 0.015 times the shortest side, q above 45 times the
-// longest side, or a squared length |k_i - q|^2 or |k_i + q|^2 below 5e-5
-// max(q^2, longest side^2).
+// triangle: a sample is hard if q is below 0.015 times or above 45 times the
+// shortest side, or if a squared length |k_i - q|^2 or |k_i + q|^2 is below
+// 5e-5 max(q^2, longest side^2).
+//
+// Why the shortest side bounds q from above. Each side k_i has its own
+// terms, such as F_3(k_i, q, -q): a sum of terms of order 1 that cancel to
+// order (k_i/q)^2. At q = 45 k_i that is 5e-4, and a 32-bit number keeps
+// about 4 digits of it. For a triangle with a very short side, most samples
+// are therefore hard, and the GPU computes them in 64 bits.
 #define HARD_MIN_Q 0.015f              // smaller q/(shortest side)
-#define HARD_MAX_Q 45.0f               // larger q/(longest side)
+#define HARD_MAX_Q 45.0f               // larger q/(shortest side)
 #define HARD_MIN_SIDE2 5e-5f           // a smaller |k_i +- q|^2, in units of
                                        // max(q^2, longest side^2)
+
+// The rules between these numbers that the stages rely on. static_assert
+// stops the compiler if a change breaks one of them.
+static_assert(4 == WARPS_PER_BLOCK, "add_block adds the sums of 4 warps");
+static_assert(MAX_TRIANGLES*CUDEFT_NREP <= 65535,
+              "a launch has at most 65535 rows of blocks");
+static_assert(MAX_HARD/(MAX_TRIANGLES*CUDEFT_NREP) >= CORRECTION_STEP,
+              "a chunk of the bispectrum has a multiple of CORRECTION_STEP "
+              "points of each slot, and at least one");
 
 // --- NUMBERS ---
 // The polynomial of exp. linear_spectrum_double of cuda_batch.cu computes
@@ -441,6 +456,9 @@ typedef struct
   double epsabs[MAX_TRIANGLES];              // allowed absolute error
   double result[MAX_TRIANGLES];              // the mean of the replicates,
                                              // the value of the integral
+  int nmissed;                               // active integrals above their
+                                             // allowed error after the last
+                                             // round (cudeft_warn_missed)
 } integral_set;
 
 // ---------------------------------------------------------------------------

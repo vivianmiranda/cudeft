@@ -55,7 +55,8 @@ namespace cudeft_interface
 // and the addresses of their numbers into a request struct of structs.h,
 // calls the C function of batch.h, and returns the vector of the results.
 // The C code checks the numbers (cudeft_check_pmm_request and
-// cudeft_check_bispec_request of structs.c). Python checks the lengths and
+// cudeft_check_bispec_request of structs.c). These functions check that the
+// vectors that belong together have equal lengths, and Python also checks
 // the names of the terms (python/cudeft/__init__.py).
 //
 // Borrowed inputs. The vectors borrow the memory of the NumPy arrays of
@@ -64,18 +65,17 @@ namespace cudeft_interface
 //
 // The linear spectrum. log_klin and log_plin hold ln k and ln P(k) at nrows
 // rows, with k in h/Mpc and P in (Mpc/h)^3:
-//   - the rows must be evenly spaced in ln k. The C code checks only that
-//     there are 2 rows or more and that the last ln k is larger than the
-//     first: a table with uneven steps gives wrong numbers without a
-//     message;
+//   - the rows must be evenly spaced in ln k. The C code refuses a table
+//     with other steps (cudeft_check_pmm_request of structs.h);
 //   - between two rows the code interpolates a straight line of ln P against
 //     ln k. Beyond the first and the last row it continues the first and the
 //     last line (source/README.md, section The linear spectrum as a table).
 //
 // Results. One number for each wavenumber or triangle, in the order of the
 // input, with every factor of the integral included. The vector is set to 0
-// before the call. The C code returns no error estimate, and no sign that an
-// integral missed its allowed error.
+// before the call. The C code returns no error estimate. One line on stderr
+// counts the integrals that missed their allowed error (cudeft_warn_missed
+// of batch.h).
 //
 // Errors. Each function throws std::invalid_argument if the calculation
 // fails, and pybind11 turns it into a Python ValueError. The C code has then

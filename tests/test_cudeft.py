@@ -423,9 +423,10 @@ def test_order_and_types_of_the_inputs():
 # Arguments
 # ---------------------------------------------------------------------------
 
-# The first three cases are refused in python/cudeft/__init__.py, the others
-# in the C code (source/structs.c and source/batch.c), which writes the text
-# to stderr.
+# The first three cases and the string as epsabs_scale are refused in
+# python/cudeft/__init__.py, the others in the C code (source/structs.c and
+# source/batch.c), which writes the text to stderr. The uneven table has
+# ln k = sinh(x/5) at even steps of x: it increases, in unequal steps.
 @pytest.mark.parametrize("changes, message", [
     ({"term": "3"}, "unknown p_mm term"),
     ({"log_plin": LOG_P[:50]}, "equal length"),
@@ -434,6 +435,12 @@ def test_order_and_types_of_the_inputs():
     ({"lambda_": 1.0e-6}, "lambda"),
     ({"epsrel": 0.0, "epsabs": 0.0}, "both 0"),
     ({"n_calls": 0}, "n_calls"),
+    ({"logk_eval": [-2.0, np.nan]}, "logk_eval[1]"),
+    ({"log_klin": np.sinh(LOG_K/5.0)}, "equal steps"),
+    ({"lambda_": np.inf}, "lambda"),
+    ({"epsrel": np.nan}, "epsrel"),
+    ({"epsabs_scale": "False"}, "epsabs_scale"),
+    ({"logk_eval": [], "device": "tpu"}, "is not 'auto', 'cpu' or 'gpu'"),
 ])
 def test_wrong_arguments(changes, message, capfd):
     """A wrong argument gives a ValueError, and its text names the argument.
@@ -450,3 +457,53 @@ def test_wrong_arguments(changes, message, capfd):
     with pytest.raises(ValueError) as error:
         cudeft.p_mm(**arguments)
     assert message in str(error.value) + capfd.readouterr().err
+
+
+def test_compiled_module_checks_the_lengths():
+    """The compiled module refuses arrays that are shorter than their group.
+
+    p_mm and b_mmm check the lengths in Python. A program that calls the
+    compiled module directly passes them by, and the C code would read past
+    the end of a short array. The calls repeat those of p_mm and b_mmm, with
+    log_plin and logk2_eval too short.
+    """
+    options = dict(log_klin=LOG_K, lambda_=CUTOFF, term=1, epsrel=1.0e-3, epsabs=0.0,
+                   epsabs_scale=False, n_calls=100000, device="cpu")
+    with pytest.raises(ValueError, match="log_plin has 50 elements"):
+        cudeft._cudeft.p_mm_batch(logk_eval=np.array([-2.0]), log_plin=LOG_P[:50].copy(),
+                                  **options)
+    k = np.log([0.08, 0.12])
+    with pytest.raises(ValueError, match="logk2_eval has 1 elements"):
+        cudeft._cudeft.b_mmm_batch(logk1_eval=k, logk2_eval=k[:1].copy(),
+                                   k2_theta_eval=np.array([2.0, 1.8]), log_plin=LOG_P, **options)
+
+
+def test_warning_above_the_allowed_error(capfd):
+    """One line on stderr counts the integrals above their allowed error.
+
+    The first call asks for the relative error 1e-9, which the largest
+    number of samples cannot reach, at two wavenumbers of two buckets. The
+    second one asks for 1e-3 and must stay silent.
+    """
+    k = np.log([0.05, 0.4])
+    cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, "1", epsrel=1.0e-9, epsabs=0.0, device="cpu")
+    lines = capfd.readouterr().err.splitlines()
+    assert 1 == len(lines) and "2 of 2 integrals" in lines[0], lines
+    cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, "1", epsrel=1.0e-3, device="cpu")
+    assert "" == capfd.readouterr().err
+
+
+@needs_gpu
+def test_squeezed_triangle_on_the_gpu():
+    """The GPU agrees with the processor for a triangle with a short side.
+
+    With k2 100 times shorter than k1, most samples are too hard for 32
+    bits: the kernels with the short side cancel to a tiny rest. The test
+    fails if the GPU computes them in 32 bits, which gives an error of 0.7%.
+    Both devices run to the largest number of samples of n_calls, so both
+    use the same samples.
+    """
+    triangle = (np.log([0.1]), np.log([1.0e-3]), [2.0], LOG_P, LOG_K, CUTOFF, "1")
+    gpu = cudeft.b_mmm(*triangle, device="gpu")
+    cpu = cudeft.b_mmm(*triangle, device="cpu")
+    np.testing.assert_allclose(gpu, cpu, rtol=2.0e-3)

@@ -319,11 +319,13 @@ typedef struct
 // one loop, 524,288 for the bispectrum and 32,768 at two loops.
 //
 // An integral that has not reached its allowed error at this limit returns
-// the value that it has, and the caller gets no flag for it.
+// the value that it has. One line on stderr then counts such integrals of
+// the request (cudeft_warn_missed of batch.h).
 //
 // Checks. cudeft_check_pmm_request and cudeft_check_bispec_request refuse a
-// negative tolerance, epsrel and epsabs both 0, and n_calls < 1. The terms
-// of the bispectrum without an integral ignore the options.
+// tolerance that is negative or not a number, epsrel and epsabs both 0, and
+// n_calls < 1. The terms of the bispectrum without an integral ignore the
+// options.
 // ---------------------------------------------------------------------------
 typedef struct
 {
@@ -554,8 +556,8 @@ typedef struct
 // row, and the slope of each interval.
 //
 // The spacing. dk is the distance of the first and the last ln k, divided by
-// nrows - 1. The rows between are not read, so an uneven table gives wrong
-// spectra without a message.
+// nrows - 1. The rows between are not read here: the checks of a request
+// (cudeft_check_pmm_request) refuse a table that is not evenly spaced.
 //
 // Side effects: allocates the three arrays of spec. After an error, spec
 // owns nothing and all its members are zero.
@@ -621,13 +623,15 @@ double cudeft_spectrum_logp(  // ln P(k)
 //     list that is not empty;
 //   - a table of fewer than 2 rows or with a NULL array, and a cutoff
 //     lambda <= 1e-4 h/Mpc (the smallest loop momentum);
-//   - a negative epsrel or epsabs, both of them 0, and n_calls < 1.
+//   - a number that is NaN or infinite, or beyond e^50 or e^-50 in its
+//     units, in ln k, ln P, ln lambda and the angles;
+//   - a table whose ln k does not increase in equal steps (within 1e-3 of a
+//     step), or whose ln P changes by 10 or more between two rows;
+//   - an epsrel or epsabs that is negative or NaN, both of them 0, and
+//     n_calls < 1.
 //
 // The terms of the bispectrum without an integral skip the last check,
 // because they do not use the options.
-//
-// What they do not check. The spacing of the table, and whether the numbers
-// are finite.
 //
 // Side effects: a message with log_error for a refused request.
 // Thread safety: any number of threads.

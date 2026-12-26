@@ -1926,8 +1926,7 @@ static __device__ __forceinline__ double bispectrum_value_double(
 // squared length in units of k1^2.
 //
 // The hard test (structs_cuda.h): the sample is easy if q lies between 0.015
-// times the shortest side and 45 times the longest side, and every squared
-// length |k_i -+ q|^2 is at least 5e-5 max(q^2, longest side^2).
+// and 45 times the shortest side, and every squared length |k_i -+ q|^2 is at least 5e-5 max(q^2, longest side^2).
 //
 // The factor scale. Every spectrum of a side or of an open momentum is
 // multiplied by scale, and the sum of the terms, which has two such spectra
@@ -1980,7 +1979,7 @@ static __device__ __forceinline__ int bispectrum_value_float(
   // units of k1.
   const float least = fmaxf(triangle.k_max2, q2)*HARD_MIN_SIDE2;
   int is_easy = q_k1 >= HARD_MIN_Q*triangle.k_min &&
-                q_k1 <= HARD_MAX_Q*triangle.k_max;
+                q_k1 <= HARD_MAX_Q*triangle.k_min;
   #pragma unroll
   for (int i=0; i<3; i++) {
     is_easy = is_easy && point.minus2[i] >= least && point.plus2[i] >= least;
@@ -2420,7 +2419,7 @@ static int upload(
   )
 {
   return failed(cudaMemcpyAsync(target, source, bytes, cudaMemcpyHostToDevice,
-                                s->stream), "copying the input");
+                                s->stream), "copying to the GPU");
 }
 
 // download: from the GPU to the processor (family block above upload)
@@ -2432,7 +2431,7 @@ static int download(           // target is complete after wait_for
   )
 {
   return failed(cudaMemcpyAsync(target, source, bytes, cudaMemcpyDeviceToHost,
-                                s->stream), "copying the sums");
+                                s->stream), "copying from the GPU");
 }
 
 // clear: zero bytes of the GPU (family block above upload)
@@ -2443,7 +2442,7 @@ static int clear(
   )
 {
   return failed(cudaMemsetAsync(target, 0, bytes, s->stream),
-                "clearing the sums");
+                "clearing memory of the GPU");
 }
 
 // ---------------------------------------------------------------------------
@@ -2465,7 +2464,7 @@ static int clear(
 // ---------------------------------------------------------------------------
 static int wait_for(gpu_state* s)
 {
-  return failed(cudaStreamSynchronize(s->stream), "adding the samples");
+  return failed(cudaStreamSynchronize(s->stream), "waiting for the GPU");
 }
 
 // ---------------------------------------------------------------------------
@@ -2706,7 +2705,11 @@ static void adapt_grid(
 // cudeft_next_goal multiplies done by 2, 4 or 8, at most up to max_points
 // (source/README.md, section Rounds).
 //
-// Side effects: changes x: totals, results and the active list.
+// The count nmissed. The integrals that stay with an error above the allowed
+// one. After the last round, these are the integrals that missed their
+// allowed error.
+//
+// Side effects: changes x: totals, results, the active list and nmissed.
 // Thread safety: any processor thread may call it for its own set.
 //
 // Parameters:
@@ -2735,6 +2738,7 @@ static uint64_t finish_round(
 {
   double max_excess = 0.0;  // largest error/allowed error that stays
   int nnext = 0;            // integrals that stay active
+  x->nmissed = 0;
   for (int a=0; a<x->nactive; a++) {
     const int i = x->active[a];
     for (int r=0; r<CUDEFT_NREP; r++) {
@@ -2748,6 +2752,7 @@ static uint64_t finish_round(
     if (error <= allowed && is_sampled) {
       continue;
     }
+    x->nmissed += (error <= allowed) ? 0 : 1;
     const double excess = (allowed > 0.0) ? error/allowed
                                           : CUDEFT_NO_ERROR_EXCESS;
     max_excess       = (excess > max_excess) ? excess : max_excess;
@@ -3083,7 +3088,7 @@ static int add_two_loops_mixed(
 //   2. add rounds of samples until every error is allowed, or until
 //      max_points.
 // An integral that reaches max_points without its allowed error returns
-// its last mean, without a warning.
+// its last mean, and *nmissed counts it.
 //
 // Side effects: uses the GPU memory of s; writes the results of the bucket.
 // Thread safety: one worker calls it for its own state; the workers write
@@ -3098,6 +3103,8 @@ static int add_two_loops_mixed(
 //                request, sorted by k [nk]
 //   nk         - number of wavenumbers of the bucket, 1 ... 64
 //   results    - output: the results of the whole request [request->nk]
+//   nmissed    - input and output: grows by the number of integrals above
+//                their allowed error
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
@@ -3109,7 +3116,8 @@ static int integrate_bucket(
     const cudeft_options* options,  // the allowed errors and n_calls
     const int* wavenumber,     // their numbers in the request [nk]
     const int nk,              // number of wavenumbers of the bucket
-    double* results            // output, of the whole request
+    double* results,           // output, of the whole request
+    int* nmissed               // input and output: count of the missed
   )
 {
   bucket_arrays* g        = (bucket_arrays*) s->memory;
@@ -3257,6 +3265,7 @@ static int integrate_bucket(
   for (int i=0; i<nk; i++) {
     results[wavenumber[i]] = x.result[i];
   }
+  *nmissed += x.nmissed;
   return CUDEFT_OK;
 }
 
@@ -3281,7 +3290,8 @@ static int integrate_bucket(
 // braces below it.
 // reduction(|:status) gives each thread its own copy of status, which
 // starts at 0 = CUDEFT_OK. At the end, the copies are joined with | into
-// status, so one failed worker makes the call fail.
+// status, so one failed worker makes the call fail. reduction(+:nmissed)
+// adds the counts of the workers in the same way.
 //
 // #pragma omp for schedule(dynamic,1) divides the loop over the buckets
 // among the threads: a thread that is free takes the next bucket. Buckets
@@ -3332,8 +3342,10 @@ static int integrate_buckets(
     bytes = sizeof(bucket_arrays);
   }
 
-  int status = CUDEFT_OK;
-  #pragma omp parallel num_threads(nworkers) reduction(|:status)
+  int status  = CUDEFT_OK;
+  int nmissed = 0;  // integrals above their allowed error, of all buckets
+  #pragma omp parallel num_threads(nworkers) reduction(|:status) \
+                       reduction(+:nmissed)
   {
     gpu_state state;  // the worker of this thread
     status = open_state(&state, omp_get_thread_num() % ngpus, bytes, table,
@@ -3345,11 +3357,12 @@ static int integrate_buckets(
       if (CUDEFT_OK == status) {
         status = integrate_bucket(&state, table, request, options,
                                   order + first[b], first[b + 1] - first[b],
-                                  results);
+                                  results, &nmissed);
       }
     }
     status |= close_state(&state);
   }
+  cudeft_warn_missed(nmissed, request->nk, options);
   return status;
 }
 
@@ -3491,7 +3504,7 @@ static int add_bispectrum_mixed(
 //   2. add rounds of samples until every error is allowed. A GPU that is
 //      slow in 64 bits uses the mixed sum in every main round.
 // An integral that reaches max_points without its allowed error returns
-// its last mean, without a warning.
+// its last mean, and *nmissed counts it.
 //
 // Side effects: uses the GPU memory of s and the workspace host; writes
 // results[first ... first + n - 1]. Thread safety: the worker calls it for
@@ -3506,6 +3519,8 @@ static int add_bispectrum_mixed(
 //   first   - the first triangle of the group in the request
 //   n       - number of triangles, 1 ... MAX_TRIANGLES
 //   results - output: the results of the whole request [request->ntri]
+//   nmissed - input and output: grows by the number of triangles above
+//             their allowed error
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
@@ -3518,7 +3533,8 @@ static int integrate_triangles(
     const cudeft_spectrum* table,  // the input spectrum
     const int first,           // the first triangle of the group
     const int n,               // number of triangles
-    double* results            // output, of the whole request
+    double* results,           // output, of the whole request
+    int* nmissed               // input and output: count of the missed
   )
 {
   bispectrum_arrays* g    = (bispectrum_arrays*) s->memory;
@@ -3621,6 +3637,7 @@ static int integrate_triangles(
   for (int i=0; i<n; i++) {
     results[first + i] = x->result[i];
   }
+  *nmissed += x->nmissed;
   return CUDEFT_OK;
 }
 
@@ -3762,6 +3779,7 @@ extern "C" int cudeft_gpu_bispec_1loop_batch(
     log_error("cudeft CUDA: no memory for %d triangles", request->ntri);
   } else {
     gpu_state state;
+    int nmissed = 0;  // triangles above their allowed error
     status = open_state(&state, 0, sizeof(bispectrum_arrays), &table, row,
                         request->nrows);
     for (int first=0; first<request->ntri; first+=MAX_TRIANGLES) {
@@ -3769,10 +3787,11 @@ extern "C" int cudeft_gpu_bispec_1loop_batch(
       const int n    = (left < MAX_TRIANGLES) ? left : MAX_TRIANGLES;
       if (CUDEFT_OK == status) {
         status = integrate_triangles(&state, host, request, options, &table,
-                                     first, n, results);
+                                     first, n, results, &nmissed);
       }
     }
     status |= close_state(&state);
+    cudeft_warn_missed(nmissed, request->ntri, options);
   }
   free(row);
   free(host);

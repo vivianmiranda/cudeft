@@ -671,7 +671,10 @@ typedef struct
 // Returns:
 //   -1, 0 or 1
 // ---------------------------------------------------------------------------
-static int compare_logk(const void* a, const void* b)
+static int compare_logk(
+    const void* a,              // the first sort_pair
+    const void* b               // the second sort_pair
+  )
 {
   const double x = ((const sort_pair*) a)->logk;
   const double y = ((const sort_pair*) b)->logk;
@@ -834,7 +837,10 @@ void cudeft_fill_bucket(
 // Returns:
 //   the numbers of points and the seed
 // ---------------------------------------------------------------------------
-cudeft_rounds cudeft_make_rounds(const int ndim, const int n_calls)
+cudeft_rounds cudeft_make_rounds(
+    const int ndim,             // number of variables: 2, 3 or 5
+    const int n_calls           // scales the largest number of points
+  )
 {
   // [2, 3, 5 variables]: one loop, bispectrum, two loops
   static const int nadapt[3] = {3, 4, 4};
@@ -1950,6 +1956,9 @@ static void add_round(
 //   epsabs     - allowed absolute error of each integral, in its units
 //                [f->n]
 //   result     - output: the value of each integral [f->n]
+//   nmissed    - input and output: grows by the number of integrals whose
+//                error is above the allowed error at max_points
+//                (cudeft_warn_missed)
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr if there is no
@@ -1963,7 +1972,8 @@ static int integrate(
     const double log_cutoff,     // ln lambda
     const double epsrel,         // allowed relative error
     const double* epsabs,        // [f->n]
-    double* result               // output [f->n]
+    double* result,              // output [f->n]
+    int* nmissed                 // input and output: count of the missed
   )
 {
   // --- 0. THE STRUCTS OF THE CALCULATION ---
@@ -2057,15 +2067,18 @@ static int integrate(
   //   - the others stay in the list, in their order, and the largest
   //     error/allowed error among them sets the points of the next round.
   // The loop ends when no integral is active, or the points reach
-  // max_points. An integral still active then keeps its last value.
+  // max_points. An integral still active then keeps its last value, and
+  // missed counts those whose error is above the allowed error.
   f->use_32_bits = (CUDEFT_PMM_2LOOP == f->term &&
                     log_cutoff - logk[n - 1] <= log(MAX_CUTOFF_F32));
   cudeft_make_lattice(&lattice, f->ndim, rounds->seed, 0ULL);
   int nactive   = n;
   uint64_t done = 0;                     // points of a replicate so far
   uint64_t goal = rounds->first_goal;    // points after the next round
+  int missed    = 0;   // active integrals above their allowed error
   while (nactive > 0 && done < rounds->max_points) {
-    f->n = nactive;
+    missed = 0;
+    f->n   = nactive;
     if (NULL != logk) {
       cudeft_fill_bucket(&bucket, logk, P_k, active, nactive, NULL,
                          CUDEFT_LOG_QMIN, log_cutoff);
@@ -2086,6 +2099,7 @@ static int integrate(
       if (error <= allowed && (error > 0.0 || 0.0 != result[i])) {
         continue;
       }
+      missed += (error <= allowed) ? 0 : 1;
       const double excess = (allowed > 0.0) ? error/allowed
                                             : CUDEFT_NO_ERROR_EXCESS;
       max_excess    = (excess > max_excess) ? excess : max_excess;
@@ -2095,7 +2109,8 @@ static int integrate(
     nactive = nnext;
     goal    = cudeft_next_goal(done, max_excess, rounds->max_points);
   }
-  f->n = n;
+  *nmissed += missed;
+  f->n      = n;
   free(parts);
   return CUDEFT_OK;
 }
@@ -2121,6 +2136,61 @@ int cudeft_has_batch_gpu(void)
 }
 
 // ---------------------------------------------------------------------------
+// Warn that integrals of a request are above their allowed error (batch.h).
+//
+// The values are still the best ones that the largest number of points
+// gives, so the request does not fail. log_warn writes one line to stderr.
+//
+// Side effects: a line on stderr if nmissed > 0.
+// Thread safety: any number of threads.
+//
+// Parameters:
+//   nmissed - integrals of the request above their allowed error
+//   n       - integrals of the request
+//   options - the accuracy and the number of samples
+// ---------------------------------------------------------------------------
+void cudeft_warn_missed(
+    const int nmissed,             // integrals above their allowed error
+    const int n,                   // integrals of the request
+    const cudeft_options* options  // the accuracy and n_calls
+  )
+{
+  if (nmissed > 0) {
+    log_warn("cudeft: %d of %d integrals reached the largest number of "
+             "samples with an error above the allowed one. Raise n_calls "
+             "(%d) or allow a larger error", nmissed, n, options->n_calls);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Refuse a device string other than those of choose_device.
+//
+// The public functions call it before anything else reads the string, so an
+// unknown name fails also for an empty list and for the terms without an
+// integral, which use no device.
+//
+// Side effects: a message on stderr for an unknown string.
+// Thread safety: any number of threads.
+//
+// Parameters:
+//   device - "auto", "cpu", "gpu" or NULL
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR for an unknown string
+// ---------------------------------------------------------------------------
+static int check_device(const char* device)
+{
+  if (NULL == device ||
+      0 == strcmp(device, "auto") ||
+      0 == strcmp(device, "cpu") ||
+      0 == strcmp(device, "gpu")) {
+    return CUDEFT_OK;
+  }
+  log_error("cudeft: device = '%s' is not 'auto', 'cpu' or 'gpu'", device);
+  return CUDEFT_ERROR;
+}
+
+// ---------------------------------------------------------------------------
 // The device of a call, from the string of the caller. strcmp of string.h
 // returns 0 for two equal strings.
 //
@@ -2132,33 +2202,28 @@ int cudeft_has_batch_gpu(void)
 // Thread safety: any number of threads.
 //
 // Parameters:
-//   device  - "auto", "cpu", "gpu" or NULL
+//   device  - "auto", "cpu", "gpu" or NULL (check_device)
 //   use_gpu - output: 1 for the GPU, 0 for the processor
 //
 // Returns:
-//   CUDEFT_OK, or CUDEFT_ERROR for an unknown string or a missing GPU
+//   CUDEFT_OK, or CUDEFT_ERROR for a missing GPU
 // ---------------------------------------------------------------------------
-static int choose_device(const char* device, int* use_gpu)
+static int choose_device(
+    const char* device,            // "auto", "cpu", "gpu" or NULL
+    int* use_gpu                   // output: 1 for the GPU
+  )
 {
   *use_gpu = 0;
-  if (NULL == device || 0 == strcmp(device, "auto")) {
-    *use_gpu = cudeft_gpu_available();
+  if (NULL != device && 0 == strcmp(device, "cpu")) {
     return CUDEFT_OK;
   }
-  if (0 == strcmp(device, "cpu")) {
-    return CUDEFT_OK;
+  *use_gpu = cudeft_gpu_available();
+  if (NULL != device && 0 == strcmp(device, "gpu") && 0 == *use_gpu) {
+    log_error("cudeft: device = 'gpu', but there is no GPU, or the package "
+              "was installed without CUDEFT_GPU=ON");
+    return CUDEFT_ERROR;
   }
-  if (0 == strcmp(device, "gpu")) {
-    if (0 == cudeft_gpu_available()) {
-      log_error("cudeft: device = 'gpu', but there is no GPU, or the package "
-        "was installed without CUDEFT_GPU=ON");
-      return CUDEFT_ERROR;
-    }
-    *use_gpu = 1;
-    return CUDEFT_OK;
-  }
-  log_error("cudeft: device = '%s' is not 'auto', 'cpu' or 'gpu'", device);
-  return CUDEFT_ERROR;
+  return CUDEFT_OK;
 }
 
 // ---------------------------------------------------------------------------
@@ -2178,7 +2243,8 @@ static int choose_device(const char* device, int* use_gpu)
 // integrate computes them, and the results go back to their places in the
 // request.
 //
-// Side effects: writes results.
+// Side effects: writes results. A warning on stderr if integrals are above
+// their allowed error (cudeft_warn_missed).
 // Thread safety: several threads may call it at the same time, each with
 // its own arguments. It starts its own OpenMP threads (add_round): do not
 // call it from inside an OpenMP parallel region, where it would run on one
@@ -2208,7 +2274,12 @@ static int pmm_buckets(
   )
 {
   const int ndim = (CUDEFT_PMM_2LOOP == request->term) ? 5 : 2;
-  const cudeft_rounds rounds = cudeft_make_rounds(ndim, options->n_calls);
+  cudeft_rounds rounds = cudeft_make_rounds(ndim, options->n_calls);
+  if (CUDEFT_PMM_2LOOP == request->term) {
+    // The mixed sum corrects every CORRECTION_STEP-th point, so every round,
+    // also one that ends at the cap, has a multiple of CORRECTION_STEP.
+    rounds.max_points -= rounds.max_points % CORRECTION_STEP;
+  }
   // An open momentum is at most k + 2 lambda. The lanes of a vector go up to
   // 4 times further, because the wavenumbers of a bucket differ by up to 4.
   const double k_last = exp(request->logk_eval[order[request->nk - 1]]);
@@ -2217,7 +2288,8 @@ static int pmm_buckets(
   if (CUDEFT_OK != table_init(&table, spec, k_max, 0.25*exp(CUDEFT_LOG_QMIN))) {
     return CUDEFT_ERROR;
   }
-  int status = CUDEFT_OK;
+  int status  = CUDEFT_OK;
+  int nmissed = 0;  // integrals above their allowed error, of all buckets
   // One iteration is bucket b. The loop stops after an error.
   for (int b=0; b<nbuckets && CUDEFT_OK == status; b++) {
     double logk[CUDEFT_MAX_BATCH_K];    // ln k of the bucket, increasing
@@ -2237,12 +2309,13 @@ static int pmm_buckets(
                                         : options->epsabs;
     }
     status = integrate(&f, &rounds, logk, P_k, log(request->lambda),
-                       options->epsrel, epsabs, result);
+                       options->epsrel, epsabs, result, &nmissed);
     for (int j=0; j<f.n; j++) {
       results[order[first[b] + j]] = result[j];
     }
   }
   table_free(&table);
+  cudeft_warn_missed(nmissed, request->nk, options);
   return status;
 }
 
@@ -2251,7 +2324,7 @@ static int pmm_buckets(
 // arguments for the callers).
 //
 // Steps.
-//   1. Check the request. An empty list is done.
+//   1. Check the request and the device string. An empty list is done.
 //   2. Choose the device. The GPU takes the whole request
 //      (cudeft_gpu_pmm_batch).
 //   3. On the processor: the input spectrum, the buckets, and the
@@ -2284,7 +2357,8 @@ int cudeft_pmm_batch(
     double* results                     // output [nk]
   )
 {
-  if (CUDEFT_OK != cudeft_check_pmm_request(request, options)) {
+  if (CUDEFT_OK != cudeft_check_pmm_request(request, options) ||
+      CUDEFT_OK != check_device(device)) {
     return CUDEFT_ERROR;
   }
   if (0 == request->nk) {
@@ -2334,7 +2408,8 @@ int cudeft_pmm_batch(
 // integrate computes the integral of 3 variables, ln q from ln q_min to
 // ln lambda.
 //
-// Side effects: writes results.
+// Side effects: writes results. A warning on stderr if integrals are above
+// their allowed error (cudeft_warn_missed).
 // Thread safety: several threads may call it at the same time, each with
 // its own arguments. It starts its own OpenMP threads (add_round): do not
 // call it from inside an OpenMP parallel region, where it would run on one
@@ -2370,7 +2445,8 @@ static int bispectrum_one_loop(
                               exp(CUDEFT_LOG_QMIN))) {
     return CUDEFT_ERROR;
   }
-  int status = CUDEFT_OK;
+  int status  = CUDEFT_OK;
+  int nmissed = 0;  // triangles above their allowed error
   // One iteration is triangle i. The loop stops after an error.
   for (int i=0; i<request->ntri && CUDEFT_OK == status; i++) {
     const cudeft_triangle t = cudeft_make_triangle(spec, request->logk1_eval[i],
@@ -2387,9 +2463,10 @@ static int bispectrum_one_loop(
     f.lnq_lo    = CUDEFT_LOG_QMIN;
     f.lnq_range = log(request->lambda) - CUDEFT_LOG_QMIN;
     status = integrate(&f, &rounds, NULL, NULL, 0.0, options->epsrel, &epsabs,
-                       &results[i]);
+                       &results[i], &nmissed);
   }
   table_free(&table);
+  cudeft_warn_missed(nmissed, request->ntri, options);
   return status;
 }
 
@@ -2398,10 +2475,10 @@ static int bispectrum_one_loop(
 // arguments for the callers).
 //
 // Steps.
-//   1. Check the request. An empty list is done.
+//   1. Check the request and the device string. An empty list is done.
 //   2. The one-loop term only: choose the device. The GPU takes the whole
 //      request (cudeft_gpu_bispec_1loop_batch). The other terms need no
-//      integral, so they always run here and never read device.
+//      integral, so they always run here, on the processor.
 //   3. On the processor: the input spectrum, then the integral of each
 //      triangle (bispectrum_one_loop), or the shape of each triangle
 //      (cudeft_make_triangle, cudeft_eval_bispec_tree).
@@ -2416,7 +2493,7 @@ static int bispectrum_one_loop(
 // Parameters:
 //   request - what to compute
 //   options - the accuracy and the number of samples
-//   device  - "auto", "cpu", "gpu" or NULL; read for the one-loop term only
+//   device  - "auto", "cpu", "gpu" or NULL; used for the one-loop term only
 //   results - output: the term of each triangle [ntri]
 //
 // Returns:
@@ -2429,7 +2506,8 @@ int cudeft_bispec_batch(
     double* results                        // output [ntri]
   )
 {
-  if (CUDEFT_OK != cudeft_check_bispec_request(request, options)) {
+  if (CUDEFT_OK != cudeft_check_bispec_request(request, options) ||
+      CUDEFT_OK != check_device(device)) {
     return CUDEFT_ERROR;
   }
   if (0 == request->ntri) {

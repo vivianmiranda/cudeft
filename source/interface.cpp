@@ -145,5 +145,5 @@ PYBIND11_MODULE(_cudeft, m)
   // place. It takes no argument and returns nothing.
   m.def("set_log_level_debug", []() {
       spdlog::set_level(spdlog::level::debug);
-    });
+    }, "Show the debug messages of the C++ layer for the rest of the process");
 }

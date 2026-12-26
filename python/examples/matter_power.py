@@ -319,7 +319,7 @@ def main():
                 color=c,
                 linewidth=1.2,
                 linestyle="--",
-                label=f"HMCode2020 (z = {z:g})" if iz == 0 else None,
+                label="HMCode2020 (dashed)" if iz == 0 else None,
             )
         plt.xlabel(r"$k$ [$h$/Mpc]", fontsize=14)
         plt.ylabel(r"$P(k, z)\,/\,P_\mathrm{linear}(k, z)$", fontsize=14)

@@ -46,6 +46,25 @@
 #define MIN_LAMBDA 1.0e-4  // smallest loop momentum, and bound of lambda
                            // [h/Mpc]
 
+// The largest |ln x| of a wavenumber, of the cutoff and of the linear
+// spectrum. ln x = 50 is x = 5e21 and ln x = -50 is 2e-22, far outside every
+// physical value in h/Mpc or (Mpc/h)^3. The bound refuses NaN and infinite
+// numbers, and keeps the size of the tables and the powers of k finite.
+#define MAX_ABS_LN 50.0
+
+// The largest distance of a row of the table from its place on an evenly
+// spaced grid in ln k, in units of the spacing. It allows for the rounding of
+// numbers read from a text file. Example: 1200 rows from 1e-4 to 10 h/Mpc
+// have the spacing 0.0096, and 7 significant digits of k move a row by at
+// most 5e-7 in ln k, or 5e-5 of the spacing.
+#define ROW_TOLERANCE 1.0e-3
+
+// The largest change of ln P from one row of the table to the next. A row
+// step of 10 is a factor 22,000 in P. The table of the samples has 10 rows
+// for each unit of ln P in every interval (table_init of batch.c), so a
+// single steep interval would make the whole table large.
+#define MAX_ROW_STEP 10.0
+
 // ============================================================================
 // [SECTION] LINEAR SPECTRUM
 // ============================================================================
@@ -184,11 +203,51 @@ double cudeft_spectrum_logp(
 // ============================================================================
 
 // ---------------------------------------------------------------------------
+// Refuse a list that contains a NaN, an infinite number, or a number of
+// absolute value above MAX_ABS_LN.
+//
+// The lists are logarithms, or the angles of the triangles in radians. The
+// form !(|x| <= MAX_ABS_LN) refuses a NaN as well, because every comparison
+// with a NaN is false. The message names the first refused element.
+//
+// Side effects: a message with log_error for a refused list.
+// Thread safety: any number of threads.
+//
+// Parameters:
+//   name - name of the list in the message, that of the Python argument
+//   x    - the list [n]
+//   n    - its length, 0 or larger
+//
+// Returns:
+//   CUDEFT_OK, or CUDEFT_ERROR with a message on stderr
+// ---------------------------------------------------------------------------
+static int check_numbers(
+    const char* name,           // name of the list in the message
+    const double* x,            // [n]
+    const int n                 // length of the list
+  )
+{
+  for (int i=0; i<n; i++) {
+    if (!(fabs(x[i]) <= MAX_ABS_LN)) {
+      log_error("cudeft: %s[%d] = %g must be a number from %g to %g", name, i,
+                x[i], -MAX_ABS_LN, MAX_ABS_LN);
+      return CUDEFT_ERROR;
+    }
+  }
+  return CUDEFT_OK;
+}
+
+// ---------------------------------------------------------------------------
 // The checks of the cutoff and the table that the power spectrum and the
 // bispectrum share.
 //
-// The cutoff must be above MIN_LAMBDA, the smallest loop momentum. The form
-// !(lambda > MIN_LAMBDA) refuses a NaN as well.
+// The cutoff. It must be above MIN_LAMBDA, the smallest loop momentum, and
+// ln lambda at most MAX_ABS_LN. The forms !(a > b) refuse a NaN as well.
+//
+// The table. Its numbers pass check_numbers. ln k increases in equal steps
+// within ROW_TOLERANCE, because the code finds the row of a momentum by
+// arithmetic and not by a search. ln P changes by less than MAX_ROW_STEP
+// from one row to the next.
 //
 // Side effects: a message with log_error for a refused request.
 // Thread safety: any number of threads.
@@ -214,10 +273,37 @@ static int check_spectrum(
               MIN_LAMBDA);
     return CUDEFT_ERROR;
   }
+  if (!(log(lambda) <= MAX_ABS_LN)) {
+    log_error("cudeft: lambda = %g is too large", lambda);
+    return CUDEFT_ERROR;
+  }
   if (nrows < 2 || NULL == log_klin || NULL == log_plin) {
     log_error("cudeft: the linear spectrum needs 2 rows or more, not %d",
               nrows);
     return CUDEFT_ERROR;
+  }
+  if (CUDEFT_OK != check_numbers("log_klin", log_klin, nrows) ||
+      CUDEFT_OK != check_numbers("log_plin", log_plin, nrows)) {
+    return CUDEFT_ERROR;
+  }
+
+  // One iteration: one row. place is where its ln k lies, counted in rows
+  // from the first one, and must be close to i. A table that does not
+  // increase has step <= 0 and fails at its first row.
+  const double step = (log_klin[nrows - 1] - log_klin[0])/(nrows - 1);
+  for (int i=0; i<nrows; i++) {
+    const double place = (log_klin[i] - log_klin[0])/step;
+    if (!(step > 0.0) || !(fabs(place - i) < ROW_TOLERANCE)) {
+      log_error("cudeft: log_klin must increase in equal steps, but row %d, "
+                "ln k = %g, is not at its place. Interpolate ln P to evenly "
+                "spaced ln k", i, log_klin[i]);
+      return CUDEFT_ERROR;
+    }
+    if (i > 0 && !(fabs(log_plin[i] - log_plin[i - 1]) < MAX_ROW_STEP)) {
+      log_error("cudeft: log_plin changes from %g to %g between the rows %d "
+                "and %d", log_plin[i - 1], log_plin[i], i - 1, i);
+      return CUDEFT_ERROR;
+    }
   }
   return CUDEFT_OK;
 }
@@ -227,8 +313,8 @@ static int check_spectrum(
 // both 0, and at least one call.
 //
 // Both tolerances 0 would allow no error, so no integral could finish
-// before the largest number of points. A NaN tolerance passes these
-// comparisons, because every comparison with a NaN is false.
+// before the largest number of points. The forms !(a >= 0) refuse a NaN as
+// well, because every comparison with a NaN is false.
 //
 // Side effects: a message with log_error for refused options.
 // Thread safety: any number of threads.
@@ -241,8 +327,8 @@ static int check_spectrum(
 // ---------------------------------------------------------------------------
 static int check_options(const cudeft_options* options)
 {
-  if (options->epsrel < 0.0 ||
-      options->epsabs < 0.0 ||
+  if (!(options->epsrel >= 0.0) ||
+      !(options->epsabs >= 0.0) ||
       (0.0 == options->epsrel && 0.0 == options->epsabs)) {
     log_error("cudeft: epsrel = %g and epsabs = %g must be 0 or larger, and "
               "not both 0", options->epsrel, options->epsabs);
@@ -286,7 +372,9 @@ int cudeft_check_pmm_request(
     log_error("cudeft: %d wavenumbers", request->nk);
     return CUDEFT_ERROR;
   }
-  if (CUDEFT_OK != check_spectrum(request->lambda, request->nrows,
+  if (CUDEFT_OK != check_numbers("logk_eval", request->logk_eval,
+                                 request->nk) ||
+      CUDEFT_OK != check_spectrum(request->lambda, request->nrows,
                                   request->log_klin, request->log_plin)) {
     return CUDEFT_ERROR;
   }
@@ -328,7 +416,13 @@ int cudeft_check_bispec_request(
     log_error("cudeft: %d triangles", request->ntri);
     return CUDEFT_ERROR;
   }
-  if (CUDEFT_OK != check_spectrum(request->lambda, request->nrows,
+  if (CUDEFT_OK != check_numbers("logk1_eval", request->logk1_eval,
+                                 request->ntri) ||
+      CUDEFT_OK != check_numbers("logk2_eval", request->logk2_eval,
+                                 request->ntri) ||
+      CUDEFT_OK != check_numbers("k2_theta_eval", request->k2_theta_eval,
+                                 request->ntri) ||
+      CUDEFT_OK != check_spectrum(request->lambda, request->nrows,
                                   request->log_klin, request->log_plin)) {
     return CUDEFT_ERROR;
   }

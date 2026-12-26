@@ -82,9 +82,7 @@ static cudeft_options make_options(
 // date and the time, the word "error" in lower case, the file and the line
 // where the error occurred (structs.c, batch.c, batch_gpu.h or
 // cuda/cuda_batch.cu), and the reason, such as
-// "cudeft: n_calls = 0 must be 1 or larger". The text of the exception
-// calls this line "ERROR" in upper case, although the line has the word
-// "error" in lower case.
+// "cudeft: n_calls = 0 must be 1 or larger".
 //
 // Side effects: none if status is CUDEFT_OK.
 // Thread safety: any number of threads may call it.
@@ -96,7 +94,36 @@ static void check_status(const int status)
 {
   if (CUDEFT_OK != status) {
     throw std::invalid_argument("cudeft: the calculation stopped. The line "
-                                "\"ERROR\" above, on stderr, gives the reason");
+                                "\"error\" above, on stderr, gives the reason");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Refuses a vector whose length differs from that of the vector that sets
+// the length of the request.
+//
+// The C code takes one length for each group of arrays (the rows of the
+// table, the triangles) and reads every array of the group as far. A shorter
+// array would be read past its end.
+//
+// Side effects: none if the lengths agree.
+// Thread safety: any number of threads may call it.
+//
+// Parameters:
+//   name     - name of the vector in the message
+//   length   - its number of elements
+//   expected - the number of elements of its group
+// ---------------------------------------------------------------------------
+static void check_length(
+    const std::string& name,    // the vector in the message
+    const arma::uword length,   // its number of elements
+    const arma::uword expected  // the number of elements of its group
+  )
+{
+  if (length != expected) {
+    throw std::invalid_argument("cudeft: " + name + " has "
+                                + std::to_string(length) + " elements, not "
+                                + std::to_string(expected));
   }
 }
 
@@ -105,9 +132,8 @@ static void check_status(const int status)
 // loops_wrapper.hpp explains the arguments, the result and the errors. This
 // header says where each argument goes.
 //
-// Checks. The caller has checked the lengths: log_plin is as long as
-// log_klin (p_mm in python/cudeft/__init__.py). cudeft_check_pmm_request
-// (structs.c) checks the numbers.
+// Checks. log_plin must be as long as log_klin (check_length).
+// cudeft_check_pmm_request (structs.c) checks the numbers.
 //
 // Side effects: debug messages with spdlog, shown only after
 // set_log_level_debug (interface.cpp), and on an error the line of the C
@@ -147,6 +173,7 @@ vector p_mm_cpp(
   // the text of the literal and copies nothing.
   static constexpr std::string_view fname = "p_mm_cpp";
   debug("{}: begins", fname);
+  check_length("log_plin", log_plin.n_elem, log_klin.n_elem);
 
   // --- 1. THE REQUEST ---
   // Borrowed memory. cudeft_pmm_request holds lengths and pointers. The
@@ -209,10 +236,9 @@ vector p_mm_cpp(
 // explains the arguments, the result and the errors. This header says where
 // each argument goes. The four steps are those of p_mm_cpp.
 //
-// Checks. The caller has checked the lengths: logk2_eval and k2_theta_eval
-// are as long as logk1_eval, and log_plin as long as log_klin (b_mmm in
-// python/cudeft/__init__.py). cudeft_check_bispec_request (structs.c) checks
-// the numbers.
+// Checks. logk2_eval and k2_theta_eval must be as long as logk1_eval, and
+// log_plin as long as log_klin (check_length). cudeft_check_bispec_request
+// (structs.c) checks the numbers.
 //
 // Side effects: debug messages with spdlog, shown only after
 // set_log_level_debug (interface.cpp), and on an error the line of the C
@@ -254,6 +280,9 @@ vector b_mmm_cpp(
 {
   static constexpr std::string_view fname = "b_mmm_cpp";
   debug("{}: begins", fname);
+  check_length("log_plin", log_plin.n_elem, log_klin.n_elem);
+  check_length("logk2_eval", logk2_eval.n_elem, logk1_eval.n_elem);
+  check_length("k2_theta_eval", k2_theta_eval.n_elem, logk1_eval.n_elem);
 
   // --- 1. THE REQUEST ---
   // As in p_mm_cpp: lengths and pointers to the borrowed memory of the

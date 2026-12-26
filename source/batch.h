@@ -70,10 +70,11 @@ int cudeft_has_batch_gpu(void);  // 1 if a GPU can be used, else 0
 //
 // The accuracy. Each result stops when its error is allowed, or at the
 // largest number of points (cudeft_options). The function returns no
-// errors and no flag for a result that did not reach its allowed error.
+// errors. One line on stderr counts the results that did not reach their
+// allowed error (cudeft_warn_missed).
 //
-// An empty list. nk = 0 returns CUDEFT_OK after the checks of the request,
-// without a look at device, and results is not touched.
+// An empty list. nk = 0 returns CUDEFT_OK after the checks of the request
+// and of the device string, and results is not touched.
 //
 // Side effects: writes results. Nothing is remembered between calls.
 // Thread safety: several threads of the caller may call it at the same
@@ -110,7 +111,8 @@ int cudeft_pmm_batch(
 // (cudeft_eval_bispec_tree).
 //
 // The device, the accuracy and an empty list as in cudeft_pmm_batch. The
-// terms without an integral do not read the device.
+// terms without an integral accept every valid device string and run on the
+// processor.
 //
 // Side effects: writes results. Nothing is remembered between calls.
 // Thread safety: as cudeft_pmm_batch. On the GPU the one-loop term runs on
@@ -393,6 +395,27 @@ double cudeft_allowed_error(
 //   1/max(allowed^2, 1e-60)
 // ---------------------------------------------------------------------------
 double cudeft_adapt_weight(double allowed);
+
+// ---------------------------------------------------------------------------
+// Warn that integrals of a request reached the largest number of points with
+// an error above the allowed one. The request still returns their values.
+//
+// Each device calls it once at the end of a request, so a request with many
+// such integrals writes one line.
+//
+// Side effects: one line on stderr if nmissed > 0.
+// Thread safety: any number of threads.
+//
+// Parameters:
+//   nmissed - integrals of the request above their allowed error
+//   n       - integrals of the request
+//   options - the accuracy and the number of samples
+// ---------------------------------------------------------------------------
+void cudeft_warn_missed(
+    int nmissed,                    // integrals above their allowed error
+    int n,                          // integrals of the request
+    const cudeft_options* options   // the accuracy and n_calls
+  );
 
 #ifdef __cplusplus
 }

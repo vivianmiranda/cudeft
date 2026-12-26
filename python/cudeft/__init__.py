@@ -196,11 +196,33 @@ def _term_number(term, terms: dict, name: str) -> int:
     return terms[str(term)]
 
 
+def _true_or_false(value, name: str) -> bool:
+    """Give a bool, and refuse a string.
+
+    bool("False") is True in Python, because the string is not empty, so a
+    string would turn into the opposite of what it says.
+
+    Arguments:
+      value = True or False, or a number (0 is False).
+      name  = name of the argument in the error message.
+
+    Returns:
+      a bool.
+
+    Raises:
+      ValueError if value is a string.
+    """
+    if isinstance(value, str):
+        raise ValueError(f"cudeft: {name} must be True or False, not the "
+                         f"string {value!r}")
+    return bool(value)
+
+
 def _linear_spectrum(log_plin, log_klin):
     """Copy the table of the linear spectrum and check its lengths.
 
-    The C code checks the rest: 2 rows or more, and a last ln k larger than
-    the first. It does not check that the rows are evenly spaced.
+    The C code checks the rest: 2 rows or more, finite numbers, ln k that
+    increases in equal steps, and ln P without a jump.
 
     Arguments:
       log_plin = ln P_lin at the rows, P_lin in (Mpc/h)^3 [nrows].
@@ -283,8 +305,8 @@ def p_mm(
     section Replicates and errors). The limit, summed over the replicates,
     is the larger of n_calls*64 and 16,777,216 for "1" and "quad", and the
     larger of n_calls*32 and 1,048,576 for "2" (cudeft_make_rounds of
-    source/batch.c). An integral that reaches the limit returns its value
-    without a warning.
+    source/batch.c). An integral that reaches the limit returns the value it
+    has, and one line on stderr counts such integrals of the call.
 
     Arguments:
       logk_eval    = ln k of the results, k in h/Mpc: a 1D array or a list,
@@ -292,8 +314,8 @@ def p_mm(
       log_plin     = ln P_lin(k) at the rows of the table, P_lin in
                      (Mpc/h)^3, 1D [nrows].
       log_klin     = ln k of the rows, k in h/Mpc, 1D [nrows]. The rows must
-                     be evenly spaced in ln k and increase. The C code does
-                     not check the spacing: uneven rows give wrong numbers.
+                     increase in equal steps of ln k, within 1e-3 of a step.
+                     Another table raises a ValueError.
       lambda_      = cutoff Lambda: the largest loop momentum [h/Mpc], above
                      1e-4 h/Mpc. The loop integrals depend on it, and the
                      counterterms absorb this dependence. The underscore
@@ -330,13 +352,14 @@ def p_mm(
 
     Raises:
       ValueError from this module for an unknown term, an argument without
-      exactly one axis (a single number has none), and log_klin and log_plin
-      of different lengths.
+      exactly one axis (a single number has none), log_klin and log_plin of
+      different lengths, and a string as epsabs_scale.
       ValueError from the compiled module, with the reason on stderr: a
-      lambda_ of 1e-4 h/Mpc or less, a table of fewer than 2 rows or with a
-      last ln k not larger than the first, a negative epsrel or epsabs, both
-      0, an n_calls below 1, an unknown device, device="gpu" without a GPU,
-      no memory, and an error of CUDA.
+      lambda_ of 1e-4 h/Mpc or less, a table of fewer than 2 rows or whose
+      ln k does not increase in equal steps, a number that is NaN or
+      infinite, a negative epsrel or epsabs, both 0, an n_calls below 1, an
+      unknown device, device="gpu" without a GPU, no memory, and an error of
+      CUDA.
       TypeError from the compiled module for an n_calls above 2^31 - 1.
     """
     logp, logk = _linear_spectrum(log_plin, log_klin)
@@ -351,7 +374,7 @@ def p_mm(
         term=_term_number(term, _PMM_TERMS, "p_mm"),
         epsrel=float(epsrel),
         epsabs=float(epsabs),
-        epsabs_scale=bool(epsabs_scale),
+        epsabs_scale=_true_or_false(epsabs_scale, "epsabs_scale"),
         n_calls=int(n_calls),
         device=str(device),
     )
@@ -407,9 +430,9 @@ def b_mmm(
     "soundspeed" and "quad1" to "quad3" are the shapes of the counterterms
     of the one-loop bispectrum, which free coefficients multiply. They and
     the tree level are formulas without an integral, which the processor
-    computes at once. These terms ignore epsrel, epsabs, epsabs_scale,
-    n_calls and device, and the compiled module does not check these
-    arguments for them.
+    computes at once. These terms ignore epsrel, epsabs, epsabs_scale and
+    n_calls, and the compiled module does not check these arguments for
+    them. device must be a valid name, and changes nothing.
 
     The integral of "1". The loop momentum q runs from 1e-4 h/Mpc to the
     cutoff lambda_, in h/Mpc (not in units of k). The samples are 3 numbers:
@@ -422,8 +445,8 @@ def b_mmm(
 
     where B_tree is the term "0" of the triangle. The limit of samples,
     summed over the 16 replicates, is the larger of n_calls*64 and
-    33,554,432. A triangle that reaches it returns its value without a
-    warning.
+    33,554,432. A triangle that reaches it returns the value it has, and
+    one line on stderr counts such triangles of the call.
 
     Arguments:
       logk1_eval    = ln k1, k1 in h/Mpc: a 1D array or a list [ntri]. An
@@ -433,9 +456,8 @@ def b_mmm(
       log_plin      = ln P_lin(k) at the rows of the table, P_lin in
                       (Mpc/h)^3, 1D [nrows].
       log_klin      = ln k of the rows, k in h/Mpc, 1D [nrows]. The rows
-                      must be evenly spaced in ln k and increase. The C code
-                      does not check the spacing: uneven rows give wrong
-                      numbers. The rule of the interpolation is that of
+                      must increase in equal steps of ln k, within 1e-3 of
+                      a step. The rule of the interpolation is that of
                       p_mm. The table should cover the momenta from 1e-4
                       h/Mpc to the longest side of a triangle plus
                       lambda_.
@@ -459,13 +481,14 @@ def b_mmm(
 
     Raises:
       ValueError from this module for an unknown term, an argument without
-      exactly one axis, log_klin and log_plin of different lengths, and
-      triangle arrays of different lengths.
+      exactly one axis, log_klin and log_plin of different lengths, triangle
+      arrays of different lengths, and a string as epsabs_scale.
       ValueError from the compiled module, with the reason on stderr: a
-      lambda_ of 1e-4 h/Mpc or less, and a table of fewer than 2 rows or with
-      a last ln k not larger than the first. For the term "1" also a
-      negative epsrel or epsabs, both 0, an n_calls below 1, an unknown
-      device, device="gpu" without a GPU, no memory, and an error of CUDA.
+      lambda_ of 1e-4 h/Mpc or less, a table of fewer than 2 rows or whose
+      ln k does not increase in equal steps, a number that is NaN or
+      infinite, and an unknown device. For the term "1" also a negative
+      epsrel or epsabs, both 0, an n_calls below 1, device="gpu" without a
+      GPU, no memory, and an error of CUDA.
       TypeError from the compiled module for an n_calls above 2^31 - 1.
     """
     logp, logk = _linear_spectrum(log_plin, log_klin)
@@ -488,7 +511,7 @@ def b_mmm(
         term=_term_number(term, _BISPEC_TERMS, "b_mmm"),
         epsrel=float(epsrel),
         epsabs=float(epsabs),
-        epsabs_scale=bool(epsabs_scale),
+        epsabs_scale=_true_or_false(epsabs_scale, "epsabs_scale"),
         n_calls=int(n_calls),
         device=str(device),
     )
