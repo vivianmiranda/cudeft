@@ -1,0 +1,26 @@
+# The candidates of mcmc_settings.py, in the order of the test.
+# setting1 to setting3: AccuracyBoost and k_per_logint (camb), or epsrel,
+# epsabs and n_calls (p_mm, where n_calls is that of the term 2, and
+# b_mmm). region: the cosmologies of the 95% region; broad: those of the
+# whole range of the priors. missed: the number of cosmologies with an
+# integral that reached the largest number of samples. The times are
+# those of one cosmology in the 95% region.
+# test setting1 setting2 setting3 region_max_error[%] region_median_error[%] region_missed broad_max_error[%] broad_missed median_time[ms] max_time[ms] chosen
+camb 1.05 10 - 1.4580 1.1204 0 - - 103.6 220.5 0
+camb 1.05 20 - 0.1622 0.0780 0 - - 141.1 166.3 0
+camb 1.05 50 - 0.1654 0.0861 0 - - 319.6 340.9 0
+camb 1.5 50 - 0.0302 0.0219 0 - - 351.3 397.2 1
+p_mm 0.001 0.005 10000000 0.5577 0.2913 0 0.8302 0 10.6 18.0 0
+p_mm 0.001 0.002 10000000 0.2796 0.1560 0 0.3244 0 34.7 57.5 0
+p_mm 0.001 0.001 10000000 0.2124 0.1214 0 0.2701 0 68.8 109.9 0
+p_mm 0.001 0.0005 10000000 0.0920 0.0584 2 0.1954 2 131.4 194.2 0
+p_mm 0.001 0.0005 20000000 0.0920 0.0584 0 0.1954 0 131.5 253.5 1
+p_mm 0.001 0.0002 20000000 0.0756 0.0377 12 0.1776 6 268.2 380.8 0
+p_mm 0.001 0.0002 80000000 0.0756 0.0350 0 0.1776 0 316.0 618.1 0
+b_mmm 0.001 0.002 100000 0.2993 0.1909 0 0.3437 0 25.0 36.5 0
+b_mmm 0.001 0.001 100000 0.2190 0.1228 0 0.1651 0 60.8 74.9 0
+b_mmm 0.001 0.0005 100000 0.1115 0.0734 0 0.1096 0 101.3 114.0 0
+b_mmm 0.001 0.0002 100000 0.1115 0.0701 0 0.1096 0 134.6 144.1 0
+b_mmm 0.0005 0.0005 100000 0.0990 0.0579 0 0.0838 0 117.4 139.2 1
+b_mmm 0.0005 0.0002 100000 0.0571 0.0260 1 0.0365 0 158.0 182.3 0
+b_mmm 0.0002 0.0002 1000000 0.0325 0.0237 2 0.0332 0 292.2 327.1 0

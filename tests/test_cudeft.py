@@ -42,6 +42,7 @@ Two kinds of comparison follow from this:
 The linear spectrum of all checks is smooth_spectrum(): a formula, not a
 file, evaluated on 512 rows evenly spaced in ln k.
 """
+import inspect
 import os
 import subprocess
 import sys
@@ -57,6 +58,10 @@ K_MIN = 1.0e-4  # smallest loop momentum of the engine [h/Mpc]
 # The reference values reference.txt).
 REFERENCE = os.path.join(os.path.dirname(__file__), "data", "reference.txt")
 FIXED_SAMPLES = os.path.join(os.path.dirname(__file__), "data", "fixed_samples.txt")
+# The test of the default accuracy (README.md, section How the default accuracy
+# was chosen).
+CANDIDATES = os.path.join(os.path.dirname(__file__), "settings", "candidates.txt")
+K_ZERO = 0.5672  # a zero of the two-loop term of smooth_spectrum() [h/Mpc]
 # A mark for the checks of the GPU: pytest skips them, with the reason
 # "no GPU", if the package has no GPU code or CUDA finds no GPU.
 needs_gpu = pytest.mark.skipif(not cudeft.has_gpu(), reason="no GPU")
@@ -201,7 +206,8 @@ def test_one_loop_against_the_textbook(term, power_of_F2, k):
     would be smaller than that error. A wrong factor or kernel moves the
     result by much more.
     """
-    value = cudeft.p_mm(np.log([k]), LOG_P, LOG_K, CUTOFF, term, epsrel=1.0e-4, device="cpu")
+    value = cudeft.p_mm(np.log([k]), LOG_P, LOG_K, CUTOFF, term, epsrel=1.0e-4, epsabs=0.0,
+                        device="cpu")
     expected = one_loop(k, power_of_F2)
     scale = one_loop(k, 1)  # P22 + P13 is a small difference of large terms
     assert abs(value[0] - expected) < 2.0e-3*scale
@@ -216,7 +222,8 @@ def test_cutoff_against_the_textbook():
     test_one_loop_against_the_textbook.
     """
     k = 0.1
-    value = cudeft.p_mm(np.log([k]), LOG_P, LOG_K, 1.0, "1", epsrel=1.0e-3, device="cpu")
+    value = cudeft.p_mm(np.log([k]), LOG_P, LOG_K, 1.0, "1", epsrel=1.0e-3, epsabs=0.0,
+                        device="cpu")
     assert abs(value[0] - one_loop(k, 2, cutoff=1.0)) < 2.0e-3*one_loop(k, 1, cutoff=1.0)
 
 
@@ -300,13 +307,14 @@ def assert_reference(name, term, rows, epsrel, device):
     """
     if "p_mm" == name:
         k = np.log([float(row[0]) for row in rows])
-        value = cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, term, epsrel=epsrel, device=device)
+        value = cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, term, epsrel=epsrel, epsabs=0.0,
+                            device=device)
     else:
         logk1 = np.log([float(row[0]) for row in rows])
         logk2 = np.log([float(row[1]) for row in rows])
         angle = [float(row[2]) for row in rows]
         value = cudeft.b_mmm(logk1, logk2, angle, LOG_P, LOG_K, CUTOFF, term,
-                             epsrel=epsrel, device=device)
+                             epsrel=epsrel, epsabs=0.0, device=device)
     expected = np.array([row[3] for row in rows])
     allowed = 5.0*(epsrel + rows[0][4])*np.abs(expected) if rows[0][4] > 0.0 else 1.0e-9*np.abs(expected)
     assert np.all(np.abs(value - expected) <= allowed), (value, expected)
@@ -679,14 +687,15 @@ def test_warning_above_the_allowed_error(capfd):
 
 
 def test_default_number_of_samples():
-    """The default n_calls: 10,000,000 for the term "2" of p_mm, and 100,000
+    """The default n_calls: 20,000,000 for the term "2" of p_mm, and 100,000
     for "1", "quad" and b_mmm.
 
     In each case the largest number of samples, which n_calls sets, decides
-    the result. A call without n_calls must give the bits of the call with
-    the default, and other bits than a call with another limit:
+    the result, because epsabs = 0 leaves only the relative error. A call
+    without n_calls must give the bits of the call with the default, and
+    other bits than a call with another limit:
       - "2" at k = 0.3 h/Mpc with epsrel = 1e-3 reaches its error with
-        10,000,000, but not with 1,000,000 (nor with 100,000);
+        20,000,000, but not with 1,000,000 (nor with 100,000);
       - "1" and "quad" at k = 0.1 h/Mpc with epsrel = 1e-6, and the
         equilateral triangle of k = 0.1 h/Mpc with epsrel = 1e-5, reach no
         error before their limit, which 300,000 and 600,000 raise above
@@ -695,18 +704,18 @@ def test_default_number_of_samples():
     k = np.log([0.3])
 
     def two_loops(**options):
-        return cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, "2", epsrel=1.0e-3, device="cpu",
-                           **options)
+        return cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, "2", epsrel=1.0e-3, epsabs=0.0,
+                           device="cpu", **options)
 
     default = two_loops()
-    assert np.array_equal(default, two_loops(n_calls=10000000))
+    assert np.array_equal(default, two_loops(n_calls=20000000))
     assert not np.array_equal(default, two_loops(n_calls=1000000))
 
     k = np.log([0.1])
     for term in ("1", "quad"):
         def one_loop(**options):
-            return cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, term, epsrel=1.0e-6, device="cpu",
-                               **options)
+            return cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, term, epsrel=1.0e-6, epsabs=0.0,
+                               device="cpu", **options)
 
         default = one_loop()
         assert np.array_equal(default, one_loop(n_calls=100000)), term
@@ -714,11 +723,51 @@ def test_default_number_of_samples():
 
     def bispectrum(**options):
         return cudeft.b_mmm(k, k, [2.0*np.pi/3.0], LOG_P, LOG_K, CUTOFF, "1",
-                            epsrel=1.0e-5, device="cpu", **options)
+                            epsrel=1.0e-5, epsabs=0.0, device="cpu", **options)
 
     default = bispectrum()
     assert np.array_equal(default, bispectrum(n_calls=100000))
     assert not np.array_equal(default, bispectrum(n_calls=600000))
+
+
+def test_defaults_are_the_chosen_settings():
+    """The default accuracy is the choice of tests/settings/mcmc_settings.py.
+
+    That program tests candidates on many cosmologies and writes its choice
+    to candidates.txt, the rows whose last column is 1. The defaults of p_mm
+    and b_mmm must be the numbers of these rows. The test fails if a default
+    changes without a new run of the program.
+    """
+    chosen = {}
+    with open(CANDIDATES) as file:
+        for line in file:
+            fields = line.split()
+            if fields[0] in ("p_mm", "b_mmm") and "1" == fields[-1]:
+                chosen[fields[0]] = (float(fields[1]), float(fields[2]), int(fields[3]))
+
+    p_mm = inspect.signature(cudeft.p_mm).parameters
+    assert None is p_mm["n_calls"].default
+    assert chosen["p_mm"] == (p_mm["epsrel"].default, p_mm["epsabs"].default,
+                              cudeft._N_CALLS_2LOOP)
+    b_mmm = inspect.signature(cudeft.b_mmm).parameters
+    assert chosen["b_mmm"] == (b_mmm["epsrel"].default, b_mmm["epsabs"].default,
+                               b_mmm["n_calls"].default)
+
+
+def test_default_accuracy_at_a_zero(capfd):
+    """A call with the defaults reaches its error where two loops vanish.
+
+    The two-loop term of smooth_spectrum() crosses zero near K_ZERO. There a
+    relative error is out of reach, and the default epsabs decides. The call
+    must write nothing on stderr. The same call with epsabs = 1e-12, which
+    leaves only the relative error, must warn about the integral.
+    """
+    k = np.log([K_ZERO])
+    value = cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, device="cpu")
+    assert "" == capfd.readouterr().err
+    assert np.abs(value[0]) < 0.01*linear(K_ZERO), value
+    cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, epsabs=1.0e-12, n_calls=1000000, device="cpu")
+    assert "1 of 1 integrals" in capfd.readouterr().err
 
 
 @needs_gpu
@@ -732,6 +781,6 @@ def test_squeezed_triangle_on_the_gpu():
     use the same samples.
     """
     triangle = (np.log([0.1]), np.log([1.0e-3]), [2.0], LOG_P, LOG_K, CUTOFF, "1")
-    gpu = cudeft.b_mmm(*triangle, device="gpu")
-    cpu = cudeft.b_mmm(*triangle, device="cpu")
+    gpu = cudeft.b_mmm(*triangle, epsabs=0.0, device="gpu")
+    cpu = cudeft.b_mmm(*triangle, epsabs=0.0, device="cpu")
     np.testing.assert_allclose(gpu, cpu, rtol=2.0e-3)

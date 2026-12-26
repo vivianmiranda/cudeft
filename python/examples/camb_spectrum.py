@@ -109,6 +109,8 @@ def matter_spectra(
     kmax=10.0,     # maximum wavenumber of the linear grid [h/Mpc]
     nk_grid=1200,  # number of evenly spaced ln(k) rows
     k_growth=5.0e-3,  # wavenumber of D(z) [h/Mpc]
+    accuracy_boost=1.5,  # density of CAMB's time steps and k samples
+    k_per_logint=50,     # samples in k of the transfer functions per ln k
 ):
     """Compute P_lin(k, z), HMCode2020 P(k, z) and D(z) in one run of CAMB.
 
@@ -138,6 +140,11 @@ def matter_spectra(
       kmax      = last wavenumber of the grid [h/Mpc].
       nk_grid   = number of rows of the grid, evenly spaced in ln k.
       k_growth  = wavenumber at which D(z) is measured [h/Mpc].
+      accuracy_boost = CAMB's AccuracyBoost, see step 2 below.
+      k_per_logint   = CAMB's k_per_logint, see step 2 below. The defaults of
+                       both are the choice of tests/settings/mcmc_settings.py:
+                       the error of CAMB changes P(k) with its loops by less
+                       than 0.1%.
 
     Returns:
       dictionary with the entries
@@ -212,7 +219,9 @@ def matter_spectra(
     #   - accuracy: AccuracyBoost multiplies the density of CAMB's time steps
     #     and of its samples in k, lAccuracyBoost the number of multipoles
     #     that CAMB keeps for the photons and the neutrinos. The value 1 is
-    #     CAMB's standard accuracy;
+    #     CAMB's standard accuracy. A small error of P_lin(k) grows in the
+    #     loops, which contain products of two and three spectra, so
+    #     AccuracyBoost is higher here;
     #   - WantCls=False: no angular spectra of the microwave background.
     settings = camb.set_params(
         H0=H0,
@@ -229,7 +238,7 @@ def matter_spectra(
         As=1.0e-9 * As_1e9,
         ns=ns,
         halofit_version="mead2020",
-        AccuracyBoost=1.0,
+        AccuracyBoost=accuracy_boost,
         lAccuracyBoost=1.0,
         WantCls=False,
     )
@@ -245,13 +254,17 @@ def matter_spectra(
     #     h/Mpc): kmax*h converts the last row of the grid, and the factor
     #     1.1 adds a margin. It is at least 10/Mpc, which is 14.9 h/Mpc for
     #     the default h = 0.67;
-    #   - k_per_logint = 50 samples in k per unit of ln k, evenly spaced.
-    #     CAMB's own choice, 0, is an irregular and sparser sampling;
+    #   - k_per_logint samples in k per unit of ln k, evenly spaced. The
+    #     baryon acoustic oscillations have a period of about 0.06 h/Mpc in
+    #     k, which is only 0.24 in ln k at 0.25 h/Mpc. With 10 samples per
+    #     unit, 2 or 3 fall in one period there, and the spline between them
+    #     misses the wiggles. The value 0 is CAMB's own choice, an irregular
+    #     and sparser sampling;
     #   - silent = True turns off CAMB's messages about these settings.
     settings.set_matter_power(
         redshifts=z_camb,
         kmax=max(10.0, kmax * h * 1.1),
-        k_per_logint=50,
+        k_per_logint=k_per_logint,
         silent=True,
     )
     # NonLinear_both applies the nonlinear model to the matter spectrum and

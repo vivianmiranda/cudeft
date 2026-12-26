@@ -195,12 +195,17 @@ __version__ = "0.2.0"
 # The numbers of the terms, CUDEFT_PMM_* and CUDEFT_BISPEC_* of source/structs.h
 _PMM_TERMS = {"1": 1, "2": 2, "quad": 3}
 
-# The default n_calls of p_mm for each term. Two loops need many more samples
-# than one loop for the same error: with 100000, several wavenumbers of the
-# main example reach the largest number of samples before their allowed
-# error. b_mmm has the default 100000 in its signature.
+# The default accuracy is meant for an MCMC. tests/settings/mcmc_settings.py
+# chooses it: with epsrel, epsabs and n_calls at their defaults, the error of
+# the power spectrum and of the bispectrum is below 0.1%, and no integral
+# stops at the largest number of samples, at 100 cosmologies of the 95% region
+# of a forecast of LSST Y1 (README.md, section How the default accuracy was
+# chosen). epsrel, epsabs and the n_calls of b_mmm stand in the signatures.
+#
+# The default n_calls of p_mm depends on the term. Two loops need many more
+# samples than one loop for the same error.
 _N_CALLS_1LOOP = 100000     # "1" and "quad"
-_N_CALLS_2LOOP = 10000000   # "2"
+_N_CALLS_2LOOP = 20000000   # "2"
 _BISPEC_TERMS = {"0": 0, "1": 1, "soundspeed": 2, "quad1": 3, "quad2": 4, "quad3": 5}
 
 
@@ -352,7 +357,7 @@ def p_mm(
     lambda_: float = 10.0,       # cutoff: largest loop momentum [h/Mpc]
     term: str = "2",             # "1", "2" or "quad"
     epsrel: float = 1e-3,        # allowed relative error
-    epsabs: float = 1e-12,       # allowed absolute error
+    epsabs: float = 5e-4,        # allowed absolute error
     epsabs_scale: bool = True,   # True: epsabs in units of P_lin(k)
     n_calls: int | None = None,  # sets the largest number of samples
     device: str = "auto",        # "auto", "cpu" or "gpu"
@@ -390,7 +395,7 @@ def p_mm(
     momenta: up to 64 wavenumbers whose k differ by at most a factor 4 form
     a bucket, and one evaluation of the kernels serves every k of the bucket
     (source/README.md, section Buckets of wavenumbers). One call with many
-    wavenumbers is therefore much faster than many calls.
+    close wavenumbers is therefore faster than many calls.
 
     The accuracy. The number of samples grows in rounds until the error of
     every integral is below its allowed error
@@ -404,9 +409,16 @@ def p_mm(
     is the larger of n_calls*64 and 16,777,216 for "1" and "quad", and the
     larger of n_calls*32 and 1,048,576 for "2" (cudeft_make_rounds of
     source/batch.c). With the default n_calls, these are 16,777,216 samples
-    for "1" and "quad" and 320 million for "2". An integral that reaches the
+    for "1" and "quad" and 640 million for "2". An integral that reaches the
     limit returns the value it has, and one line on stderr counts such
     integrals of the call.
+
+    The defaults of epsrel, epsabs and n_calls are those of an MCMC: they
+    keep the error of P(k) below 0.1% at the cosmologies that a chain of
+    LSST Y1 explores (README.md, section How the default accuracy was
+    chosen). The absolute error matters near a zero of a term. The two-loop
+    term crosses zero near 0.5 h/Mpc at redshift 0, and there a relative
+    error alone is out of reach.
 
     Arguments:
       logk_eval    = ln k of the results, k in h/Mpc: a 1D array or a list,
@@ -429,7 +441,7 @@ def p_mm(
                      epsabs is in (Mpc/h)^3.
       n_calls      = sets the largest number of samples, see above. At least
                      1, and at most the largest C int, 2^31 - 1. None, the
-                     default, takes 10,000,000 for "2" and 100,000 for "1"
+                     default, takes 20,000,000 for "2" and 100,000 for "1"
                      and "quad". A number is used as given.
       device       = "auto": the GPU if has_gpu() is True, else the
                      processor. "cpu": the processor. "gpu": the GPU, an
@@ -508,8 +520,8 @@ def b_mmm(
     log_klin,                    # ln k of the rows, evenly spaced [nrows]
     lambda_: float = 10.0,       # cutoff: largest loop momentum [h/Mpc]
     term: str = "1",             # "0", "1", "soundspeed", "quad1" ... "quad3"
-    epsrel: float = 1e-3,        # allowed relative error
-    epsabs: float = 1e-12,       # allowed absolute error
+    epsrel: float = 5e-4,        # allowed relative error
+    epsabs: float = 5e-4,        # allowed absolute error
     epsabs_scale: bool = True,   # True: epsabs in units of |B_tree|
     n_calls: int = 100000,       # sets the largest number of samples
     device: str = "auto",        # "auto", "cpu" or "gpu"
@@ -564,7 +576,8 @@ def b_mmm(
     where B_tree is the term "0" of the triangle. The limit of samples,
     summed over the 16 replicates, is the larger of n_calls*64 and
     33,554,432. A triangle that reaches it returns the value it has, and
-    one line on stderr counts such triangles of the call.
+    one line on stderr counts such triangles of the call. The defaults are
+    those of an MCMC, as in p_mm.
 
     Arguments:
       logk1_eval    = ln k1, k1 in h/Mpc: a 1D array or a list [ntri]. An

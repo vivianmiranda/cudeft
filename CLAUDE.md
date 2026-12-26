@@ -19,6 +19,7 @@ source/interface.cpp   pybind11 module; loops_wrapper.cpp converts Armadillo arr
 python/cudeft/         __init__.py: p_mm, b_mmm, has_gpu, set_log_level_debug
 python/examples/       matter_power.py (the main example) and camb_spectrum.py
 tests/                 pytest; tests/data holds the reference values and the values at fixed samples
+tests/settings/        mcmc_settings.py chooses the default accuracy (that of an MCMC); its results and figures
 ```
 
 ## Rules

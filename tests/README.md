@@ -2,7 +2,8 @@
 
 The folder `tests/` holds the tests of the installed package `cudeft`. The
 file [test_cudeft.py](test_cudeft.py) contains the tests. The folder
-`tests/data/` holds the reference values that some of them read.
+`tests/data/` holds the reference values that some of them read, and
+`tests/settings/` the program that chose the default accuracy.
 
 The main README runs the tests once after the installation, in the section
 [Checking the installation](../README.md#check). This page explains how to run
@@ -29,6 +30,7 @@ the Python statement `assert` stops the function with an `AssertionError`.
     1. [The linear spectrum smooth_spectrum](#spectrum)
     2. [The reference values reference.txt](#reference)
     3. [The values of fixed samples fixed_samples.txt](#fixed_samples)
+    4. [The choice of the default accuracy](#settings)
 
 ### Common questions raised by developers
 
@@ -61,7 +63,7 @@ once therefore passes in every run on that installation.
 Table 1 lists the tests in the order of the file. Some tests have several
 **cases**: the line `@pytest.mark.parametrize` above such a test gives a list
 of arguments, and pytest runs the test once for each entry. pytest counts each
-case as one test, so the file has 50 tests.
+case as one test, so the file has 52 tests.
 
 **Table 1.** The tests of `test_cudeft.py`.
 
@@ -83,6 +85,8 @@ case as one test, so the file has 50 tests.
 | `test_compiled_module_checks_the_lengths` | [Arguments](#arguments) | 1 | the text of the message |
 | `test_warning_above_the_allowed_error` | [Arguments](#arguments) | 1 | the text of stderr |
 | `test_default_number_of_samples` | [Arguments](#arguments) | 1 | every digit |
+| `test_defaults_are_the_chosen_settings` | [Arguments](#arguments) | 1 | the numbers of `candidates.txt` |
+| `test_default_accuracy_at_a_zero` | [Arguments](#arguments) | 1 | the text of stderr |
 | `test_squeezed_triangle_on_the_gpu` | [The GPU](#gpu) | 1 | relative $`2 \times 10^{-3}`$ to the processor |
 
 The test file also contains the functions that the tests share:
@@ -129,8 +133,8 @@ python -m pytest tests
 While the tests run, pytest prints one character for each test: a dot for a
 test that passes, `s` for a skipped test and `F` for a test that fails. The
 last line counts the results and gives the time of the run, between lines of
-`=` signs, such as `45 passed, 5 skipped in 5.19s` on the 24 cores of an Intel
-Xeon 6527P without a GPU, with `OMP_NUM_THREADS=24`. No test may fail. The
+`=` signs, such as `47 passed, 5 skipped in 5.17s` on the 64 cores of an Intel
+Xeon Platinum 8592+ without a GPU, with `OMP_NUM_THREADS=64`. No test may fail. The
 words of the last line mean:
 
 - `passed`: every `assert` of the test holds;
@@ -200,9 +204,8 @@ below its allowed error,
 ```
 
 for `p_mm` with `epsabs_scale=True`. The arguments `epsrel` and `epsabs` set
-$`\epsilon_\mathrm{rel}`$ and $`\epsilon_\mathrm{abs}`$. The default
-`epsabs=1e-12` is far below every relative limit of the tests, so `epsrel`
-decides. The error comes from 16 sets of samples, the **replicates**: each
+$`\epsilon_\mathrm{rel}`$ and $`\epsilon_\mathrm{abs}`$. The tests that
+compare values set `epsabs=0`, so `epsrel` decides. The error comes from 16 sets of samples, the **replicates**: each
 gives one estimate of the integral, and the scatter of the 16 estimates gives
 the error ([source/README.md](../source/README.md#errors), section Replicates
 and errors).
@@ -511,12 +514,12 @@ Results that must agree in every bit.
 
 **`test_default_number_of_samples`** (1 case)
 
-- What it proves: a call without `n_calls` takes 10,000,000 for the term
+- What it proves: a call without `n_calls` takes 20,000,000 for the term
   `"2"` of `p_mm`, and 100,000 for `"1"`, `"quad"` and `b_mmm`; a given
   `n_calls` is used as given.
-- How: each call asks for an error that the largest number of samples
-  decides. Without `n_calls`, `"2"` at $`k = 0.3`$ h/Mpc with `epsrel=1e-3`
-  must give the bits of `n_calls=10000000` and other bits than
+- How: each call sets `epsabs=0` and asks for an error that the largest number
+  of samples decides. Without `n_calls`, `"2"` at $`k = 0.3`$ h/Mpc with
+  `epsrel=1e-3` must give the bits of `n_calls=20000000` and other bits than
   `n_calls=1000000`, which stops it before its error. `"1"` and `"quad"` at
   $`k = 0.1`$ h/Mpc with `epsrel=1e-6`, and the equilateral triangle of
   $`k = 0.1`$ h/Mpc with `epsrel=1e-5`, must give the bits of
@@ -525,6 +528,27 @@ Results that must agree in every bit.
 - A failure means: a default of `n_calls` changed, or the given `n_calls` is
   not used (`_N_CALLS_1LOOP`, `_N_CALLS_2LOOP` and `p_mm` in
   `python/cudeft/__init__.py`, the signature of `b_mmm`).
+
+**`test_defaults_are_the_chosen_settings`** (1 case)
+
+- What it proves: the default `epsrel`, `epsabs` and `n_calls` of `p_mm` and
+  `b_mmm` are those that
+  [settings/mcmc_settings.py](settings/mcmc_settings.py) chose
+  ([The choice of the default accuracy](#settings)).
+- How: it reads the chosen rows of
+  [settings/candidates.txt](settings/candidates.txt), whose last column is 1,
+  and compares them with the signatures of the two functions.
+- A failure means: a default changed without a new run of the program.
+
+**`test_default_accuracy_at_a_zero`** (1 case)
+
+- What it proves: a call with the defaults reaches its allowed error also
+  where the two-loop term vanishes, here at $`k = 0.5672`$ h/Mpc. A relative
+  error alone is out of reach there, and the default `epsabs` decides.
+- How: the call must write nothing to stderr, and the value must be small,
+  below $`0.01\, P_\mathrm{lin}(k)`$. The same call with `epsabs=1e-12` and
+  `n_calls=1000000` must warn, which shows that the point is a hard one.
+- A failure means: `epsabs` is too small or is not used.
 
 ## The GPU <a name="gpu"></a>
 
@@ -653,6 +677,25 @@ the code on the same samples.
 | `p_mm` | `"2"` | $`k`$ = 0.01, 0.015, 0.02, 0.025, 0.03 h/Mpc (64 bits) and 0.05, 0.06, 0.07, 0.08, 0.1, 0.12, 0.14, 0.16, 0.19 h/Mpc (mixed) | 32,768 |
 | `b_mmm` | `"1"` | (0.12, 0.15, 1.8 rad) | 524,291 |
 
+## The choice of the default accuracy <a name="settings"></a>
+
+pytest does not run the files of `tests/settings/`. They choose the default
+`epsrel`, `epsabs` and `n_calls` of `p_mm` and `b_mmm`, and the settings of CAMB
+in the examples. The section
+[How the default accuracy was chosen](../README.md#default_accuracy) of the main
+README explains the choice.
+
+- [mcmc_settings.py](settings/mcmc_settings.py) draws the cosmologies, computes
+  every candidate and its reference, and makes the choice. It needs CAMB and
+  an NVIDIA GPU.
+- [fisher_lsst_y1.txt](settings/fisher_lsst_y1.txt) is its input: the forecast of
+  LSST Y1 that defines the cosmologies.
+- [candidates.txt](settings/candidates.txt) and [points.txt](settings/points.txt)
+  are its results. `test_defaults_are_the_chosen_settings` reads the first one.
+- [plot_mcmc_settings.py](settings/plot_mcmc_settings.py) draws the three figures
+  `mcmc_region.png`, `mcmc_choice.png` and `mcmc_accuracy.png` from the
+  results. It needs neither CAMB nor a GPU.
+
 # Appendices about failures <a name="appendix_failures"></a>
 
 ## :interrobang: FAQ: Can a test fail by chance? <a name="chance"></a>
@@ -699,7 +742,7 @@ from tests.test_cudeft import CUTOFF, LOG_K, LOG_P, reference_cases
 term = "2"
 rows = reference_cases()[("p_mm", term)]
 k = np.log([float(row[0]) for row in rows])
-value = cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, term, epsrel=2.0e-4,
+value = cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, term, epsrel=2.0e-4, epsabs=0.0,
                     n_calls=10000000, device="cpu")
 expected = np.array([row[3] for row in rows])
 print((value - expected)/np.abs(expected))  # relative distance of each row
@@ -751,6 +794,8 @@ python -m pytest tests/test_cudeft.py::test_bispectrum_at_tree_level -l
 | `test_compiled_module_checks_the_lengths` | `check_length` of `source/loops_wrapper.cpp` |
 | `test_warning_above_the_allowed_error` | the count of the integrals above their allowed error, or `cudeft_warn_missed` of `source/batch.c` |
 | `test_default_number_of_samples` | a default of `n_calls` in `python/cudeft/__init__.py`, or a given `n_calls` that is not used |
+| `test_defaults_are_the_chosen_settings` | a default of the accuracy in `python/cudeft/__init__.py`, without a new run of `settings/mcmc_settings.py` |
+| `test_default_accuracy_at_a_zero` | the default `epsabs` of `p_mm`, or the allowed error in `source/batch.c` |
 | `test_squeezed_triangle_on_the_gpu` | the limits of the hard samples of the bispectrum (`HARD_*` of `source/cuda/structs_cuda.h`) |
 
 ## :interrobang: FAQ: Why does pytest skip five tests? <a name="skipped"></a>
@@ -760,7 +805,7 @@ The four cases of `test_reference_values_on_the_gpu` and
 `True`. It needs two things: the package was
 installed with `CUDEFT_GPU=ON`, and CUDA finds a GPU when pytest starts.
 Otherwise pytest skips the five tests with the reason `no GPU`, and the last
-line counts `45 passed, 5 skipped`.
+line counts `47 passed, 5 skipped`.
 
 Without CAMB, and on a Mac, pytest also skips the two cases of
 `test_bound_threads_next_to_camb`.

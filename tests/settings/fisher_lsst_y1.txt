@@ -1,0 +1,24 @@
+# The forecast of LSST Y1 that defines the cosmologies of mcmc_settings.py.
+#
+# The data are the 3x2pt of LSST Y1: the two-point functions of cosmic shear,
+# of galaxy-galaxy lensing and of galaxy clustering. The model is flat
+# LambdaCDM with one massive neutrino of 0.06 eV. The posterior is a Gaussian,
+# from the Fisher matrix of 27 parameters: the 5 below and 22 nuisance
+# parameters (galaxy bias, intrinsic alignments, redshift errors and shear
+# calibration). The covariance below is the block of the 5 parameters in the
+# inverse of the Fisher matrix, so the 22 others are marginalized.
+#
+# Rows, one for each parameter, in the order As_1e9, ns, H0, omegab, omegam:
+#   name    As_1e9 = 10^9 A_s, ns, H0 [km/s/Mpc], omegab = Omega_b,
+#           omegam = Omega_m
+#   center  the value of the parameter at the center of the forecast
+#   lower   the smallest value that the prior of the analysis allows
+#   upper   the largest value that the prior of the analysis allows
+#   C1..C5  the row of the covariance, in the units of the parameters
+#
+# name center lower upper C1 C2 C3 C4 C5
+As_1e9 2.1     1     3.5    6.317171954046e-02 8.378708514472e-03 -1.517420874361e+00 -1.057913927005e-03 4.128252381871e-04
+ns     0.96605 0.89  1.04   8.378708514472e-03 1.235063891581e-03 -2.042058919344e-01 -1.315257034655e-04 6.459404214027e-05
+H0     67.32   55    85     -1.517420874361e+00 -2.042058919344e-01 4.128317702041e+01 2.999971182661e-02 -2.325326719284e-02
+omegab 0.04    0.03  0.07   -1.057913927005e-03 -1.315257034655e-04 2.999971182661e-02 3.050649543725e-05 -7.687289953119e-06
+omegam 0.3     0.2   0.475  4.128252381871e-04 6.459404214027e-05 -2.325326719284e-02 -7.687289953119e-06 5.899697032382e-05

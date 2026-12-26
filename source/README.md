@@ -870,7 +870,7 @@ as many.
 
 The cap is $`n_\mathrm{calls}`$ times 64, 64 or 32, divided by the 16 replicates,
 but at least the number in the table. The default `n_calls` of `p_mm` is
-10,000,000 at two loops, so the cap is 20,000,000 points per replicate, and
+20,000,000 at two loops, so the cap is 40,000,000 points per replicate, and
 100,000 at one loop and for quad, below the least cap.
 
 ## The importance grid <a name="grid"></a>

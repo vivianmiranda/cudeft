@@ -119,8 +119,8 @@ export OMP_NUM_THREADS=24
 The program prints the growth factors, the time of each term, and its last
 line, `The figure is in matter_power.png`. It leaves the tables in the folder
 `matter_boost_tables` and the figure in this folder. The option `--no-plot`
-skips the figure. The three loop terms take 0.4 seconds on an NVIDIA RTX 3090
-and 1.7 seconds on the 24 cores of an Intel Xeon 6527P
+skips the figure. The three loop terms take 0.13 seconds on an NVIDIA H200
+and 0.7 seconds on the 64 cores of an Intel Xeon Platinum 8592+
 ([The times](../../README.md#times) of the main README). The two-loop term
 takes almost all of this time.
 
@@ -153,13 +153,6 @@ K_MIN = 0.005                     # smallest output wavenumber [h/Mpc]
 K_MAX = 0.5                       # largest output wavenumber [h/Mpc]
 POINTS_PER_DECADE = 15            # 2.0 decades * 15 + 1 = 31 wavenumbers
 LAMBDA_CUTOFF = 10.0              # UV cutoff Lambda [h/Mpc]
-EPSREL = 1.0e-3                   # 0.1% relative accuracy
-EPSABS_1LOOP = 1.0e-12            # "1" and "quad": far below EPSREL times
-                                  # every value, so EPSREL decides
-EPSABS_2LOOP = 2.0e-4             # "2": the error 2e-4 P_lin(k) is allowed
-NCALLS_1LOOP = 100000             # "1" and "quad": below the least limit,
-                                  # 16,777,216 samples, which then applies
-NCALLS_2LOOP = 10000000           # "2": at most 320 million samples
 OUTPUT_FOLDER = "matter_boost_tables"
 ```
 
@@ -167,32 +160,21 @@ OUTPUT_FOLDER = "matter_boost_tables"
   $`z = 0`$, and rescaled ([The rescaling and the tables](#tables)).
 - The cutoff $`\Lambda`$ is the largest loop momentum. The loops depend on
   it, and the counterterms absorb this dependence.
-- An integral $`I`$ is finished when its error is below the larger of
-  $`\epsilon_\mathrm{rel} \lvert I \rvert`$, with $`\epsilon_\mathrm{rel}`$ =
-  `EPSREL`, and `epsabs` times $`P_\mathrm{lin}(k)`$. The error comes from 16
+- The accuracy is not among the settings: the example uses the defaults of
+  `p_mm`. An integral $`I`$ is finished when its error is below the larger of
+  $`10^{-3} \lvert I \rvert`$ (`epsrel`) and
+  $`5 \times 10^{-4} P_\mathrm{lin}(k)`$ (`epsabs`). The error comes from 16
   independent estimates of the integral, the replicates
   ([source/README.md](../../source/README.md#errors), section Replicates and
   errors).
-- For one loop and quad, `EPSABS_1LOOP` = $`10^{-12}`$ is far below
-  `EPSREL` times every value, so the relative error decides.
-- For two loops, `EPSABS_2LOOP` = $`2 \times 10^{-4}`$ allows each value the
-  error $`2 \times 10^{-4} P_\mathrm{lin}(k)`$: 0.02% of the boost. Near
-  $`k = 0.5`$ h/Mpc, $`P_\mathrm{2loop}`$ crosses zero, and 0.1% of its value
-  is out of reach. The absolute error decides where
-  $`\lvert P_\mathrm{2loop} \rvert < 0.2\, P_\mathrm{lin}`$: below about
-  0.2 h/Mpc, where the two-loop term is small, and at 0.5 h/Mpc. There the
-  column `P_2loop` of the tables has a larger relative error than 0.1%, but
-  the boost keeps an error of at most 0.02% from the two-loop term. With
-  $`10^{-4}`$, the value at $`k = 0.5`$ h/Mpc reaches the largest number of
-  samples first.
-- `n_calls` sets the cap of the number of samples. Summed over the 16
-  replicates, it is the larger of $`64\, n_\mathrm{calls}`$ and 16,777,216 at
-  one loop, and the larger of $`32\, n_\mathrm{calls}`$ and 1,048,576 at two
-  loops. `NCALLS_1LOOP` and `NCALLS_2LOOP` are the defaults of `p_mm`, which
-  the example writes out. An integral that reaches the limit returns the value
-  it has, and one line on the standard error stream counts such integrals. With these
-  settings, every integral of the example reaches its allowed error within
-  the cap, on the processor and on the GPU, and the line does not appear.
+- The absolute limit decides where a term is smaller than half of
+  $`P_\mathrm{lin}`$. For two loops this includes $`k = 0.5`$ h/Mpc, where
+  $`P_\mathrm{2loop}`$ crosses zero and 0.1% of its value is out of reach.
+  There the column `P_2loop` of the tables has a larger relative error than
+  0.1%, but the boost does not.
+- These defaults come from a test on 100 cosmologies
+  ([How the default accuracy was chosen](../../README.md#default_accuracy) of
+  the main README).
 
 ## The wavenumbers <a name="wavenumbers"></a>
 
@@ -254,23 +236,14 @@ $`\mathbf{k} - \mathbf{q}_1 - \mathbf{q}_2`$.
 
 ```python
 # --- 4. EFT LOOP TERMS AT z = 0 (EVALUATED ONCE) ---
-terms = (
-    ("1", NCALLS_1LOOP, EPSABS_1LOOP),
-    ("quad", NCALLS_1LOOP, EPSABS_1LOOP),
-    ("2", NCALLS_2LOOP, EPSABS_2LOOP),
-)
 P0_loop = {}
-for term, ncalls, epsabs in terms:
+for term in ("1", "quad", "2"):
     P0_loop[term] = cudeft.p_mm(
         logk_eval,
         log_plin_z0,
         log_klin,
         LAMBDA_CUTOFF,
         term,
-        epsrel=EPSREL,
-        epsabs=epsabs,
-        epsabs_scale=True,
-        n_calls=ncalls,
         device=args.device,
     )
 ```
@@ -288,9 +261,8 @@ timing. The arguments:
   term $`P_{15} + P_{24} + P_{33a} + P_{33b}`$
   ([source/README.md](../../source/README.md#one_loop), sections The power
   spectrum at one loop and The power spectrum at two loops);
-- `epsabs=epsabs` with `epsabs_scale=True` allows the error `epsabs` times
-  $`P_\mathrm{lin}(k)`$: `EPSABS_1LOOP` for one loop and quad, `EPSABS_2LOOP`
-  for two loops ([The settings](#settings));
+- `epsrel`, `epsabs` and `n_calls` are missing, so `p_mm` takes its defaults
+  ([The settings](#settings));
 - `device=args.device` passes the option of the command line.
 
 `P0_loop[term]` is an array of 31 numbers in (Mpc/h)³: the term at each
@@ -414,6 +386,13 @@ helium fraction keeps the default of CAMB, which computes it from the baryon
 density. The docstring of the file explains the grid of wavenumbers: why it
 is evenly spaced in $`\ln k`$, and why it covers $`10^{-4}`$ to 10 h/Mpc.
 
+Two settings decide the accuracy of CAMB: `AccuracyBoost=1.5` and
+`k_per_logint=50`, the number of wavenumbers per unit of $`\ln k`$. The loops
+contain products of two and three linear spectra, so an error of CAMB grows in
+them. The test of the default accuracy also chose these two settings
+([How the default accuracy was chosen](../../README.md#default_accuracy) of the
+main README).
+
 Run on its own, the file draws the linear and the nonlinear spectrum at
 redshift 0 into `camb_spectrum.png`.
 
@@ -438,9 +417,10 @@ D = spectra["D"][0]
 # The wavenumbers of the results [h/Mpc], as ln k
 logk = np.log(np.geomspace(0.01, 0.3, 20))
 
-# One call for each term, at z = 0, with the cutoff 10 h/Mpc
-P_1loop = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "1", epsrel=1.0e-3)
-P_2loop = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2", epsrel=1.0e-3)
+# One call for each term, at z = 0, with the cutoff 10 h/Mpc and the
+# default accuracy, that of an MCMC
+P_1loop = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "1")
+P_2loop = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2")
 
 # The loops at z = 0.5 [(Mpc/h)^3]
 print(D**4*P_1loop[:3] + D**6*P_2loop[:3])
