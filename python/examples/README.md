@@ -55,8 +55,8 @@ The folder holds two files and one survey subfolder:
 - [roman_eft/](roman_eft/README.md), a standalone Roman real-space cosmic-shear
   two-loop EFT PCA forecast using `cudeft` and the pip interface of
   `cosmolike-core` (reproducing Figs. 5 and 7 of
-  [arXiv:2603.13031](https://arxiv.org/abs/2603.13031) with Eq. 86 Fisher FoM
-  convergence checks).
+  [arXiv:2603.13031](https://arxiv.org/abs/2603.13031) with Fisher FoM
+  numerical convergence checks).
 
 Python finds `camb_spectrum.py` next to `matter_power.py`. Run the program in
 this folder all the same: it writes its tables and its figure into the working

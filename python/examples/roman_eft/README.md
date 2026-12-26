@@ -10,20 +10,18 @@ The scripts construct a smooth nine-node cubic B-spline counterterm basis in
 redshift, project it onto data-driven principal components (PCs) per
 $`(\alpha, k_{\mathrm{UV}})`$ scale cut, calibrate conservative simulation-based
 priors from the 11 hydrodynamical feedback tables compiled into
-`cosmolike-core`, verify Fisher figure-of-merit (FoM) convergence using Eq. (86)
-and Table 16 of the Fisher machinery notes, and reproduce Fig. 5 (UV–IR angular
-scale cuts) and Fig. 7 (Roman cosmic-shear $`\chi^2(k_{\mathrm{UV}})`$ across
-Dark Matter, BAHAMAS, and OWLS-AGN).
+`cosmolike-core`, verify numerical convergence of the Fisher figure of merit
+(FoM), and reproduce Fig. 5 (UV–IR angular scale cuts) and Fig. 7 (Roman
+cosmic-shear $`\chi^2(k_{\mathrm{UV}})`$ across Dark Matter, BAHAMAS, and
+OWLS-AGN).
 
 # Table of contents
 1. [Overview](#overview)
 2. [Prerequisites and standalone pip setup](#install)
 3. [Running the scripts](#run)
-4. [Fisher FoM convergence exercise (Eq. 86 and Table 16)](#fom_exercise)
-    1. [The Eq. (86) noise budget](#eq86_formula)
-    2. [Roman accuracy ladder and step-size stability](#fom_ladder)
-    3. [Per-column Table 16 breakdown](#table16_columns)
-    4. [Verification on the EFT Fisher matrices](#eft_eq86)
+4. [Fisher FoM convergence test](#fom_exercise)
+    1. [Estimating derivative noise and FoM inflation](#fom_math)
+    2. [Accuracy settings, step sizes, and EFT Fisher stability](#fom_results)
 5. [UV–IR scale cuts (Fig. 5)](#fig5)
 6. [Two-loop EFT PCA, baryonic priors, and Roman chi-squared (Fig. 7)](#fig7)
     1. [Smooth B-spline counterterm basis and PCA](#pca_method)
@@ -44,8 +42,8 @@ NVIDIA RTX 3090 server (12 CPU threads + CUDA `sm_86`):
 
 ```text
 python/examples/roman_eft/
-├── roman_eft_common.py           # Roman Table I cosmology, analytic 8-bin n(z), 1080x1080 covariance, UV-IR cuts, Eq. (86) math
-├── fom_convergence_exercise.py   # Eq. (86) / Table 16 FoM stabilization across mcmc, fisher, 0.5x/2x steps, and refined_boost3
+├── roman_eft_common.py           # Roman Table I cosmology, analytic 8-bin n(z), 1080x1080 covariance, UV-IR cuts, FoM noise test
+├── fom_convergence_exercise.py   # Fisher FoM convergence across mcmc, fisher, 0.5x/2x steps, and refined_boost3
 ├── roman_eft_pca.py              # Full 1-loop & 2-loop EFT PCA, Fig. 5 scale cuts, Fig. 7 chi^2(k_UV), and S_8 bias tables
 └── figures/
     ├── roman_scalecuts.png       # Fig. 5 reproduction (UV-IR scale cuts for alpha = 0.01 and 0.05)
@@ -94,9 +92,9 @@ Open a terminal in `python/examples/roman_eft`. Set `OMP_WAIT_POLICY=PASSIVE`,
 `OPENBLAS_NUM_THREADS=1`, and `OMP_NUM_THREADS` equal to `--threads` (never
 larger than your physical core or container CPU quota).
 
-**Step :one:** Run the Eq. (86) / Table 16 Fisher FoM convergence exercise.
-This builds and caches the 1080×1080 Roman cosmic-shear covariance
-(`roman_shear_cov.npz`) and evaluates all five accuracy and step-size settings:
+**Step :one:** Run the Fisher FoM convergence test. This builds and caches the
+1080×1080 Roman cosmic-shear covariance (`roman_shear_cov.npz`) and evaluates
+all five accuracy and step-size settings:
 
 ```bash
 OMP_WAIT_POLICY=PASSIVE OMP_NUM_THREADS=12 OPENBLAS_NUM_THREADS=1 \
@@ -126,139 +124,119 @@ $`k_{\mathrm{UV}} \in [0.05, 0.70]\,h/\mathrm{Mpc}`$ in **398.9 s** and writes
 `roman_scalecuts.png`, `roman_chi2_kuv.png`, `roman_counterterms.png`, and
 `roman_eft_results.json`.
 
-# Fisher FoM convergence exercise (Eq. 86 and Table 16) <a name="fom_exercise"></a>
+# Fisher FoM convergence test <a name="fom_exercise"></a>
 
-## The Eq. (86) noise budget <a name="eq86_formula"></a>
+## Estimating derivative noise and FoM inflation <a name="fom_math"></a>
 
-Numerical noise in finite-difference Fisher derivatives acts like an artificial
-diagonal prior $`A = \mathrm{diag}(a_1, \dots, a_p)`$ added to the true Fisher
-matrix $`F`$, systematically inflating the reported Figure of Merit
-$`\mathrm{FoM} = [\det C_w]^{-1/2}`$ (where $`C_w`$ is the marginalized
-$`2\times 2`$ covariance of the target parameter pair $`w`$). Following Eq. (86)
-and Table 16 of the Fisher machinery notes (derived in the LSST Y1 × DESI
-forecast framework and adopted by `roman_real`), each five-point stencil column
-$`j`$ with step size $`\varepsilon_j`$ has fourth-difference whitened noise
+For a target parameter pair $`w`$ with marginalized $`2\times 2`$ covariance
+block $`C_w = (F^{-1})_{w,w}`$, the figure of merit is
+$`\mathrm{FoM} = [\det C_w]^{-1/2}`$. When the Jacobian columns
+$`\partial \boldsymbol{m} / \partial \theta_j`$ are evaluated with five-point
+central finite differences of step $`\varepsilon_j`$,
+
+```math
+\frac{\partial \boldsymbol{m}}{\partial \theta_j}
+\approx \frac{\boldsymbol{m}(-2\varepsilon_j) - 8\boldsymbol{m}(-\varepsilon_j) + 8\boldsymbol{m}(+\varepsilon_j) - \boldsymbol{m}(+2\varepsilon_j)}{12\,\varepsilon_j} ,
+\qquad (1)
+```
+
+numerical scatter in the solver adds random noise to each stencil evaluation.
+In expectation, independent noise of covariance-whitened amplitude
+$`\hat{\sigma}_j`$ adds a positive diagonal bias $`a_j`$ to the Fisher matrix
+($`F \to F + \mathrm{diag}(a)`$), which acts like a spurious Gaussian prior on
+parameter $`j`$ and artificially inflates the reported FoM.
+
+Because the fourth finite difference kills every smooth cubic polynomial while
+preserving random evaluation noise with variance factor
+$`1^2 + (-4)^2 + 6^2 + (-4)^2 + 1^2 = 70`$, we estimate $`\hat{\sigma}_j`$ and
+the resulting diagonal Fisher bias $`a_j`$ directly from the same five stencil
+points:
+
+```math
+\Delta^4 \boldsymbol{m}_j
+= \boldsymbol{m}(-2\varepsilon_j) - 4\boldsymbol{m}(-\varepsilon_j)
++ 6\boldsymbol{m}(0) - 4\boldsymbol{m}(+\varepsilon_j) + \boldsymbol{m}(+2\varepsilon_j) ,
+\qquad (2)
+```
 
 ```math
 \hat{\sigma}_j = \frac{\bigl\| L^{-1} \Delta^4 \boldsymbol{m}_j \bigr\|_2}{\sqrt{70}} ,
 \qquad
-a_j = \frac{130}{144} \left(\frac{\hat{\sigma}_j}{\varepsilon_j}\right)^2 ,
-\qquad (1)
+a_j = \frac{1^2 + (-8)^2 + 8^2 + (-1)^2}{12^2}\left(\frac{\hat{\sigma}_j}{\varepsilon_j}\right)^2
+    = \frac{130}{144}\left(\frac{\hat{\sigma}_j}{\varepsilon_j}\right)^2 ,
+\qquad (3)
 ```
 
-where $`\Sigma = L L^T`$ is the Cholesky factor of the data covariance and
-$`\Delta^4 \boldsymbol{m}_j = \boldsymbol{m}(-2\varepsilon_j) - 4\boldsymbol{m}(-\varepsilon_j) + 6\boldsymbol{m}(0) - 4\boldsymbol{m}(+\varepsilon_j) + \boldsymbol{m}(+2\varepsilon_j)`$.
+where $`\Sigma = L L^T`$ is the Cholesky factor of the data covariance.
 Analytic columns (here the 8 shear calibration biases $`m_i`$) have
-$`a_j = 0`$ identically. Collecting the first-order FoM inflation across all
-columns gives Eq. (86):
+$`a_j = 0`$ identically. Expanding $`\ln \mathrm{FoM}(F + \mathrm{diag}(a))`$
+to first order in $`a_j`$ gives the fractional FoM inflation as a sum of one
+nonnegative term per parameter column:
 
 ```math
 \delta \ln \mathrm{FoM}
 \approx \frac{1}{2} \sum_j R_j^2\, a_j\, \sigma_j^2 ,
 \qquad
 R_j^2 = \frac{(F^{-1})_{j,w}\, C_w^{-1}\, (F^{-1})_{w,j}}{\sigma_j^2} \in [0, 1] ,
-\qquad (2)
+\qquad (4)
 ```
 
 where $`\sigma_j^2 = (F^{-1})_{jj}`$ is the marginalized variance of parameter
 $`j`$ and $`R_j^2`$ is its squared multiple correlation with the target pair
-$`w`$ ($`R_j^2 = 1`$ for the target parameters themselves). A Fisher forecast
-passes the Eq. (86) convergence gate when
+$`w`$ ($`R_j^2 = 1`$ for the target parameters themselves). We require
+$`\sum_j R_j^2 a_j \sigma_j^2 < 10^{-2}`$ (keeping the predicted FoM inflation
+below $`0.5\%`$) and check that the first-order estimate matches the exact
+matrix ratio $`\mathrm{FoM}(F + \mathrm{diag}(a)) / \mathrm{FoM}(F)`$.
 
-```math
-\sum_j R_j^2\, a_j\, \sigma_j^2 < 10^{-2} ,
-\qquad (3)
-```
+## Accuracy settings, step sizes, and EFT Fisher stability <a name="fom_results"></a>
 
-checked alongside the exact nonlinear matrix ratio
-$`\mathrm{FoM}(F + \mathrm{diag}(a)) / \mathrm{FoM}(F)`$.
-
-## Roman accuracy ladder and step-size stability <a name="fom_ladder"></a>
-
-`cosmolike-core` ships the `roman_real` `tests/data_vector` Fisher controls as
-the named preset `settings="fisher"` (`accuracy_boost=2.0`,
-`integration_accuracy=1`, `nonlimber_accuracyboost=4.0`, all non-Limber early
-exits disabled with tolerance `0`, `CAMBAccuracyBoost=2.0`, `k_per_logint=50`,
-`kmax=15.0` 1/Mpc). `fom_convergence_exercise.py` runs five configurations on
-the full 1080-element Roman cosmic shear vector (`adopt_limber_ss=0`, FKEM
-non-Limber shear) with ~2–3% five-point steps
+`cosmolike-core` ships the `roman_real` Fisher controls as `settings="fisher"`
+(`accuracy_boost=2.0`, `integration_accuracy=1`, `nonlimber_accuracyboost=4.0`,
+all non-Limber early exits disabled with tolerance `0`, `CAMBAccuracyBoost=2.0`,
+`k_per_logint=50`, `kmax=15.0` 1/Mpc). `fom_convergence_exercise.py` tests five
+configurations on the full 1080-element Roman cosmic-shear vector
+(`adopt_limber_ss=0`, FKEM non-Limber shear) using ~2–3% five-point steps
 (`As_1e9=0.05`, `omegam=0.008`, `ns=0.015`, `H0=1.5`, `omegab=0.00125`,
 `w=0.03`, `wa=0.06`, `a1=0.05`, `eta1=0.05`, `dz=0.002`) for both the
-Table I $`\Lambda\mathrm{CDM}`$ target $`(\Omega_m, 10^9 A_s)`$ and the full
-$`w_0 w_a\mathrm{CDM}`$ dark-energy target $`(w_0, w_a)`$.
+Table I $`\Lambda\mathrm{CDM}`$ pair $`(\Omega_m, 10^9 A_s)`$ and the
+$`w_0 w_a\mathrm{CDM}`$ dark-energy pair $`(w_0, w_a)`$.
 
-**Table 1.** Roman cosmic-shear Eq. (86) FoM convergence exercise for the ΛCDM target (Ωm, 10⁹ As) (`fom_convergence_exercise.py`, 12 threads, FKEM shear). `Rel. diff` is measured against `refined_boost3` (`accuracy_boost=3.0`, `integration_accuracy=2`, `CAMBAccuracyBoost=2.5`, `CLAccuracyBoost=3.0`, `k_per_logint=75`, `kmax=22.5` 1/Mpc).
+**Table 1.** Roman cosmic-shear Fisher FoM convergence across accuracy settings and step sizes (`fom_convergence_exercise.py`, 12 threads, FKEM shear). `Rel. diff` is measured against `refined_boost3` (`accuracy_boost=3.0`, `integration_accuracy=2`, `CAMBAccuracyBoost=2.5`, `CLAccuracyBoost=3.0`, `k_per_logint=75`, `kmax=22.5` 1/Mpc).
 
-| Setting | Step | FoM(Ωm, As) | Σ R² a σ² | δ ln FoM | Exact ratio | Rel. diff | Gate |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| `mcmc` | `1.0` | `11166.89` | `1.43e-04` | `7.17e-05` | `1.000072` | `0.052%` | PASS |
-| **`fisher`** | **`1.0`** | **`11174.99`** | **`1.87e-04`** | **`9.34e-05`** | **`1.000093`** | **`0.021%`** | **PASS** |
-| `fisher_step_half` | `0.5` | `11176.51` | `5.11e-04` | `2.56e-04` | `1.000256` | `0.035%` | PASS |
-| `fisher_step_double` | `2.0` | `11176.42` | `4.90e-05` | `2.45e-05` | `1.000024` | `0.034%` | PASS |
-| `refined_boost3` | `1.0` | `11172.66` | `1.42e-04` | `7.10e-05` | `1.000071` | `0.000%` | PASS |
+| Setting | Step | FoM(Ωm, As) | Σ R² a σ² | Rel. diff | FoM(w₀, wₐ) | Σ R² a σ² | Rel. diff | Gate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| `mcmc` | `1.0` | `11166.89` | `1.43e-04` | `0.052%` | `11.25` | `3.17e-03` | `0.021%` | PASS |
+| **`fisher`** | **`1.0`** | **`11174.99`** | **`1.87e-04`** | **`0.021%`** | **`11.26`** | **`4.24e-03`** | **`0.073%`** | **PASS** |
+| `fisher_step_half` | `0.5` | `11176.51` | `5.11e-04` | `0.035%` | `11.20` | `1.13e-02` | `0.543%` | FAIL |
+| `fisher_step_double` | `2.0` | `11176.42` | `4.90e-05` | `0.034%` | `11.26` | `3.15e-03` | `0.032%` | PASS |
+| `refined_boost3` | `1.0` | `11172.66` | `1.42e-04` | `0.000%` | `11.26` | `2.72e-03` | `0.000%` | PASS |
 
-**Table 2.** Same Roman cosmic-shear Eq. (86) FoM convergence exercise for the w₀wₐCDM dark-energy target (w₀, wₐ).
+The results confirm that `settings="fisher"` stabilizes the Roman FoM:
 
-| Setting | Step | FoM(w₀, wₐ) | Σ R² a σ² | δ ln FoM | Exact ratio | Rel. diff | Gate |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| `mcmc` | `1.0` | `11.25` | `3.17e-03` | `1.59e-03` | `1.001584` | `0.021%` | PASS |
-| **`fisher`** | **`1.0`** | **`11.26`** | **`4.24e-03`** | **`2.12e-03`** | **`1.002115`** | **`0.073%`** | **PASS** |
-| `fisher_step_half` | `0.5` | `11.20` | `1.13e-02` | `5.65e-03` | `1.005630` | `0.543%` | FAIL |
-| `fisher_step_double` | `2.0` | `11.26` | `3.15e-03` | `1.58e-03` | `1.001575` | `0.032%` | PASS |
-| `refined_boost3` | `1.0` | `11.26` | `2.72e-03` | `1.36e-03` | `1.001361` | `0.000%` | PASS |
-
-Three conclusions stand out:
-
-1. **Stabilization against higher numerical accuracy:** `settings="fisher"`
-   agrees with `refined_boost3` to **0.021%** on $`\mathrm{FoM}(\Omega_m, A_s)`$
-   and **0.073%** on $`\mathrm{FoM}(w_0, w_a)`$ — well inside the 1% threshold
-   of `roman_real` — while keeping every non-Limber early exit off so no
-   multipole-transition step enters any stencil.
-2. **Step-size stability:** Across a factor of 4 in finite-difference step
-   size (`0.5x` to `2.0x`), $`\mathrm{FoM}(\Omega_m, A_s)`$ varies by only
-   **0.014%**, and `fisher` (`1.0x`) and `fisher_step_double` (`2.0x`) yield
-   identical $`\mathrm{FoM}(w_0, w_a) = 11.26`$.
-3. **Diagnostic sensitivity of Eq. (86):** Halving the step (`0.5x`) pushes
-   $`(\hat{\sigma}_j / \varepsilon_j)^2`$ up by nearly $`3\times`$ on
-   $`(w_0, w_a)`$, flagging `sum = 1.13e-02 > 1e-2` (`FAIL`) right as the FoM
-   begins to drift (`0.54%`).
-
-## Per-column Table 16 breakdown <a name="table16_columns"></a>
-
-**Table 3.** Leading column contributions to Eq. (86) for `settings="fisher"` on the $`(w_0, w_a)`$ target (`fom_convergence.json`). Columns not shown (`a1`, `eta1`, remaining `dz_i`, and analytic `m_i`) each contribute below $`4 \times 10^{-9}`$.
-
-| Parameter | Noise σ̂ | Step ε | Prior a | Marg. σ | Weight R² | R² a σ² |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `omegam` | `1.57e-02` | `0.008` | `3.47e+00` | `0.0287` | `0.8793` | `2.51e-03` |
-| `wa` | `1.95e-03` | `0.06` | `9.52e-04` | `0.7950` | `1.0000` | `6.01e-04` |
-| `H0` | `1.44e-02` | `1.5` | `8.28e-05` | `4.3501` | `0.3487` | `5.46e-04` |
-| `w` | `1.80e-03` | `0.03` | `3.24e-03` | `0.2949` | `1.0000` | `2.82e-04` |
-| `omegab` | `1.23e-02` | `0.00125` | `8.80e+01` | `0.0048` | `0.0855` | `1.77e-04` |
-| `ns` | `7.49e-03` | `0.015` | `2.25e-01` | `0.0301` | `0.5612` | `1.15e-04` |
-| `As_1e9` | `1.73e-03` | `0.05` | `1.08e-03` | `0.2198` | `0.1315` | `6.84e-06` |
-| `dz_2` | `2.93e-04` | `0.002` | `1.94e-02` | `0.0018` | `0.0546` | `3.53e-09` |
-
-## Verification on the EFT Fisher matrices <a name="eft_eq86"></a>
-
-`roman_eft_pca.py` also evaluates the Eq. (86) convergence gate directly on the
-masked EE2, one-loop (1 PC), and two-loop (5 PCs) EFT Fisher matrices at
-$`k_{\mathrm{UV}} = 0.50\,h/\mathrm{Mpc}`$ for both $`\alpha_{0.01}`$ and
-$`\alpha_{0.05}`$. Because $`A_s`$ scales loop spectra analytically
-($`P_{\mathrm{L}} \propto A_s`$, $`P_{1}, P_{\mathrm{quad}} \propto A_s^2`$,
-$`P_2 \propto A_s^3`$, $`\Sigma^2 \propto A_s`$) and `cudeft` runs with
-`epsrel = 1e-3, epsabs = 5e-4`, every EFT Fisher matrix clears the $`10^{-2}`$
-gate by three to four orders of magnitude:
-
-**Table 4.** Eq. (86) convergence check on the Roman EFT Fisher matrices at $`k_{\mathrm{UV}} = 0.50\,h/\mathrm{Mpc}`$ (`roman_eft_results.json`).
-
-| Model and cut | FoM(Ωm, As) | Σ R² a σ² | δ ln FoM | Exact ratio | Gate |
-| --- | ---: | ---: | ---: | ---: | :---: |
-| EE2, α = 0.01 | `1298.38` | `3.42e-07` | `1.71e-07` | `1.0000002` | PASS |
-| 1-loop (1 PC), α = 0.01 | `950.98` | `2.11e-06` | `1.06e-06` | `1.0000011` | PASS |
-| 2-loop (5 PCs), α = 0.01 | `988.27` | `8.71e-06` | `4.35e-06` | `1.0000044` | PASS |
-| EE2, α = 0.05 | `3319.00` | `1.51e-06` | `7.55e-07` | `1.0000008` | PASS |
-| 1-loop (1 PC), α = 0.05 | `2120.17` | `7.32e-06` | `3.66e-06` | `1.0000037` | PASS |
-| 2-loop (5 PCs), α = 0.05 | `2397.82` | `1.57e-05` | `7.84e-06` | `1.0000078` | PASS |
+- **Convergence against higher accuracy:** `settings="fisher"` agrees with
+  `refined_boost3` to **0.021%** on $`\mathrm{FoM}(\Omega_m, A_s)`$ (exact
+  noise ratio `1.000093`) and **0.073%** on $`\mathrm{FoM}(w_0, w_a)`$ (exact
+  noise ratio `1.002115`), with every non-Limber early exit off so no
+  multipole-transition jump enters any stencil. In the $`(w_0, w_a)`$ budget,
+  four cosmology columns (`omegam` at `2.51e-03`, `wa` at `6.01e-04`, `H0` at
+  `5.46e-04`, and `w` at `2.82e-04`) account for 93% of
+  $`\sum_j R_j^2 a_j \sigma_j^2`$, while every photo-$`z`$ column is below
+  $`4 \times 10^{-9}`$ and every analytic shear-calibration column is zero.
+- **Step-size stability:** Across a factor of 4 in step size (`0.5x` to
+  `2.0x`), $`\mathrm{FoM}(\Omega_m, A_s)`$ moves by only **0.014%**, and
+  `fisher` (`1.0x`) and `fisher_step_double` (`2.0x`) give identical
+  $`\mathrm{FoM}(w_0, w_a) = 11.26`$. Halving the step (`0.5x`) raises
+  $`(\hat{\sigma}_j / \varepsilon_j)^2`$ enough to fail the $`10^{-2}`$ gate on
+  $`(w_0, w_a)`$ (`1.13e-02`, exact ratio `1.005630`), catching the onset of
+  noise drift (`0.54%`).
+- **EFT Fisher matrices:** `roman_eft_pca.py` applies the same test directly to
+  the masked EE2, one-loop (1 PC), and two-loop (5 PCs) Fisher matrices at
+  $`k_{\mathrm{UV}} = 0.50\,h/\mathrm{Mpc}`$. Because $`A_s`$ scales the loop
+  spectra analytically and `cudeft` runs at `epsrel = 1e-3, epsabs = 5e-4`, all
+  six EFT matrices pass by three to four orders of magnitude:
+  $`\sum_j R_j^2 a_j \sigma_j^2`$ ranges from `3.42e-07` (EE2,
+  $`\alpha_{0.01}`$) to `1.57e-05` (2-loop 5 PCs, $`\alpha_{0.05}`$,
+  $`\mathrm{FoM} = 2397.82`$, exact noise ratio `1.0000078`).
 
 # UV–IR scale cuts (Fig. 5) <a name="fig5"></a>
 
@@ -273,7 +251,7 @@ and $`\xi_{\pm,\mathrm{UV}}^{ij}`$, and retains every angular bin satisfying
 
 ```math
 \frac{\bigl|\xi_{\pm,\mathrm{UV}}^{ij}(\theta)\bigr|}{\bigl|\xi_{\pm,\mathrm{UV}}^{ij}(\theta)\bigr| + \bigl|\xi_{\pm,\mathrm{IR}}^{ij}(\theta)\bigr|} < \alpha ,
-\qquad (4)
+\qquad (5)
 ```
 
 with monotonicity in $`k_{\mathrm{UV}}`$ enforced across the scan.
@@ -307,7 +285,7 @@ and expands deviations on a clamped partition-of-unity cubic B-spline basis
 \vec{c}(z \mid \Theta)
 = \vec{c}_{\mathrm{EE2}}(z \mid \Theta)
 + \sum_{j=1}^{9} \vec{c}_j^B\, B_j(z) .
-\qquad (5)
+\qquad (6)
 ```
 
 For every $`(\alpha, k_{\mathrm{UV}})`$ scale cut:
@@ -343,7 +321,7 @@ $`\alpha_{0.05}`$ (bottom). Curves show EE2 (blue, $`\chi^2 = 0`$ on Dark
 Matter by construction), Linear (purple), One-Loop EFT (red), and Two-Loop EFT
 (orange) for 0 PCs (dashed), 1 PC (dotted), and 5 PCs (solid).
 
-**Table 5.** Selected Roman cosmic-shear $`\chi^2`$ values under $`\alpha_{0.05}`$ (`roman_eft_results.json`).
+**Table 2.** Selected Roman cosmic-shear $`\chi^2`$ values under $`\alpha_{0.05}`$ (`roman_eft_results.json`).
 
 | Dataset | k_UV [h/Mpc] | EE2 | Linear | 1-loop (0 / 1 / 5 PCs) | 2-loop (0 / 1 / 5 PCs) |
 | --- | ---: | ---: | ---: | --- | --- |
@@ -376,7 +354,7 @@ Key features matching Fig. 7 of `arXiv:2603.13031`:
 
 ## Forecasted S8 precision and bias <a name="s8_results"></a>
 
-**Table 6.** Marginalized $`S_8`$ relative precision $`\sigma(S_8)/S_8`$ and bias $`\Delta S_8 / \sigma(S_8)`$ at $`k_{\mathrm{UV}} = 0.50\,h/\mathrm{Mpc}`$ (pure Roman cosmic shear without external CMB prior, `roman_eft_results.json`).
+**Table 3.** Marginalized $`S_8`$ relative precision $`\sigma(S_8)/S_8`$ and bias $`\Delta S_8 / \sigma(S_8)`$ at $`k_{\mathrm{UV}} = 0.50\,h/\mathrm{Mpc}`$ (pure Roman cosmic shear without external CMB prior, `roman_eft_results.json`).
 
 | Scale cut | Dataset | EE2 | 1-loop (1 PC) | 2-loop (0 PCs) | 2-loop (5 PCs) |
 | --- | --- | --- | --- | --- | --- |
@@ -401,8 +379,8 @@ The standalone pip package `cosmolike-core` compiles CosmoLike's C/C++ shear
 projections, analytic Gaussian+SSC+cNG covariance engine, `roman_real` named
 accuracy presets (`mcmc`, `fisher`, `post`), analytic Roman 8-bin $`n(z)`$, and
 all 11 hydrodynamical baryon suppression tables into a single pip wheel. Users
-can therefore reproduce Figs. 5 and 7 and the Eq. (86) FoM convergence tests in
-a lightweight Python environment without installing or activating a full CoCoA
+can therefore reproduce Figs. 5 and 7 and the Fisher FoM convergence tests in a
+lightweight Python environment without installing or activating a full CoCoA
 tree.
 
 ## :interrobang: FAQ: Why do bare counterterm values differ slightly from Fig. 2 of arXiv:2603.13031 while chi-squared and S8 match? <a name="faq_renorm"></a>
