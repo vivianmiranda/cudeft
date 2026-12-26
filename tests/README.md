@@ -61,7 +61,7 @@ once therefore passes in every run on that installation.
 Table 1 lists the tests in the order of the file. Some tests have several
 **cases**: the line `@pytest.mark.parametrize` above such a test gives a list
 of arguments, and pytest runs the test once for each entry. pytest counts each
-case as one test, so the file has 46 tests.
+case as one test, so the file has 47 tests.
 
 **Table 1.** The tests of `test_cudeft.py`.
 
@@ -80,6 +80,7 @@ case as one test, so the file has 46 tests.
 | `test_tables_with_steep_rows` | [Arguments](#arguments) | 1 | relative $`10^{-8}`$ (one loop) and $`10^{-4}`$ (two loops) between two tables |
 | `test_compiled_module_checks_the_lengths` | [Arguments](#arguments) | 1 | the text of the message |
 | `test_warning_above_the_allowed_error` | [Arguments](#arguments) | 1 | the text of stderr |
+| `test_default_number_of_samples` | [Arguments](#arguments) | 1 | every digit |
 | `test_squeezed_triangle_on_the_gpu` | [The GPU](#gpu) | 1 | relative $`2 \times 10^{-3}`$ to the processor |
 
 The test file also contains the functions that the tests share:
@@ -126,7 +127,7 @@ python -m pytest tests
 While the tests run, pytest prints one character for each test: a dot for a
 test that passes, `s` for a skipped test and `F` for a test that fails. The
 last line counts the results and gives the time of the run, between lines of
-`=` signs, such as `41 passed, 5 skipped in 2.98s` on the 24 cores of an Intel
+`=` signs, such as `42 passed, 5 skipped in 3.66s` on the 24 cores of an Intel
 Xeon 6527P without a GPU, one thread on each core. No test may fail. The words of the last line mean:
 
 - `passed`: every `assert` of the test holds;
@@ -469,6 +470,23 @@ Results that must agree in every bit.
 - A failure means: a result can be less accurate than requested without a sign
   (`cudeft_warn_missed` of `source/batch.c`).
 
+**`test_default_number_of_samples`** (1 case)
+
+- What it proves: a call without `n_calls` takes 10,000,000 for the term
+  `"2"` of `p_mm`, and 100,000 for `"1"`, `"quad"` and `b_mmm`; a given
+  `n_calls` is used as given.
+- How: each call asks for an error that the largest number of samples
+  decides. Without `n_calls`, `"2"` at $`k = 0.3`$ h/Mpc with `epsrel=1e-3`
+  must give the bits of `n_calls=10000000` and other bits than
+  `n_calls=1000000`, which stops it before its error. `"1"` and `"quad"` at
+  $`k = 0.1`$ h/Mpc with `epsrel=1e-6`, and the equilateral triangle of
+  $`k = 0.1`$ h/Mpc with `epsrel=1e-5`, must give the bits of
+  `n_calls=100000` and other bits than 300,000 and 600,000, which lie above
+  the least limits.
+- A failure means: a default of `n_calls` changed, or the given `n_calls` is
+  not used (`_N_CALLS_1LOOP`, `_N_CALLS_2LOOP` and `p_mm` in
+  `python/cudeft/__init__.py`, the signature of `b_mmm`).
+
 ## The GPU <a name="gpu"></a>
 
 **`test_reference_values_on_the_gpu`** (4 cases: the terms `"1"`, `"quad"` and
@@ -691,6 +709,7 @@ python -m pytest tests/test_cudeft.py::test_bispectrum_at_tree_level -l
 | `test_tables_with_steep_rows` | `check_spectrum` of `source/structs.c` or `table_init` of `source/batch.c` |
 | `test_compiled_module_checks_the_lengths` | `check_length` of `source/loops_wrapper.cpp` |
 | `test_warning_above_the_allowed_error` | the count of the integrals above their allowed error, or `cudeft_warn_missed` of `source/batch.c` |
+| `test_default_number_of_samples` | a default of `n_calls` in `python/cudeft/__init__.py`, or a given `n_calls` that is not used |
 | `test_squeezed_triangle_on_the_gpu` | the limits of the hard samples of the bispectrum (`HARD_*` of `source/cuda/structs_cuda.h`) |
 
 ## :interrobang: FAQ: Why does pytest skip five tests? <a name="skipped"></a>
@@ -700,7 +719,7 @@ The four cases of `test_reference_values_on_the_gpu` and
 `True`. It needs two things: the package was
 installed with `CUDEFT_GPU=ON`, and CUDA finds a GPU when pytest starts.
 Otherwise pytest skips the five tests with the reason `no GPU`, and the last
-line counts `41 passed, 5 skipped`.
+line counts `42 passed, 5 skipped`.
 
 **Step :one:** List the GPUs that the computer has. The program `nvidia-smi`
 comes with the NVIDIA driver.

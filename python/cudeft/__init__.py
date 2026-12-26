@@ -111,6 +111,13 @@ __version__ = "0.2.0"
 
 # The numbers of the terms, CUDEFT_PMM_* and CUDEFT_BISPEC_* of source/structs.h
 _PMM_TERMS = {"1": 1, "2": 2, "quad": 3}
+
+# The default n_calls of p_mm for each term. Two loops need many more samples
+# than one loop for the same error: with 100000, several wavenumbers of the
+# main example reach the largest number of samples before their allowed
+# error. b_mmm has the default 100000 in its signature.
+_N_CALLS_1LOOP = 100000     # "1" and "quad"
+_N_CALLS_2LOOP = 10000000   # "2"
 _BISPEC_TERMS = {"0": 0, "1": 1, "soundspeed": 2, "quad1": 3, "quad2": 4, "quad3": 5}
 
 
@@ -263,7 +270,7 @@ def p_mm(
     epsrel: float = 1e-3,        # allowed relative error
     epsabs: float = 1e-12,       # allowed absolute error
     epsabs_scale: bool = True,   # True: epsabs in units of P_lin(k)
-    n_calls: int = 100000,       # sets the largest number of samples
+    n_calls: int | None = None,  # sets the largest number of samples
     device: str = "auto",        # "auto", "cpu" or "gpu"
 ) -> np.ndarray:
     """Compute one term of the matter power spectrum at many wavenumbers.
@@ -312,8 +319,10 @@ def p_mm(
     section Replicates and errors). The limit, summed over the replicates,
     is the larger of n_calls*64 and 16,777,216 for "1" and "quad", and the
     larger of n_calls*32 and 1,048,576 for "2" (cudeft_make_rounds of
-    source/batch.c). An integral that reaches the limit returns the value it
-    has, and one line on stderr counts such integrals of the call.
+    source/batch.c). With the default n_calls, these are 16,777,216 samples
+    for "1" and "quad" and 320 million for "2". An integral that reaches the
+    limit returns the value it has, and one line on stderr counts such
+    integrals of the call.
 
     Arguments:
       logk_eval    = ln k of the results, k in h/Mpc: a 1D array or a list,
@@ -335,7 +344,9 @@ def p_mm(
       epsabs_scale = True: epsabs is in units of P_lin(k) at each k. False:
                      epsabs is in (Mpc/h)^3.
       n_calls      = sets the largest number of samples, see above. At least
-                     1, and at most the largest C int, 2^31 - 1.
+                     1, and at most the largest C int, 2^31 - 1. None, the
+                     default, takes 10,000,000 for "2" and 100,000 for "1"
+                     and "quad". A number is used as given.
       device       = "auto": the GPU if has_gpu() is True, else the
                      processor. "cpu": the processor. "gpu": the GPU, an
                      error if there is none.
@@ -373,15 +384,23 @@ def p_mm(
       TypeError from the compiled module for an n_calls above 2^31 - 1.
     """
     logp, logk = _linear_spectrum(log_plin, log_klin)
+    logk_eval = _as_1d_f64(logk_eval, "logk_eval")
+    lambda_ = float(lambda_)
+    number = _term_number(term, _PMM_TERMS, "p_mm")
+
+    # The default n_calls depends on the term (_N_CALLS_*).
+    if n_calls is None:
+        n_calls = _N_CALLS_2LOOP if 2 == number else _N_CALLS_1LOOP
+
     # Every argument is named, because the module accepts names only
     # (py::kw_only in source/interface.cpp). float, bool, int and str give
     # each argument the type of its C++ parameter.
     out = _cudeft.p_mm_batch(
-        logk_eval=_as_1d_f64(logk_eval, "logk_eval"),
+        logk_eval=logk_eval,
         log_plin=logp,
         log_klin=logk,
-        lambda_=float(lambda_),
-        term=_term_number(term, _PMM_TERMS, "p_mm"),
+        lambda_=lambda_,
+        term=number,
         epsrel=float(epsrel),
         epsabs=float(epsabs),
         epsabs_scale=_true_or_false(epsabs_scale, "epsabs_scale"),

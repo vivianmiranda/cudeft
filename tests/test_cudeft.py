@@ -21,7 +21,8 @@ The checks are grouped by the property that they protect:
   Digit by digit   results that must agree in every bit: different numbers of
                    threads, repeated calls, and the order and the types of
                    the inputs.
-  Arguments        a wrong argument gives a ValueError that names it.
+  Arguments        a wrong argument gives a ValueError that names it, and a
+                   missing n_calls takes the default of its term.
   GPU              the GPU against the reference values. These checks run
                    only if cudeft.has_gpu() is True, and pytest skips them
                    otherwise.
@@ -587,6 +588,49 @@ def test_warning_above_the_allowed_error(capfd):
     assert "Raise n_calls above 300000" in lines[0], lines
     cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, "1", epsrel=1.0e-3, device="cpu")
     assert "" == capfd.readouterr().err
+
+
+def test_default_number_of_samples():
+    """The default n_calls: 10,000,000 for the term "2" of p_mm, and 100,000
+    for "1", "quad" and b_mmm.
+
+    In each case the largest number of samples, which n_calls sets, decides
+    the result. A call without n_calls must give the bits of the call with
+    the default, and other bits than a call with another limit:
+      - "2" at k = 0.3 h/Mpc with epsrel = 1e-3 reaches its error with
+        10,000,000, but not with 1,000,000 (nor with 100,000);
+      - "1" and "quad" at k = 0.1 h/Mpc with epsrel = 1e-6, and the
+        equilateral triangle of k = 0.1 h/Mpc with epsrel = 1e-5, reach no
+        error before their limit, which 300,000 and 600,000 raise above
+        the least limits (262,144 and 524,288).
+    """
+    k = np.log([0.3])
+
+    def two_loops(**options):
+        return cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, "2", epsrel=1.0e-3, device="cpu",
+                           **options)
+
+    default = two_loops()
+    assert np.array_equal(default, two_loops(n_calls=10000000))
+    assert not np.array_equal(default, two_loops(n_calls=1000000))
+
+    k = np.log([0.1])
+    for term in ("1", "quad"):
+        def one_loop(**options):
+            return cudeft.p_mm(k, LOG_P, LOG_K, CUTOFF, term, epsrel=1.0e-6, device="cpu",
+                               **options)
+
+        default = one_loop()
+        assert np.array_equal(default, one_loop(n_calls=100000)), term
+        assert not np.array_equal(default, one_loop(n_calls=300000)), term
+
+    def bispectrum(**options):
+        return cudeft.b_mmm(k, k, [2.0*np.pi/3.0], LOG_P, LOG_K, CUTOFF, "1",
+                            epsrel=1.0e-5, device="cpu", **options)
+
+    default = bispectrum()
+    assert np.array_equal(default, bispectrum(n_calls=100000))
+    assert not np.array_equal(default, bispectrum(n_calls=600000))
 
 
 @needs_gpu

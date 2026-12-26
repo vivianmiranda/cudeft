@@ -187,8 +187,9 @@ OUTPUT_FOLDER = "matter_boost_tables"
 - `n_calls` sets the cap of the number of samples. Summed over the 16
   replicates, it is the larger of $`64\, n_\mathrm{calls}`$ and 16,777,216 at
   one loop, and the larger of $`32\, n_\mathrm{calls}`$ and 1,048,576 at two
-  loops. An integral that reaches the limit returns the value it has, and one
-  line on the standard error stream counts such integrals. With these
+  loops. `NCALLS_1LOOP` and `NCALLS_2LOOP` are the defaults of `p_mm`, which
+  the example writes out. An integral that reaches the limit returns the value
+  it has, and one line on the standard error stream counts such integrals. With these
   settings, every integral of the example reaches its allowed error within
   the cap, on the processor and on the GPU, and the line does not appear.
 
@@ -438,8 +439,7 @@ logk = np.log(np.geomspace(0.01, 0.3, 20))
 
 # One call for each term, at z = 0, with the cutoff 10 h/Mpc
 P_1loop = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "1", epsrel=1.0e-3)
-P_2loop = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2", epsrel=1.0e-3,
-                      n_calls=10000000)
+P_2loop = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2", epsrel=1.0e-3)
 
 # The loops at z = 0.5 [(Mpc/h)^3]
 print(D**4*P_1loop[:3] + D**6*P_2loop[:3])

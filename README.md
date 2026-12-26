@@ -260,7 +260,7 @@ with the same length.
 | `epsrel` | `1e-3` | the requested relative error |
 | `epsabs` | `1e-12` | the requested absolute error |
 | `epsabs_scale` | `True` | `True`: `epsabs` is in units of $`P_\mathrm{lin}(k)`$ for `p_mm`, and of $`\lvert B_\text{tree} \rvert`$ for `b_mmm` ([Accuracy, threads and the GPU](#accuracy)) |
-| `n_calls` | `100000` | sets the largest number of samples of each integral: 64 or 32 times `n_calls`, but at least a fixed number ([Known limits](#limits)) |
+| `n_calls` | `p_mm`: `None`, which is 10,000,000 for `"2"` and 100,000 for `"1"` and `"quad"`; `b_mmm`: `100000` | sets the largest number of samples of each integral: 64 or 32 times `n_calls`, but at least a fixed number ([Known limits](#limits)); a number is used as given |
 | `device` | `"auto"` | `"auto"`, `"cpu"` or `"gpu"` ([Accuracy, threads and the GPU](#accuracy)) |
 
 Every array is copied, so the caller's arrays never change. The table of the
@@ -307,16 +307,15 @@ log_plin = np.log(spectra["linear"])
 logk = np.log(np.geomspace(0.005, 0.5, 31))
 
 one_loop  = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "1")
-two_loops = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2", epsabs=2.0e-4,
-                        n_calls=10000000)
+two_loops = cudeft.p_mm(logk, log_plin, log_klin, 10.0, "2", epsabs=2.0e-4)
 ```
 
-The two-loop call sets `epsabs` and `n_calls` as the main example does. With
-the default `n_calls`, several of these wavenumbers reach the largest number
-of samples before the requested error, and the call warns about them. With
-the default `epsabs`, the value at 0.5 h/Mpc, near a zero of the two-loop
-term, does so even with `n_calls=10000000`
-([The settings](python/examples/README.md#settings) of the examples).
+The two-loop call sets `epsabs` as the main example does. With the default
+`epsabs`, the value at 0.5 h/Mpc, near a zero of the two-loop term, reaches
+the largest number of samples before its requested error, and the call warns
+about it ([The settings](python/examples/README.md#settings) of the
+examples). The default `n_calls` of two loops, 10,000,000, allows up to 320
+million samples.
 
 # Accuracy, threads and the GPU <a name="accuracy"></a>
 
@@ -710,7 +709,9 @@ grid, which the first rounds adapt to all of them
   loop, quad and the bispectrum, $`32\,n_\mathrm{calls}`$ for two loops, but at
   least 16,777,216, 33,554,432 and 1,048,576. Below 262,144 at one loop, 524,288
   for the bispectrum and 32,768 at two loops, `n_calls` therefore has no effect
-  ([source/README.md](source/README.md#n_calls)).
+  ([source/README.md](source/README.md#n_calls)). The default 100,000 of one
+  loop, quad and the bispectrum lies below these limits; the default
+  10,000,000 of two loops gives 320 million samples.
 - **NumPy.** The package is built for NumPy 1. A later `pip install` of another
   package that upgrades NumPy to version 2 breaks it: install `cudeft` again, or
   keep NumPy below 2.
