@@ -1378,6 +1378,39 @@ static void fill_one_loop(
 }
 
 // ---------------------------------------------------------------------------
+// The smaller and the larger of two numbers, for the loop over the samples
+//
+// Why not fmin and fmax of math.h. They must return the number if one
+// argument is NaN, so the compiler calls a library function for each of
+// them, millions of times in a round. A comparison is one instruction. The
+// arguments here are never NaN, and then both give the same bits.
+//
+// Side effects: none. Thread safety: any number of threads.
+//
+// Parameters:
+//   a, b - the two numbers, not NaN
+//
+// Returns:
+//   the smaller one, or the larger one
+// ---------------------------------------------------------------------------
+static inline double smaller(
+    const double a,  // the first number
+    const double b   // the second number
+  )
+{
+  return (a < b) ? a : b;
+}
+
+// The larger one: the family block above.
+static inline double larger(
+    const double a,  // the first number
+    const double b   // the second number
+  )
+{
+  return (a > b) ? a : b;
+}
+
+// ---------------------------------------------------------------------------
 // 1 if the 32-bit kernels lose too many digits
 //
 // A two-loop sample is hard if one of these holds:
@@ -1421,13 +1454,14 @@ static inline int needs_64_bits(
   const double R1   = r1*r1;
   const double R2   = r2*r2;
   const double all  = 1.0 + R1 + R2;
-  const double pair = fmin(1.0 + R1 - 2.0*fabs(A),
-                      fmin(1.0 + R2 - 2.0*fabs(B), R1 + R2 - 2.0*fabs(C)));
-  const double triple = fmin(fmin(all - 2.0*A - 2.0*B + 2.0*C,
-                                  all + 2.0*A - 2.0*B - 2.0*C),
-                             fmin(all - 2.0*A + 2.0*B - 2.0*C,
-                                  all + 2.0*A + 2.0*B + 2.0*C));
-  return fmin(pair, triple) < MIN_SUM2_F32*fmax(1.0, R2);
+  const double pair = smaller(1.0 + R1 - 2.0*fabs(A),
+                      smaller(1.0 + R2 - 2.0*fabs(B),
+                              R1 + R2 - 2.0*fabs(C)));
+  const double triple = smaller(smaller(all - 2.0*A - 2.0*B + 2.0*C,
+                                        all + 2.0*A - 2.0*B - 2.0*C),
+                                smaller(all - 2.0*A + 2.0*B - 2.0*C,
+                                        all + 2.0*A + 2.0*B + 2.0*C));
+  return smaller(pair, triple) < MIN_SUM2_F32*larger(1.0, R2);
 }
 
 // ---------------------------------------------------------------------------
@@ -1544,8 +1578,8 @@ static void place_two_loops(
     const double mu2  = fma(2.0, x[3], -1.0);
     const double cphi = cos(CUDEFT_PI*x[4]);
     // The sines; fmax keeps 1 - mu^2 from rounding below 0.
-    const double s1   = sqrt(fmax(1.0 - mu1*mu1, 0.0));
-    const double s2   = sqrt(fmax(1.0 - mu2*mu2, 0.0));
+    const double s1   = sqrt(larger(1.0 - mu1*mu1, 0.0));
+    const double s2   = sqrt(larger(1.0 - mu2*mu2, 0.0));
     const double r1   = exp(lnr1);
     const double r2   = exp(lnr2);
     const double C    = r1*r2*fma(s1*s2, cphi, mu1*mu2);
