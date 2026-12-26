@@ -73,7 +73,7 @@ case as one test, so the file has 40 tests.
 | `test_threads_and_repeated_calls` | [Digit by digit](#digit_by_digit) | 1 | every digit |
 | `test_order_and_types_of_the_inputs` | [Digit by digit](#digit_by_digit) | 1 | every digit |
 | `test_wrong_arguments` | [Arguments](#arguments) | 14 | the text of the message or of stderr |
-| `test_tables_with_steep_rows` | [Arguments](#arguments) | 1 | relative $`10^{-8}`$ between two tables |
+| `test_tables_with_steep_rows` | [Arguments](#arguments) | 1 | relative $`10^{-8}`$ (one loop) and $`10^{-4}`$ (two loops) between two tables |
 | `test_compiled_module_checks_the_lengths` | [Arguments](#arguments) | 1 | the text of the message |
 | `test_warning_above_the_allowed_error` | [Arguments](#arguments) | 1 | the text of stderr |
 | `test_squeezed_triangle_on_the_gpu` | [The GPU](#gpu) | 1 | relative $`2 \times 10^{-3}`$ to the processor |
@@ -384,7 +384,9 @@ Results that must agree in every bit.
   values.
 - How: a power law from 2 rows must give the results of the same power law from
   64 rows, and a spectrum with an exponential cutoff those of a table that
-  stops falling at $`\ln P = -49`$, where it adds nothing to the integrals.
+  stops falling at $`\ln P = -49`$, where it adds nothing to the integrals. The
+  limit is $`10^{-8}`$ at one loop, and $`10^{-4}`$ at two loops, where the 32-bit
+  numbers of the two tables round differently.
 - A failure means: a check refuses a valid table (`check_spectrum` of
   `source/structs.c`), or the finer table of `table_init` in `source/batch.c`
   misses the straight lines of the input.

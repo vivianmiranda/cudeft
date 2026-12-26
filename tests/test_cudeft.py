@@ -468,6 +468,10 @@ def test_tables_with_steep_rows():
     P exp(-(k/3 h/Mpc)^2), falls to P = 0 at the end of the table. Beyond
     k = 25 h/Mpc it adds nothing to the integrals, so a table that stops
     falling at ln P = -49 must give the same results.
+
+    The two tables of a pair have other rows, so their 32-bit numbers round
+    differently. At one loop, in 64 bits only, the results agree to 1e-8. At
+    two loops the limit is 1e-4, 1% of the requested error.
     """
     k = np.log([0.05, 0.2])
 
@@ -477,11 +481,11 @@ def test_tables_with_steep_rows():
     many = np.linspace(np.log(1.0e-5), np.log(100.0), 64)
     few = many[[0, -1]]
     cutoff = LOG_P - (np.exp(LOG_K)/3.0)**2
-    for term in ("1", "2"):
+    for term, limit in (("1", 1.0e-8), ("2", 1.0e-4)):
         np.testing.assert_allclose(p_mm(5.0 - 1.5*few, few, term),
-                                   p_mm(5.0 - 1.5*many, many, term), rtol=1.0e-8)
+                                   p_mm(5.0 - 1.5*many, many, term), rtol=limit)
         np.testing.assert_allclose(p_mm(cutoff, LOG_K, term),
-                                   p_mm(np.maximum(cutoff, -49.0), LOG_K, term), rtol=1.0e-8)
+                                   p_mm(np.maximum(cutoff, -49.0), LOG_K, term), rtol=limit)
 
 
 def test_compiled_module_checks_the_lengths():
