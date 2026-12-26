@@ -50,8 +50,8 @@
 // the end of this file. To follow a call, read the file from the bottom up:
 //
 //   cudeft_gpu_pmm_batch          the rows of the spectrum, the buckets
-//     integrate_buckets           the workers, which take the buckets
-//       open_state, close_state   memory, stream and spectrum of a worker
+//     integrate_buckets           the buckets, one after the other
+//       open_state, close_state   memory, stream and spectrum of the call
 //       integrate_bucket          all integrals of one bucket:
 //         1. adapt the grid       start_sum with do_adapt = 1, adapt_grid
 //         2. the main rounds      start_sum, or add_two_loops_mixed on a GPU
@@ -133,18 +133,15 @@
 // error (source/README.md, section How the bits stay reproducible). The
 // results agree with those of the processor within their errors.
 //
-// THREADS OF THE PROCESSOR
-// integrate_buckets starts WORKERS_PER_GPU threads of OpenMP for each GPU.
-// Each thread is a worker: it drives one stream of one GPU and computes
-// whole buckets. No worker writes the memory of another, and each bucket
-// writes its own results.
+// ONE GPU
+// A call computes on the first GPU that CUDA shows to the program, GPU 0. The
+// environment variable CUDA_VISIBLE_DEVICES chooses it, so that each process
+// of an MPI program can have a GPU of its own (source/cuda/README.md, FAQ:
+// How is the GPU chosen?).
 //
 // The file keeps no global state, and each call has its own memory and its
-// own streams. So several threads of the caller may call the two public
+// own stream. So several threads of the caller may call the two public
 // functions at the same time; calls on one GPU share its time and memory.
-// cudeft_gpu_pmm_batch starts its own OpenMP threads (integrate_buckets):
-// do not call it from inside an OpenMP parallel region, where it would run
-// on one thread.
 // ---------------------------------------------------------------------------
 
 // ============================================================================
@@ -242,7 +239,6 @@
 // ============================================================================
 
 #include <math.h>
-#include <omp.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2201,7 +2197,7 @@ static __global__ void sum_bispectrum_listed(
 // so they also run on the GPU in this order.
 //
 // The functions of this section run on the processor. Those that take a
-// gpu_state work in its stream, and one worker calls them for its own state.
+// gpu_state work in its stream, and one thread calls them for its own state.
 // ============================================================================
 
 // ---------------------------------------------------------------------------
@@ -2239,11 +2235,11 @@ static int failed(             // CUDEFT_ERROR after an error of CUDA
 }
 
 // ---------------------------------------------------------------------------
-// upload, download and clear: the copies of a worker, in its stream
+// upload, download and clear: the copies of a call, in its stream
 //
 // One stream. upload copies bytes from the processor to the GPU, download
 // from the GPU to the processor, and clear sets bytes of the GPU to zero.
-// All three put their work into the stream of the worker and return at
+// All three put their work into the stream of the call and return at
 // once (cudaMemcpyAsync, cudaMemsetAsync). The GPU executes the work in the
 // order of the stream, between the stages before and after it.
 //
@@ -2256,10 +2252,10 @@ static int failed(             // CUDEFT_ERROR after an error of CUDA
 // GPU".
 //
 // Side effects: queue a copy or a fill of GPU memory. Thread safety: one
-// worker calls them for its own state.
+// thread calls them for its own state.
 //
 // Parameters:
-//   s      - the worker, for its stream
+//   s      - the state of the call, for its stream
 //   target - the destination: GPU memory for upload and clear, processor
 //            memory for download
 //   source - the origin: processor memory for upload, GPU memory for
@@ -2271,7 +2267,7 @@ static int failed(             // CUDEFT_ERROR after an error of CUDA
 //   refuses the copy or the fill
 // ---------------------------------------------------------------------------
 static int upload(
-    gpu_state* s,              // the worker, for its stream
+    gpu_state* s,              // the state of the call
     void* target,              // on the GPU
     const void* source,        // on the processor
     const size_t bytes         // number of bytes
@@ -2283,7 +2279,7 @@ static int upload(
 
 // download: from the GPU to the processor (family block above upload)
 static int download(           // target is complete after wait_for
-    gpu_state* s,              // the worker, for its stream
+    gpu_state* s,              // the state of the call
     void* target,              // on the processor
     const void* source,        // on the GPU
     const size_t bytes         // number of bytes
@@ -2295,7 +2291,7 @@ static int download(           // target is complete after wait_for
 
 // clear: zero bytes of the GPU (family block above upload)
 static int clear(
-    gpu_state* s,              // the worker, for its stream
+    gpu_state* s,              // the state of the call
     void* target,              // on the GPU
     const size_t bytes         // number of bytes
   )
@@ -2312,11 +2308,11 @@ static int clear(
 // message "waiting for the GPU failed" can stand for any stage of the
 // round.
 //
-// Side effects: blocks the calling thread. Thread safety: one worker calls
+// Side effects: blocks the calling thread. Thread safety: one thread calls
 // it for its own state.
 //
 // Parameters:
-//   s - the worker
+//   s - the state of the call
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr if a copy or a
@@ -2665,17 +2661,17 @@ static double2* make_spectrum_rows(
 }
 
 // ---------------------------------------------------------------------------
-// Release the stream and the memory of a worker
+// Release the stream and the memory of a call
 //
 // Safe after a failed open_state: open_state sets every member to zero
 // first, and only the members that exist are released. The errors of both
 // calls are joined with |, so either one gives CUDEFT_ERROR.
 //
-// Side effects: destroys s->stream and frees s->memory. Thread safety: the
-// worker calls it for its own state.
+// Side effects: destroys s->stream and frees s->memory. Thread safety: one
+// thread calls it for its own state.
 //
 // Parameters:
-//   s - the worker
+//   s - the state of the call
 //
 // Returns:
 //   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr if CUDA could
@@ -2694,19 +2690,19 @@ static int close_state(gpu_state* s)
 }
 
 // ---------------------------------------------------------------------------
-// Memory, stream and spectrum of one worker. close_state releases them, also
+// Memory, stream and spectrum of one call. close_state releases them, also
 // after an error.
 //
 // The steps:
 //   1. cudaGetLastError clears an error that an earlier call left in this
 //      thread, so that check_launch reports only the launches of this call;
-//   2. cudaSetDevice makes gpu the GPU of the calling thread. CUDA keeps the
-//      current GPU for each processor thread, so each worker sets its own;
+//   2. cudaSetDevice makes GPU 0, the first one that CUDA shows, the current
+//      GPU of the calling thread;
 //   3. cudaDeviceGetAttribute asks for the ratio of the 32-bit to the 64-bit
 //      speed; a ratio of SLOW_DOUBLE_RATIO or more sets slow_double;
 //   4. cudaMalloc reserves one allocation: the arrays of bytes, rounded up
 //      to a multiple of 256 bytes, then the rows of the spectrum;
-//   5. cudaStreamCreateWithFlags makes the stream of the worker. The flag
+//   5. cudaStreamCreateWithFlags makes the stream of the call. The flag
 //      cudaStreamNonBlocking makes it independent of the default stream of
 //      CUDA, which otherwise synchronizes with every other stream;
 //   6. the spectrum structs point into the allocation, and upload copies
@@ -2716,11 +2712,10 @@ static int close_state(gpu_state* s)
 // rows_start = 18176 and rows_bytes = 24000: an allocation of 42176 bytes.
 //
 // Side effects: allocates GPU memory and a stream, and queues the copy of
-// the rows. Thread safety: each worker calls it for its own state.
+// the rows. Thread safety: each thread calls it for its own state.
 //
 // Parameters:
-//   s     - output: the worker
-//   gpu   - number of the GPU, 0 ... number of GPUs - 1
+//   s     - output: the state of the call
 //   bytes - size of bucket_arrays or bispectrum_arrays that the call needs
 //   table - the input spectrum
 //   row   - its rows, from make_spectrum_rows
@@ -2731,7 +2726,6 @@ static int close_state(gpu_state* s)
 // ---------------------------------------------------------------------------
 static int open_state(
     gpu_state* s,              // output
-    const int gpu,             // number of the GPU
     const size_t bytes,        // of the arrays
     const cudeft_spectrum* table,  // the input spectrum
     const double2* row,        // see make_spectrum_rows
@@ -2740,7 +2734,8 @@ static int open_state(
 {
   const size_t rows_start = (bytes + 255)/256*256;  // aligned for double2
   const size_t rows_bytes = (size_t) nrows*(sizeof(double2) + sizeof(float2));
-  int ratio = 0;  // 32-bit operations in the time of one 64-bit operation
+  const int gpu = 0;  // the first GPU that CUDA shows
+  int ratio     = 0;  // 32-bit operations in the time of one 64-bit operation
   memset(s, 0, sizeof(*s));
   cudaGetLastError();  // clears the error of an earlier call
   if (failed(cudaSetDevice(gpu), "selecting the GPU") ||
@@ -2771,7 +2766,7 @@ static int open_state(
 // ============================================================================
 // [SECTION] THE POWER SPECTRUM
 //
-// The processor side of p_mm: a worker computes whole buckets, round by
+// The processor side of p_mm: the buckets one after the other, round by
 // round, as integrate of batch.c does. The GPU adds the samples of a round
 // to g->sums; the processor reads the sums once per round, computes the
 // errors and decides on the next round.
@@ -2786,11 +2781,11 @@ static int open_state(
 // gives each thread MANY_SAMPLES points, a small one FEW_SAMPLES
 // (structs_cuda.h). The launch returns at once; the caller waits later.
 //
-// Side effects: queues a stage in the stream of s. Thread safety: one worker
+// Side effects: queues a stage in the stream of s. Thread safety: one thread
 // calls it for its own state.
 //
 // Parameters:
-//   s        - the worker
+//   s        - the state of the call
 //   term     - CUDEFT_PMM_1LOOP, CUDEFT_PMM_QUAD or CUDEFT_PMM_2LOOP
 //   lattice  - the lattice of this round
 //   first    - first point of each replicate
@@ -2801,7 +2796,7 @@ static int open_state(
 //   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int start_sum(
-    gpu_state* s,              // the worker
+    gpu_state* s,              // the state of the call
     const int term,            // CUDEFT_PMM_*
     const cudeft_lattice& lattice,  // the lattice of this round
     const uint64_t first,      // first point of each replicate
@@ -2836,7 +2831,7 @@ static int start_sum(
 // every chunk starts at a multiple of 64. Example: npoints = 300032 gives
 // chunks of 131072, 131072 and 37888 points.
 //
-// The steps of one chunk, all in the stream of the worker:
+// The steps of one chunk, all in the stream of the call:
 //   1. clear the length of the list;
 //   2. sum_two_loops_32bit: every point in 32 bits. The easy ones add their
 //      values; the hard ones and the correction points go to the list;
@@ -2851,10 +2846,10 @@ static int start_sum(
 // runs step 4 of one chunk before step 1 of the next.
 //
 // Side effects: queues the stages and adds to g->sums and g->hits.
-// Thread safety: one worker calls it for its own state.
+// Thread safety: one thread calls it for its own state.
 //
 // Parameters:
-//   s       - the worker
+//   s       - the state of the call
 //   lattice - the lattice of this round
 //   first   - first point of each replicate, a multiple of 64
 //   npoints - number of points of each replicate, a multiple of 64
@@ -2864,7 +2859,7 @@ static int start_sum(
 //   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int add_two_loops_mixed(
-    gpu_state* s,              // the worker
+    gpu_state* s,              // the state of the call
     const cudeft_lattice& lattice,  // the lattice of this round
     const uint64_t first,      // first point of each replicate
     const uint64_t npoints,    // a multiple of CORRECTION_STEP
@@ -2932,11 +2927,10 @@ static int add_two_loops_mixed(
 // its last mean, and *nmissed counts it.
 //
 // Side effects: uses the GPU memory of s; writes the results of the bucket.
-// Thread safety: one worker calls it for its own state; the workers write
-// different elements of results.
+// Thread safety: one thread calls it for its own state.
 //
 // Parameters:
-//   s          - the worker
+//   s          - the state of the call
 //   table      - the input spectrum
 //   request    - the request of p_mm
 //   options    - the allowed errors and n_calls
@@ -2951,7 +2945,7 @@ static int add_two_loops_mixed(
 //   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int integrate_bucket(
-    gpu_state* s,              // the worker
+    gpu_state* s,              // the state of the call
     const cudeft_spectrum* table,  // the input spectrum
     const cudeft_pmm_request* request,  // the request of p_mm
     const cudeft_options* options,  // the allowed errors and n_calls
@@ -3113,41 +3107,18 @@ static int integrate_bucket(
 }
 
 // ---------------------------------------------------------------------------
-// All buckets, with WORKERS_PER_GPU threads for each GPU. A worker stops after
-// an error, and the reduction passes it on.
+// All buckets of a request, one after the other. The loop stops after an
+// error.
 //
-// The workers. CUDA counts the GPUs that the program sees (the environment
-// variable CUDA_VISIBLE_DEVICES can hide some). There are WORKERS_PER_GPU =
-// 2 workers for each GPU, but never more than there are buckets. Worker w,
-// the thread with omp_get_thread_num() = w, uses the GPU w % ngpus.
-// Example: 2 GPUs give 4 workers; workers 0 and 2 use GPU 0, workers 1 and 3
-// GPU 1.
+// The memory. Two loops need the list of samples for 64 bits, the last member
+// of bucket_arrays, about 16 MB. One loop and quad allocate only the members
+// before it: offsetof(bucket_arrays, listed), the position of listed in the
+// struct, is about 18 kB.
 //
-// The memory of a worker. Two loops need the list of samples for 64 bits,
-// the last member of bucket_arrays, about 16 MB. One loop and quad allocate
-// only the members before it: offsetof(bucket_arrays, listed), the position
-// of listed in the struct, is about 18 kB.
-//
-// OpenMP. #pragma omp parallel num_threads(nworkers) starts nworkers
-// threads of the processor, and each of them runs the code between the
-// braces below it.
-// reduction(|:status) gives each thread its own copy of status, which
-// starts at 0 = CUDEFT_OK. At the end, the copies are joined with | into
-// status, so one failed worker makes the call fail. reduction(+:nmissed)
-// adds the counts of the workers in the same way.
-//
-// #pragma omp for schedule(dynamic,1) divides the loop over the buckets
-// among the threads: a thread that is free takes the next bucket. Buckets
-// differ in cost, so a fixed division would leave workers idle. A worker
-// whose open_state failed still takes buckets, and skips them.
-//
-// Side effects: writes results; allocates and releases the GPU memory of
-// every worker. GPU 0 is the current GPU of the calling thread afterwards,
-// because the calling thread is worker 0.
+// Side effects: writes results; allocates and releases the GPU memory of the
+// call. GPU 0 is the current GPU of the calling thread afterwards.
 // Thread safety: several threads of the caller may call it at the same
-// time, each with its own arguments. It starts its own OpenMP threads (the
-// workers): do not call it from inside an OpenMP parallel region, where it
-// would run on one thread.
+// time, each with its own arguments.
 //
 // Parameters:
 //   request  - the request of p_mm
@@ -3173,38 +3144,22 @@ static int integrate_buckets(
     double* results            // output [nk]
   )
 {
-  int ngpus = 0;
-  if (failed(cudaGetDeviceCount(&ngpus), "counting the GPUs")) {
-    return CUDEFT_ERROR;
-  }
-  int nworkers = ngpus*WORKERS_PER_GPU;
-  nworkers     = (nworkers > nbuckets) ? nbuckets : nworkers;
   // One loop and quad need no list.
   size_t bytes = offsetof(bucket_arrays, listed);
   if (CUDEFT_PMM_2LOOP == request->term) {
     bytes = sizeof(bucket_arrays);
   }
-
-  int status  = CUDEFT_OK;
+  gpu_state state;
   int nmissed = 0;  // integrals above their allowed error, of all buckets
-  #pragma omp parallel num_threads(nworkers) reduction(|:status) \
-                       reduction(+:nmissed)
-  {
-    gpu_state state;  // the worker of this thread
-    status = open_state(&state, omp_get_thread_num() % ngpus, bytes, table,
-                        row, request->nrows);
-    // One iteration: bucket b, the sorted wavenumbers first[b] ...
-    // first[b + 1] - 1.
-    #pragma omp for schedule(dynamic,1)
-    for (int b=0; b<nbuckets; b++) {
-      if (CUDEFT_OK == status) {
-        status = integrate_bucket(&state, table, request, options,
-                                  order + first[b], first[b + 1] - first[b],
-                                  results, &nmissed);
-      }
-    }
-    status |= close_state(&state);
+  int status  = open_state(&state, bytes, table, row, request->nrows);
+  // One iteration: bucket b, the sorted wavenumbers first[b] ...
+  // first[b + 1] - 1.
+  for (int b=0; b<nbuckets && CUDEFT_OK == status; b++) {
+    status = integrate_bucket(&state, table, request, options,
+                              order + first[b], first[b + 1] - first[b],
+                              results, &nmissed);
   }
+  status |= close_state(&state);
   cudeft_warn_missed(nmissed, request->nk,
                      (CUDEFT_PMM_2LOOP == request->term) ? 5 : 2, options);
   return status;
@@ -3213,8 +3168,8 @@ static int integrate_buckets(
 // ============================================================================
 // [SECTION] THE BISPECTRUM
 //
-// The processor side of b_mmm with the term "1". One worker on GPU 0
-// computes the triangles in groups of up to MAX_TRIANGLES. All active
+// The processor side of b_mmm with the term "1". It computes the triangles
+// in groups of up to MAX_TRIANGLES. All active
 // triangles of a group share each launch, one row of blocks for each slot.
 // ============================================================================
 
@@ -3224,11 +3179,11 @@ static int integrate_buckets(
 // nactive x 16 rows of blocks, one for each slot. do_adapt is 1 in the
 // rounds that adapt the grids.
 //
-// Side effects: queues a stage in the stream of s. Thread safety: the worker
+// Side effects: queues a stage in the stream of s. Thread safety: one thread
 // calls it for its own state.
 //
 // Parameters:
-//   s         - the worker
+//   s         - the state of the call
 //   lattice   - the lattice of this round
 //   lnq_range - ln lambda - ln q_min
 //   nactive   - number of active triangles, 1 ... MAX_TRIANGLES
@@ -3240,7 +3195,7 @@ static int integrate_buckets(
 //   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int start_bispectrum_sum(
-    gpu_state* s,              // the worker
+    gpu_state* s,              // the state of the call
     const cudeft_lattice& lattice,  // the lattice of this round
     const double lnq_range,    // ln lambda - ln q_min
     const int nactive,         // number of active triangles
@@ -3270,11 +3225,11 @@ static int start_bispectrum_sum(
 // sum_bispectrum_listed. lnq_range is rounded to a float for the 32-bit
 // stage.
 //
-// Side effects: queues the stages and adds to g->sums. Thread safety: the
-// worker calls it for its own state.
+// Side effects: queues the stages and adds to g->sums. Thread safety: one
+// thread calls it for its own state.
 //
 // Parameters:
-//   s         - the worker
+//   s         - the state of the call
 //   lattice   - the lattice of this round
 //   lnq_range - ln lambda - ln q_min
 //   nactive   - number of active triangles, 1 ... MAX_TRIANGLES
@@ -3285,7 +3240,7 @@ static int start_bispectrum_sum(
 //   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int add_bispectrum_mixed(
-    gpu_state* s,              // the worker
+    gpu_state* s,              // the state of the call
     const cudeft_lattice& lattice,  // the lattice of this round
     const double lnq_range,    // ln lambda - ln q_min
     const int nactive,         // number of active triangles
@@ -3344,11 +3299,11 @@ static int add_bispectrum_mixed(
 // its last mean, and *nmissed counts it.
 //
 // Side effects: uses the GPU memory of s and the workspace host; writes
-// results[first ... first + n - 1]. Thread safety: the worker calls it for
+// results[first ... first + n - 1]. Thread safety: one thread calls it for
 // its own state.
 //
 // Parameters:
-//   s       - the worker
+//   s       - the state of the call
 //   host    - workspace: the processor copy of the group
 //   request - the request of b_mmm
 //   options - the allowed errors and n_calls
@@ -3363,7 +3318,7 @@ static int add_bispectrum_mixed(
 //   CUDEFT_OK, or CUDEFT_ERROR after a message on stderr
 // ---------------------------------------------------------------------------
 static int integrate_triangles(
-    gpu_state* s,              // the worker
+    gpu_state* s,              // the state of the call
     bispectrum_host* host,     // workspace
     const cudeft_bispec_request* request,  // the request of b_mmm
     const cudeft_options* options,  // the allowed errors and n_calls
@@ -3508,15 +3463,15 @@ extern "C" int cudeft_gpu_available(void)
 }
 
 // ---------------------------------------------------------------------------
-// The loop terms of the power spectrum at every wavenumber of the request,
-// on all GPUs (p_mm with device = "gpu")
+// The loop terms of the power spectrum at every wavenumber of the request
+// (p_mm with device = "gpu")
 //
 // The steps:
 //   1. the input table of the linear spectrum (cudeft_spectrum_init), and
 //      its rows in the layout of the GPU (make_spectrum_rows);
 //   2. the buckets: cudeft_make_buckets sorts the wavenumbers into order
 //      and groups up to 64 of them whose ln k differ by at most ln 4;
-//   3. integrate_buckets: the workers compute the buckets.
+//   3. integrate_buckets: the integrals of every bucket.
 // Every array is freed on every path. The result of wavenumber i goes to
 // results[i], whatever the order of the request.
 //
@@ -3524,9 +3479,7 @@ extern "C" int cudeft_gpu_available(void)
 // memory. GPU 0 is the current GPU of the calling thread afterwards
 // (integrate_buckets).
 // Thread safety: several threads of the caller may call it at the same
-// time, because the calls share no memory. It starts its own OpenMP threads
-// (integrate_buckets): do not call it from inside an OpenMP parallel
-// region, where it would run on one thread.
+// time, because the calls share no memory.
 //
 // Parameters:
 //   request - the request: term, cutoff, linear spectrum and wavenumbers
@@ -3571,11 +3524,11 @@ extern "C" int cudeft_gpu_pmm_batch(
 }
 
 // ---------------------------------------------------------------------------
-// The one-loop bispectrum of every triangle of the request, on GPU 0
-// (b_mmm with the term "1" and device = "gpu")
+// The one-loop bispectrum of every triangle of the request (b_mmm with the
+// term "1" and device = "gpu")
 //
-// One worker on GPU 0 computes the triangles in groups of MAX_TRIANGLES, one
-// group after the other (integrate_triangles). The workspace host, about
+// The triangles run in groups of MAX_TRIANGLES, one group after the other
+// (integrate_triangles). The workspace host, about
 // 3 MB, is allocated once with malloc. A group starts only if every group
 // before it succeeded. The tree-level terms of the bispectrum never come
 // here: batch.c computes them on the processor.
@@ -3587,8 +3540,7 @@ extern "C" int cudeft_gpu_pmm_batch(
 // memory. GPU 0 is the current GPU of the calling thread afterwards
 // (cudaSetDevice of open_state).
 // Thread safety: several threads of the caller may call it at the same
-// time, because the calls share no memory. It runs on the calling thread
-// and starts no OpenMP threads.
+// time, because the calls share no memory.
 //
 // Parameters:
 //   request - the request: cutoff, linear spectrum and triangles
@@ -3617,7 +3569,7 @@ extern "C" int cudeft_gpu_bispec_1loop_batch(
   } else {
     gpu_state state;
     int nmissed = 0;  // triangles above their allowed error
-    status = open_state(&state, 0, sizeof(bispectrum_arrays), &table, row,
+    status = open_state(&state, sizeof(bispectrum_arrays), &table, row,
                         request->nrows);
     for (int first=0; first<request->ntri; first+=MAX_TRIANGLES) {
       const int left = request->ntri - first;

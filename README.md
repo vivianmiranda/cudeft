@@ -26,13 +26,11 @@ its equations.
     2. [Momenta in units of k](#units_of_k)
     3. [One set of samples for every wavenumber of a bucket](#shared_samples)
     4. [The kernels once for each sample](#kernels_once)
-    5. [Vectors and 32-bit numbers](#vectors)
-    6. [Samples from a lattice](#lattice_samples)
-8. [Known limits](#limits)
+    5. [Samples from a lattice](#lattice_samples)
 
 ### Common questions raised by developers
 
-9. [Appendices about the installation](#appendix_install)
+8. [Appendices about the installation](#appendix_install)
     1. [FAQ: What does the installation need?](#needs)
     2. [FAQ: How can users prepare a computer with an NVIDIA GPU?](#nvidia_gpu)
     3. [FAQ: How can users install cudeft with the libraries of Cocoa?](#install_cocoa)
@@ -41,10 +39,15 @@ its equations.
     6. [FAQ: Why are Armadillo or spdlog not found?](#libraries)
     7. [FAQ: Why are CARMA or SIMDe not found?](#headers)
     8. [FAQ: Why is nvcc not found?](#nvcc)
-10. [Appendices about running](#appendix_run)
+9. [Appendices about running](#appendix_run)
     1. [FAQ: What does a ValueError of p_mm or b_mmm mean?](#valueerror)
     2. [FAQ: How many threads does a calculation use?](#threads)
-    3. [FAQ: How can users get the loops at another redshift?](#redshift)
+    3. [FAQ: How does cudeft share the cores with CAMB?](#bound_threads)
+    4. [FAQ: How can each walker of an MCMC use its own GPU?](#mpi)
+    5. [FAQ: How can users get the loops at another redshift?](#redshift)
+10. [Appendices about the calculation](#appendix_calculation)
+    1. [FAQ: How does the code use vectors and 32-bit numbers?](#vectors)
+    2. [FAQ: What are the known limits?](#limits)
 11. [Appendices about the repository](#appendix_repository)
     1. [FAQ: What do the folders of the repository contain?](#folders)
 
@@ -262,7 +265,7 @@ with the same length.
 | `epsrel` | `1e-3` | the requested relative error |
 | `epsabs` | `1e-12` | the requested absolute error |
 | `epsabs_scale` | `True` | `True`: `epsabs` is in units of $`P_\mathrm{lin}(k)`$ for `p_mm`, and of $`\lvert B_\text{tree} \rvert`$ for `b_mmm` ([Accuracy, threads and the GPU](#accuracy)) |
-| `n_calls` | `p_mm`: `None`, which is 10,000,000 for `"2"` and 100,000 for `"1"` and `"quad"`; `b_mmm`: `100000` | sets the largest number of samples of each integral: 64 or 32 times `n_calls`, but at least a fixed number ([Known limits](#limits)); a number is used as given |
+| `n_calls` | `p_mm`: `None`, which is 10,000,000 for `"2"` and 100,000 for `"1"` and `"quad"`; `b_mmm`: `100000` | sets the largest number of samples of each integral: 64 or 32 times `n_calls`, but at least a fixed number ([FAQ: What are the known limits?](#limits)); a number is used as given |
 | `device` | `"auto"` | `"auto"`, `"cpu"` or `"gpu"` ([Accuracy, threads and the GPU](#accuracy)) |
 
 Every array is copied, so the caller's arrays never change. The table of the
@@ -340,7 +343,7 @@ which give 16 independent estimates of each integral
 
 A smaller error costs more samples: half the error needs two to four times as
 many. The function does not return the error. A request that needs more samples
-than the cap that `n_calls` sets stops at the cap ([Known limits](#limits)).
+than the cap that `n_calls` sets stops at the cap ([FAQ: What are the known limits?](#limits)).
 
 **Threads.** On the processor, OpenMP starts one thread for each hardware
 thread by default. With hyperthreading, a core has two hardware threads, which
@@ -349,14 +352,12 @@ one thread for each core instead: set `OMP_NUM_THREADS` to the number of
 cores, before Python starts. The results have the same digits for any number
 of threads.
 
-**Do not bind the threads** with `OMP_PROC_BIND` or `OMP_PLACES` in a program
-that also runs CAMB, as the examples do. CAMB brings its own copy of the
-OpenMP library, and `cudeft` uses another. With binding, the copy that Python
-loads first fixes the main thread to one core, and the other copy then runs
-all its threads on that core. On the Xeon 6527P with 24 bound threads, CAMB
-took 5.8 s instead of 0.5 s when `cudeft` was imported first, and the two
-loops of the main example 34 s instead of 1.6 s when CAMB was imported first
-([Known limits](#limits)).
+**Threads on fixed cores.** This is optional. OpenMP can bind each thread to a core
+of its own, as Cocoa does for its MPI runs. Set both variables together:
+`OMP_PLACES=cores` and `OMP_PROC_BIND=close`. Without `OMP_PLACES=cores`, the
+second variable can put two threads on one core. Binding also works in a program
+that runs CAMB, whichever package Python imports first
+([FAQ: How does cudeft share the cores with CAMB?](#bound_threads)).
 
 **Step :one:** Find the number of cores. On Linux, multiply the lines
 `Core(s) per socket` and `Socket(s)` of `lscpu`; on a Mac, use
@@ -386,7 +387,7 @@ more 32-bit than 64-bit operations in the same time. The package therefore
 mixes the two (Table 4). In a mixed sum, a sample that needs 64 bits gets 64
 bits and the others get 32 bits. At every 64th point of the lattice, the
 32-bit samples are also computed in 64 bits, which corrects the average of the
-32-bit samples ([Vectors and 32-bit numbers](#vectors)).
+32-bit samples ([FAQ: How does the code use vectors and 32-bit numbers?](#vectors)).
 
 **Table 4.** The arithmetic of each device. $`\Lambda`$ is the cutoff and
 $`k_\mathrm{max}`$ the largest wavenumber of a bucket, a group of up to 64
@@ -418,7 +419,7 @@ $`P_{22}`$ as the example:
 - the kernels are evaluated once for each sample, and the lengths that they
   share are computed once;
 - vectors of four or eight numbers, and 32-bit numbers where they keep enough
-  digits;
+  digits ([FAQ: How does the code use vectors and 32-bit numbers?](#vectors));
 - a lattice and an importance grid need fewer samples for the same error.
 
 [source/README.md](source/README.md) gives the equations of every term.
@@ -427,28 +428,27 @@ $`P_{22}`$ as the example:
 
 **Table 5.** The times of the main example, in seconds: the three calls of
 `p_mm` that `matter_power.py` times after its warm-up call. CAMB is not
-included. Each time is the median of three runs or more, on a computer that ran
-nothing else. On the processor, `OMP_NUM_THREADS` sets the threads, without
+included. Each time is the median of three runs or more (one run for one
+thread), on a computer that ran nothing else. On the processor, `OMP_NUM_THREADS` sets the threads, without
 binding.
 
 | Device | Threads | `"1"` | `"quad"` | `"2"` | All three |
 | --- | --- | --- | --- | --- | --- |
-| NVIDIA H200 NVL | | 0.003 | 0.002 | 0.178 | 0.182 |
-| NVIDIA RTX 3090 | | 0.007 | 0.007 | 0.396 | 0.410 |
-| Intel Xeon Platinum 8592+, 64 cores | 64 | 0.004 | 0.003 | 1.003 | 1.010 |
-| Intel Xeon 6527P, 24 cores | 24 | 0.004 | 0.005 | 1.642 | 1.651 |
-| Intel Xeon 6527P | 12 | 0.025 | 0.030 | 3.323 | 3.377 |
-| Intel Xeon 6527P | 1 | 0.070 | 0.087 | 37.620 | 37.778 |
+| NVIDIA H200 NVL | | 0.001 | 0.002 | 0.179 | 0.182 |
+| NVIDIA RTX 3090 | | 0.007 | 0.007 | 0.418 | 0.433 |
+| Intel Xeon Platinum 8592+, 64 cores | 64 | 0.004 | 0.003 | 0.749 | 0.755 |
+| Intel Xeon 6527P, 24 cores | 24 | 0.004 | 0.005 | 1.676 | 1.685 |
+| Intel Xeon 6527P | 12 | 0.024 | 0.030 | 3.259 | 3.313 |
+| Intel Xeon 6527P | 1 | 0.070 | 0.087 | 37.755 | 37.913 |
 
 - The two-loop term takes 97% of the time or more: its kernels have five
   legs, and its integral five variables.
 - On the Xeon 6527P, the time of two loops falls almost in proportion to the
-  number of cores: 24 threads are 23 times faster than one thread. With many more
-  cores the gain is smaller. A round has 256 parts, and with 64 threads each thread
-  gets only 4 of them, so the others wait for the slowest
+  number of cores: 24 threads are 22 times faster than one thread. A round of two
+  loops has 1,024 parts, so that also 64 threads find work until its end
   ([How the bits stay reproducible](source/README.md#bits)).
-- The H200 computes two loops in 64 bits only, 2.2 times faster than the RTX 3090
-  with its mixed sum and 5.6 times faster than the 64 cores of the Platinum 8592+.
+- The H200 computes two loops in 64 bits only, 2.3 times faster than the RTX 3090
+  with its mixed sum and 4.2 times faster than the 64 cores of the Platinum 8592+.
 - The one-loop terms take a few hundredths of a second or less.
 
 To measure the times on another computer, use the active environment of the
@@ -630,31 +630,6 @@ contains the group reuses them. The divisions, the slowest of these
 operations, happen only there
 ([The kernels as groups of momenta](source/README.md#groups)).
 
-## Vectors and 32-bit numbers <a name="vectors"></a>
-
-**Vectors.** The processor computes four samples at once in a vector of four
-64-bit numbers, with SIMD instructions ("single instruction, multiple data":
-one instruction for several numbers). Each position of a vector is a lane. In
-the kernels, each lane holds one sample; in the sums over the wavenumbers,
-each lane holds one wavenumber of the bucket
-([Vectors of four and eight numbers](source/README.md#vectors)).
-
-**32-bit numbers.** A vector holds eight 32-bit numbers, so the two-loop
-kernels cost about half as much in 32 bits. But 32 bits keep only about 7
-digits, and the kernels subtract large numbers that almost cancel. So the code
-sends a sample to 64 bits when one of its momenta is very short or very long
-compared with $`k`$, or when a sum of its momenta nearly cancels. The other
-samples go to 32 bits. At every 64th point of the lattice, these samples are
-computed in both precisions, and 64 times the difference of their two values
-corrects the average of the 32-bit samples. The sum then has the average of
-the 64-bit sum, and only its error grows a little
-([The mixed 32-bit and 64-bit calculation](source/README.md#mixed)).
-Table 4 shows where each device mixes the precisions.
-
-**The GPU.** On the GPU, thousands of threads run at the same time, and each
-adds 4 or 16 samples of a round
-([source/cuda/README.md](source/cuda/README.md)).
-
 ## Samples from a lattice <a name="lattice_samples"></a>
 
 **The lattice.** The samples are not random numbers. Point $`i`$ of the unit
@@ -701,65 +676,6 @@ narrow cell therefore has a high density of samples. The weight is part of
 $`J_i`$. All wavenumbers of a bucket share their samples, so they share one
 grid, which the first rounds adapt to all of them
 ([The importance grid](source/README.md#grid)).
-
-# Known limits <a name="limits"></a>
-
-- **The table.** The linear spectrum must have equal steps in $`\ln k`$, within
-  0.1% of a step, and finite numbers. The code refuses another table: interpolate
-  it first, and replace $`P = 0`$ by a small number. It also refuses a table whose
-  first or last straight line climbs above $`\ln P = 50`$ at a momentum that the
-  calculation reads: give more rows at that end.
-- **No errors, one warning.** The functions return the values, not their errors.
-  An integral that does not reach the requested error before the largest number of
-  samples returns the value it has, and one line on the standard error stream
-  counts such integrals of the call. Triangles with one very short side need the
-  most samples.
-- **Spectra without a turnover.** At two loops, the error estimate can be too small
-  if $`P_\mathrm{lin}`$ does not fall towards $`k = 0`$, such as a power law
-  $`k^n`$ with $`n \le 0`$: a few samples at small loop momenta then carry most of
-  the scatter. The spectrum of cold dark matter falls as $`k`$ there.
-- **`n_calls`.** It is not a number of samples. It sets the cap of the samples of
-  each integral, summed over the 16 replicates: $`64\,n_\mathrm{calls}`$ for one
-  loop, quad and the bispectrum, $`32\,n_\mathrm{calls}`$ for two loops, but at
-  least 16,777,216, 33,554,432 and 1,048,576. Below 262,144 at one loop, 524,288
-  for the bispectrum and 32,768 at two loops, `n_calls` therefore has no effect
-  ([source/README.md](source/README.md#n_calls)). The default 100,000 of one
-  loop, quad and the bispectrum lies below these limits; the default
-  10,000,000 of two loops gives 320 million samples.
-- **NumPy.** The package is built for NumPy 1. A later `pip install` of another
-  package that upgrades NumPy to version 2 breaks it: install `cudeft` again, or
-  keep NumPy below 2.
-- **GPU digits.** The GPU adds its samples in an order that changes from run to run.
-  Its results change too: by more than rounding, because the sums also move the
-  importance grid, but by much less than the requested error.
-- **Several GPUs.** `p_mm` spreads its buckets over all GPUs that CUDA shows, and
-  `b_mmm` uses the first one. The code was tested with one GPU only.
-- **Processes.** After a first call, do not copy the Python process with `fork`,
-  the default of `multiprocessing` on Linux. The threads of OpenMP do not survive
-  the copy, and the next call in the copy can wait forever, after a call on the
-  processor or on the GPU. After a call on the GPU, or after `has_gpu()`, the copy
-  cannot use the GPU either. Use `multiprocessing.set_start_method("spawn")`, or
-  start the processes before the first call.
-- **Bound threads.** `OMP_PROC_BIND` or `OMP_PLACES` in a program that also
-  runs CAMB put all threads of one of the two packages on one core: CAMB and
-  `cudeft` bring two copies of the OpenMP library, and the copy that loads
-  first fixes the main thread to its first core
-  ([Accuracy, threads and the GPU](#accuracy)). Set `OMP_NUM_THREADS` alone.
-- **Very large cutoffs.** At a loop momentum $`q \gg k`$, a kernel is a small
-  difference of large numbers, and a 64-bit number keeps fewer of its digits as
-  $`q/k`$ grows. Above a limit of $`\Lambda/k`$ the samples scatter, and the call
-  warns that it did not reach the requested error. The main example has
-  $`\Lambda/k \le 2000`$, far below the limits:
-  - two loops: about $`10^5`$;
-  - one loop: a limit that depends on how fast $`P_\mathrm{lin}`$ falls at large
-    $`k`$. It is about $`10^6`$ for $`P_\mathrm{lin} \propto k^{-1}`$, $`10^8`$ for
-    $`k^{-2}`$ and $`10^9`$ for cold dark matter.
-
-  Above about $`\Lambda/k = 10^{15}`$, the results can be wrong by any factor
-  without a warning.
-- **Stopping a call.** Ctrl-C takes effect when the running call of `cudeft` ends.
-- **Processors.** On x86 processors, the build uses the AVX2 instructions
-  (`-march=x86-64-v3`), so the package runs only on processors that have them.
 
 # Appendices about the installation <a name="appendix_install"></a>
 
@@ -833,9 +749,9 @@ the [Installation](#install).
 CUDEFT_GPU=ON python -m pip install ".[examples]"
 ```
 
-`p_mm` spreads its work over all GPUs that CUDA shows, and `b_mmm` uses the first
-of them. The variable `CUDA_VISIBLE_DEVICES` chooses them:
-`export CUDA_VISIBLE_DEVICES=1` shows only the second GPU, in the order of CUDA
+A process computes on one GPU, the first one that CUDA shows to it. The variable
+`CUDA_VISIBLE_DEVICES` chooses it: `export CUDA_VISIBLE_DEVICES=1` shows only the
+second GPU, in the order of CUDA
 ([FAQ: How is the GPU chosen?](source/cuda/README.md#choose_gpu)).
 
 ## :interrobang: FAQ: How can users install cudeft with the libraries of Cocoa? <a name="install_cocoa"></a>
@@ -1039,6 +955,61 @@ machine, and more threads than cores slow the calculation. The container of
 the RTX 3090 machine shows 128 hardware threads but allows 15 cores: CAMB took
 4.1 s there with the default threads, and 1.0 s with `OMP_NUM_THREADS=15`.
 
+## :interrobang: FAQ: How does cudeft share the cores with CAMB? <a name="bound_threads"></a>
+
+The pip package of CAMB brings its own copy of the OpenMP library, and `cudeft`
+uses the copy of the system or of conda. With `OMP_PROC_BIND`, the copy that
+Python loads first binds the main thread to one core. The other copy asks Linux
+which cores the main thread may use, and would find this core only.
+
+`cudeft` avoids this when Python imports it. It gives the main thread all its cores
+while its compiled module loads, and then restores the thread as it was
+(`_load_compiled_module` of `python/cudeft/__init__.py`). Both copies then know all
+the cores, in either order of the imports. Under MPI, these are the cores that the
+launcher gives to the process.
+
+A CAMB that is compiled in the same conda environment, as in Cocoa, uses the same
+copy of the library as `cudeft`. There is then one copy, and nothing to share.
+
+## :interrobang: FAQ: How can each walker of an MCMC use its own GPU? <a name="mpi"></a>
+
+A sampler runs its walkers as MPI processes. Each process computes on one GPU, the
+first one that CUDA shows to it. So give every process a GPU of its own, with the
+environment variable `CUDA_VISIBLE_DEVICES`.
+
+The MPI launcher numbers the processes of a computer from 0, in an environment
+variable: `OMPI_COMM_WORLD_LOCAL_RANK` with Open MPI, `MPI_LOCALRANKID` with MPICH
+and Intel MPI, and `SLURM_LOCALID` with the `srun` of Slurm. The examples below use
+Open MPI and a program `chain.py`.
+
+**Step :one:** Share the cores of the computer among the walkers, here 24 cores
+among 4 walkers.
+
+```bash
+export OMP_NUM_THREADS=6
+```
+
+**Step :two:** Start the walkers. `--map-by numa:pe=${OMP_NUM_THREADS}` gives each
+process as many cores as it has threads. Without it, Open MPI gives a process one
+core, and all its threads run there. Choose the command for your computer.
+
+- At least one GPU for each walker, here 4 walkers:
+
+  ```bash
+  mpirun -n 4 --bind-to core --map-by numa:pe=${OMP_NUM_THREADS} bash -c 'CUDA_VISIBLE_DEVICES=$OMPI_COMM_WORLD_LOCAL_RANK exec python chain.py'
+  ```
+
+- Fewer GPUs than walkers, here 4 walkers on 2 GPUs. The operator `%` gives the
+  rest of a division, so the walkers get the GPUs 0, 1, 0 and 1. Walkers on the
+  same GPU share its time.
+
+  ```bash
+  mpirun -n 4 --bind-to core --map-by numa:pe=${OMP_NUM_THREADS} bash -c 'CUDA_VISIBLE_DEVICES=$((OMPI_COMM_WORLD_LOCAL_RANK % 2)) exec python chain.py'
+  ```
+
+With Slurm, the option `--gpus-per-task=1` of `srun` gives each process a GPU of its
+own, and no variable is needed.
+
 ## :interrobang: FAQ: How can users get the loops at another redshift? <a name="redshift"></a>
 
 Pass the linear spectrum of that redshift, or rescale the results at $`z = 0`$ with
@@ -1054,6 +1025,85 @@ $`P_\mathrm{lin}(k, z)`$ equals $`D(z)^4`$ or $`D(z)^6`$ times the term from
 $`P_\mathrm{lin}(k, 0)`$ when the growth does not depend on $`k`$. Massive neutrinos
 make it depend on $`k`$ a little, so the rescaling is then an approximation as
 well.
+
+# Appendices about the calculation <a name="appendix_calculation"></a>
+
+## :interrobang: FAQ: How does the code use vectors and 32-bit numbers? <a name="vectors"></a>
+
+**Vectors.** The processor computes four samples at once in a vector of four
+64-bit numbers, with SIMD instructions ("single instruction, multiple data":
+one instruction for several numbers). Each position of a vector is a lane. In
+the kernels, each lane holds one sample; in the sums over the wavenumbers,
+each lane holds one wavenumber of the bucket
+([Vectors of four and eight numbers](source/README.md#vectors)).
+
+**32-bit numbers.** A vector holds eight 32-bit numbers, so the two-loop
+kernels cost about half as much in 32 bits. But 32 bits keep only about 7
+digits, and the kernels subtract large numbers that almost cancel. So the code
+sends a sample to 64 bits when one of its momenta is very short or very long
+compared with $`k`$, or when a sum of its momenta nearly cancels. The other
+samples go to 32 bits. At every 64th point of the lattice, these samples are
+computed in both precisions, and 64 times the difference of their two values
+corrects the average of the 32-bit samples. The sum then has the average of
+the 64-bit sum, and only its error grows a little
+([The mixed 32-bit and 64-bit calculation](source/README.md#mixed)).
+Table 4 shows where each device mixes the precisions.
+
+**The GPU.** On the GPU, thousands of threads run at the same time, and each
+adds 4 or 16 samples of a round
+([source/cuda/README.md](source/cuda/README.md)).
+
+## :interrobang: FAQ: What are the known limits? <a name="limits"></a>
+
+- **The table.** The linear spectrum must have equal steps in $`\ln k`$, within
+  0.1% of a step, and finite numbers. The code refuses another table: interpolate
+  it first, and replace $`P = 0`$ by a small number. It also refuses a table whose
+  first or last straight line climbs above $`\ln P = 50`$ at a momentum that the
+  calculation reads: give more rows at that end.
+- **No errors, one warning.** The functions return the values, not their errors.
+  An integral that does not reach the requested error before the largest number of
+  samples returns the value it has, and one line on the standard error stream
+  counts such integrals of the call. Triangles with one very short side need the
+  most samples.
+- **Spectra without a turnover.** At two loops, the error estimate can be too small
+  if $`P_\mathrm{lin}`$ does not fall towards $`k = 0`$, such as a power law
+  $`k^n`$ with $`n \le 0`$: a few samples at small loop momenta then carry most of
+  the scatter. The spectrum of cold dark matter falls as $`k`$ there.
+- **`n_calls`.** It is not a number of samples. It sets the cap of the samples of
+  each integral, summed over the 16 replicates: $`64\,n_\mathrm{calls}`$ for one
+  loop, quad and the bispectrum, $`32\,n_\mathrm{calls}`$ for two loops, but at
+  least 16,777,216, 33,554,432 and 1,048,576. Below 262,144 at one loop, 524,288
+  for the bispectrum and 32,768 at two loops, `n_calls` therefore has no effect
+  ([source/README.md](source/README.md#n_calls)). The default 100,000 of one
+  loop, quad and the bispectrum lies below these limits; the default
+  10,000,000 of two loops gives 320 million samples.
+- **NumPy.** The package is built for NumPy 1. A later `pip install` of another
+  package that upgrades NumPy to version 2 breaks it: install `cudeft` again, or
+  keep NumPy below 2.
+- **GPU digits.** The GPU adds its samples in an order that changes from run to run.
+  Its results change too: by more than rounding, because the sums also move the
+  importance grid, but by much less than the requested error.
+- **Processes.** After a first call, do not copy the Python process with `fork`,
+  the default of `multiprocessing` on Linux. The threads of OpenMP do not survive
+  the copy, and the next call in the copy can wait forever, after a call on the
+  processor or on the GPU. After a call on the GPU, or after `has_gpu()`, the copy
+  cannot use the GPU either. Use `multiprocessing.set_start_method("spawn")`, or
+  start the processes before the first call.
+- **Very large cutoffs.** At a loop momentum $`q \gg k`$, a kernel is a small
+  difference of large numbers, and a 64-bit number keeps fewer of its digits as
+  $`q/k`$ grows. Above a limit of $`\Lambda/k`$ the samples scatter, and the call
+  warns that it did not reach the requested error. The main example has
+  $`\Lambda/k \le 2000`$, far below the limits:
+  - two loops: about $`10^5`$;
+  - one loop: a limit that depends on how fast $`P_\mathrm{lin}`$ falls at large
+    $`k`$. It is about $`10^6`$ for $`P_\mathrm{lin} \propto k^{-1}`$, $`10^8`$ for
+    $`k^{-2}`$ and $`10^9`$ for cold dark matter.
+
+  Above about $`\Lambda/k = 10^{15}`$, the results can be wrong by any factor
+  without a warning.
+- **Stopping a call.** Ctrl-C takes effect when the running call of `cudeft` ends.
+- **Processors.** On x86 processors, the build uses the AVX2 instructions
+  (`-march=x86-64-v3`), so the package runs only on processors that have them.
 
 # Appendices about the repository <a name="appendix_repository"></a>
 

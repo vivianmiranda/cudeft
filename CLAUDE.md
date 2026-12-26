@@ -104,9 +104,12 @@ maps to it.
   under `# Appendices about <topic>` groups; steps as `**Step :one:**`. Cite a section by its title, never by a
   number. Inline math as $`x`$ on one line, display math in ```` ```math ```` blocks with `\tag{n}`.
 - Python docstrings: `Arguments:`, `Returns:` and `Raises:`, as in `python/cudeft/__init__.py`.
-- Every number in a README comes from a program of the repository (the times from `matter_power.py`), from a
-  data file that a test reads (`tests/data`), from a formula of the code, or is a documented fact of the
-  hardware or of statistics, with its source. Quote times only from an idle machine.
+- Every number in a README comes from a program of the repository, from a data file that a test reads
+  (`tests/data`), from a formula of the code, or is a documented fact of the hardware or of statistics, with its
+  source. The times of the main example (the table in the section The times) come from `matter_power.py`.
+  Measurements that explain the code, such as the gain of the buckets, counts of instructions or the limits of
+  the cutoff, may come from a script outside the repository. The README then states the computer and the
+  settings. Quote times only from an idle machine.
 
 ## SIMD: always SIMDe
 

@@ -177,17 +177,11 @@ if(CUDEFT_GPU)
   # code for the processor to the C++ compiler of the system, the host
   # compiler.
   #
-  # The code for the processor runs OpenMP threads, one or more for each GPU
-  # (source/cuda/README.md). -Xcompiler=-fopenmp passes the OpenMP flag to
-  # the host compiler, and OpenMP::OpenMP_CXX adds the runtime library of
-  # OpenMP to the link. PUBLIC passes the definition CUDEFT_HAS_BATCH_GPU to
-  # every target that links the library, here the module: batch.c and
-  # batch_gpu.h then call the GPU functions.
+  # PUBLIC passes the definition CUDEFT_HAS_BATCH_GPU to every target that
+  # links the library, here the module: batch.c and batch_gpu.h then call the
+  # GPU functions.
   add_library(cudeft_cuda STATIC source/cuda/cuda_batch.cu)
-  target_compile_options(cudeft_cuda PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
   target_compile_definitions(cudeft_cuda PUBLIC CUDEFT_HAS_BATCH_GPU)
-  target_link_libraries(cudeft_cuda PRIVATE OpenMP::OpenMP_CXX)
 endif()
 
 # --- 2. THE PYTHON MODULE (_cudeft) ---

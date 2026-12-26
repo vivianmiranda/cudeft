@@ -31,7 +31,7 @@
 //   bispectrum_arrays
 //   integral_set       the active integrals and their sums (processor)
 //   bispectrum_host    the processor copy of a group of triangles
-//   gpu_state          what one worker holds during one call
+//   gpu_state          what one call holds: its stream and its GPU memory
 // ---------------------------------------------------------------------------
 #ifndef CUDEFT_STRUCTS_CUDA_H
 #define CUDEFT_STRUCTS_CUDA_H
@@ -56,14 +56,6 @@
                                        // instruction together
 #define WARPS_PER_BLOCK (THREADS_PER_BLOCK/WARP)  // 4
 #define WHOLE_WARP 0xffffffffu         // mask of all threads of a warp
-
-// Workers. integrate_buckets of cuda_batch.cu starts WORKERS_PER_GPU threads
-// of OpenMP on the processor for each GPU. Each one is a worker, with its
-// own stream and memory, and computes whole buckets. While one worker waits
-// for a copy or adapts its grid on the processor, the stages of the other
-// keep the GPU busy.
-#define WORKERS_PER_GPU 2              // streams that work on buckets at the
-                                       // same time
 
 // Triangles of one launch. A launch of the bispectrum has one row of blocks
 // for each slot: an active triangle and one of its CUDEFT_NREP = 16
@@ -375,10 +367,10 @@ typedef struct
 // ---------------------------------------------------------------------------
 // The GPU memory of one bucket of wavenumbers
 //
-// One worker allocates the struct once for a call (open_state), and every
-// bucket of the worker uses it again. The struct lies in the memory of the
-// GPU: the processor never reads its members, it only computes their
-// addresses, such as &g->sums, for its copies.
+// A call allocates the struct once (open_state), and every bucket of the call
+// uses it again. The struct lies in the memory of the GPU: the processor
+// never reads its members, it only computes their addresses, such as
+// &g->sums, for its copies.
 //
 // The list of samples for 64 bits is the last member. One loop and quad need
 // no list, so their allocation ends at offsetof(bucket_arrays, listed), and
@@ -479,12 +471,11 @@ typedef struct
 } bispectrum_host;
 
 // ---------------------------------------------------------------------------
-// What a worker holds during one call
+// What one call holds on the GPU
 //
-// A worker is one thread of the processor that drives the GPU. It owns a
-// stream, the queue in which the GPU executes its copies and stages in
-// order, and one allocation of GPU memory. open_state fills the struct and
-// close_state releases it.
+// A call owns a stream, the queue in which the GPU executes its copies and
+// stages in order, and one allocation of GPU memory. open_state fills the
+// struct and close_state releases it.
 //
 // One allocation. memory starts with bucket_arrays (power spectrum) or
 // bispectrum_arrays (bispectrum). The rows of the spectrum follow at the

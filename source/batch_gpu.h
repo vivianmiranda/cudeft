@@ -31,10 +31,9 @@
 //
 // Threads. The library keeps no global state, and each call has its own
 // memory and its own streams on the GPU. So several threads of the caller
-// may call these functions at the same time; calls on one GPU share its
-// time and its memory. cudeft_gpu_pmm_batch starts its own OpenMP threads
-// (the workers): do not call it from inside an OpenMP parallel region, where
-// it would run on one thread.
+// may call these functions at the same time; the calls share the time and
+// the memory of the GPU. Every call uses GPU 0, the first one that CUDA shows
+// to the program (the environment variable CUDA_VISIBLE_DEVICES chooses it).
 // ---------------------------------------------------------------------------
 #ifndef CUDEFT_BATCH_GPU_H
 #define CUDEFT_BATCH_GPU_H
@@ -66,16 +65,13 @@ int cudeft_gpu_available(void);  // 1 if CUDA finds a GPU, else 0
 // ---------------------------------------------------------------------------
 // One term of the power spectrum at every wavenumber of a request, on the
 // GPU: the same term, buckets and rules as cudeft_pmm_batch on the
-// processor. The buckets are divided among all GPUs.
+// processor.
 //
 // Side effects: writes results. The GPU memory and streams exist only
 // during the call, and nothing is kept between calls. GPU 0 is the current
-// GPU of the calling thread afterwards (cudaSetDevice of worker 0).
+// GPU of the calling thread afterwards (cudaSetDevice).
 // Thread safety: several threads of the caller may call it at the same
-// time, because the calls share no memory. It starts its own OpenMP threads,
-// two for each GPU and at most one for each bucket (WORKERS_PER_GPU of
-// cuda/structs_cuda.h): do not call it from inside an OpenMP parallel
-// region, where it would run on one thread.
+// time, because the calls share no memory.
 //
 // Parameters:
 //   request - what to compute, already checked, with nk >= 1; only read
@@ -102,8 +98,7 @@ int cudeft_gpu_pmm_batch(        // CUDEFT_OK or CUDEFT_ERROR
 // the call, and nothing is kept between calls. GPU 0 is the current GPU of
 // the calling thread afterwards (cudaSetDevice).
 // Thread safety: several threads of the caller may call it at the same
-// time, because the calls share no memory. The call runs on the first GPU
-// (number 0) from the thread that calls it, and starts no OpenMP threads.
+// time, because the calls share no memory.
 //
 // Parameters:
 //   request - what to compute, already checked, with ntri >= 1 and the

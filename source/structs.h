@@ -77,8 +77,9 @@
 //                again. A main round continues the lattice where the last
 //                one ended; each adaptation round uses its own shifts
 //                (cudeft_rounds).
-//   part         one of NPARTS = 16 fixed pieces of the points of a
-//                replicate in one round (add_round in batch.c)
+//   part         one of the fixed pieces of the points of a replicate in
+//                one round: 64 in the main rounds of two loops, else 16
+//                (add_round in batch.c)
 //   bucket       up to CUDEFT_MAX_BATCH_K wavenumbers that share every
 //                sample (cudeft_bucket)
 //   closed pair  two loop momenta q and -q inside one kernel, such as

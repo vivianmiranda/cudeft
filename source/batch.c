@@ -150,8 +150,8 @@
 // REPRODUCIBLE SUMS
 // The sum of floating-point numbers depends on their order, because every
 // addition is rounded. add_round therefore divides the samples of each
-// replicate into NPARTS = 16 parts, fixed by the numbers of the samples,
-// and adds the parts in a fixed order. The same request gives the same bits
+// replicate into 16 or 64 parts, fixed by the numbers of the samples, and
+// adds the parts in a fixed order. The same request gives the same bits
 // on any number of threads (source/README.md, section How the bits stay
 // reproducible).
 //
@@ -243,9 +243,15 @@
 // sums, and one thread computes it. The number depends on nothing else, so
 // the order of the additions, and the bits of the result, do not depend on
 // the number of threads.
-#define NPARTS 16                         // parts of a replicate in a round:
-                                          // a fixed number, so that the
-                                          // threads do not change the sums
+//
+// Two loops take almost all the time of a request, and a thread that
+// finishes its last part waits for the others. With 16 parts, a round has
+// 256 pieces of work, and 64 threads get only 4 each. So the main rounds of
+// two loops have 64 parts. The other rounds are short, and more parts would
+// only add sums.
+#define NPARTS 16                         // parts of a replicate in a round
+#define NPARTS_2LOOP 64                   // the same in the main rounds of
+                                          // two loops
 
 // The largest number of rows of the table of the samples (table_init). A row
 // takes 24 bytes, so this is 96 MB. An ordinary spectrum needs a few
@@ -338,9 +344,9 @@ static const uint64_t ALPHA_5D[5] = {
 // Example. Input rows at ln k = -3, -2, -1, 0 with ln P = 1, 1.25, 1.1, 0.9
 // change ln P by at most 0.25 in an interval, so parts = 3 and density = 3
 // rows for one unit of ln k. The power spectrum reads down to q_min/4 =
-// 2.5e-5 h/Mpc (pmm_buckets), at ln k = -10.6. This needs 8 intervals
-// before the input, or 24 rows, so logk0 = -11. Row 24 is then
-// the first input row, row 25 has ln P = 1 + 0.25/3, and row 33 is the last
+// 2.5e-5 h/Mpc (pmm_buckets), at ln k = -10.6. This is 7.6 below the input,
+// or 22.8 rows, so 23 rows come before it and logk0 = -10.67. Row 23 is then
+// the first input row, row 24 has ln P = 1 + 0.25/3, and row 32 is the last
 // input row.
 //
 // rows_f32. The 32-bit copy holds P/unit_f32, at most 1, so that the
@@ -1061,19 +1067,22 @@ static int table_init(
   //
   // steepest is the largest change of ln P in one input interval. parts =
   // 1 + floor(steepest/0.1) makes the change in one row steepest/parts,
-  // below MAX_SMALL_EXPONENT. before counts the rows below the first input
-  // row, in whole input intervals; it is 0 if the input starts below k_min.
-  // last is the larger of the row that reaches k_max and the last input row.
+  // below MAX_SMALL_EXPONENT. before counts the rows of this table below the
+  // first input row, just enough to reach k_min; it is 0 if the input starts
+  // below k_min. A whole input interval more could pass the largest double,
+  // where check_continuation of structs.c has not looked. last is the larger
+  // of the row that reaches k_max and the last input row.
   double steepest = 0.0;
   for (int i=0; i<=spec->max_idx; i++) {
     steepest = fmax(steepest, fabs(spec->slope[i]*spec->dk));
   }
-  const double gap = ceil((spec->logk0 - log(k_min))*spec->inv_dk);
+  const double gap = fmax((spec->logk0 - log(k_min))*spec->inv_dk, 0.0);
   // The number of rows, first in doubles: a steep or very fine input can ask
-  // for more rows than an int counts.
+  // for more rows than an int counts. gap and reach are lengths in intervals
+  // of the input, below and above its first row.
   const double reach = ceil((log(k_max) - spec->logk0)*spec->inv_dk);
   const double nrows = (1.0 + steepest/MAX_SMALL_EXPONENT)
-                       *(fmax(gap, 0.0) + fmax(reach, spec->max_idx + 1.0));
+                       *(gap + fmax(reach, spec->max_idx + 1.0));
   if (!(nrows <= MAX_TABLE_ROWS)) {
     log_error("cudeft: ln P changes by up to %g between two rows of the "
               "linear spectrum, and its table would need %g rows, more than "
@@ -1083,7 +1092,7 @@ static int table_init(
   }
   const int parts = 1 + (int) (steepest/MAX_SMALL_EXPONENT);
   table->density  = parts*spec->inv_dk;
-  const int before = parts*(int) fmax(gap, 0.0);  // rows before the input
+  const int before = (int) ceil(gap*parts);  // rows before the input
   table->logk0     = spec->logk0 - before/table->density;
   const double end = ceil((log(k_max) - table->logk0)*table->density);
   table->last     = (int) fmax(end, before + (spec->max_idx + 1)*parts);
@@ -1971,31 +1980,33 @@ static void add_samples(
 // parts, and the parts are added in a fixed order: the result does not depend
 // on the number of threads.
 //
-// Parts. Each replicate is divided into NPARTS = 16 parts of nearly equal
-// length, fixed by the numbers of the samples: part p of a round of N
-// points holds the samples first + floor(N p/16) ... first +
-// floor(N (p+1)/16) - 1. The threads share the 16 x 16 = 256 parts of all
-// replicates.
+// Parts. Each replicate is divided into nparts parts of nearly equal length,
+// 64 in the main rounds of two loops and 16 in the others (NPARTS_2LOOP and
+// NPARTS). The numbers of the samples fix them: part p of a round of N
+// points holds the samples first + floor(N p/nparts) ... first +
+// floor(N (p+1)/nparts) - 1. The threads share the parts of all 16
+// replicates, 1024 or 256.
 //
 // The next free thread. #pragma omp parallel for starts the OpenMP threads
-// and divides the next loop among them. collapse(2) makes one list of the
-// 256 pairs (r, p) out of the two loops. schedule(dynamic,1) gives the next
+// and divides the next loop among them. collapse(2) makes one list of all
+// pairs (r, p) out of the two loops. schedule(dynamic,1) gives the next
 // pair to the first thread that is free. The parts differ in cost, because
 // samples out of range are skipped, so a fixed division among the threads
 // would leave some of them idle.
 //
 // No waiting. Each part has its own sums, first in part on the stack of its
-// thread and then at parts[r*NPARTS + p]. No two threads write to the same
+// thread and then at parts[r*nparts + p]. No two threads write to the same
 // place, so no thread waits for another one.
 //
 // Fixed order. After the loop, one thread adds the parts of each replicate
-// in the order p = 0, 1, ..., 15, and the cells of all parts in the order of
-// r and p. The bits therefore depend neither on the number of threads nor on
+// in the order p = 0, 1, ..., and the cells of all parts in the order of r
+// and p. The bits therefore depend neither on the number of threads nor on
 // which thread took which part (source/README.md, section How the bits stay
 // reproducible).
 //
-// Example. A round from first = 4096 to last = 16384 has 12288 points per
-// replicate: parts of 768 samples, three blocks each. On 8 threads, each
+// Example. A round of one loop from first = 4096 to last = 16384 has 12288
+// points per replicate: 16 parts of 768 samples, three blocks each. On 8
+// threads, each
 // thread takes a part, and the first one that finishes takes the next. On
 // 1 thread the 256 parts run one after the other. Both add the same parts
 // in the same order, so they give the same bits. A round of 100 points
@@ -2012,7 +2023,7 @@ static void add_samples(
 //   first    - the number of the first new sample of each replicate
 //   last     - one after the number of the last new sample
 //   do_adapt - 1 in an adaptation round: fill all->cells
-//   parts    - workspace: the sums of every part [CUDEFT_NREP*NPARTS]
+//   parts    - workspace: the sums of every part, CUDEFT_NREP times 16 or 64
 //   sums     - output: the sum of each replicate for each integral
 //              [CUDEFT_NREP][f->n]
 //   all      - output: the weights of the cells, summed over all parts;
@@ -2023,28 +2034,31 @@ static void add_round(
     const uint64_t first,        // first new sample of each replicate
     const uint64_t last,         // one after the last new sample
     const int do_adapt,          // 1 in an adaptation round
-    sample_sums* parts,          // workspace [CUDEFT_NREP*NPARTS]
+    sample_sums* parts,          // workspace, one for each part
     double* sums,                // output [CUDEFT_NREP][f->n]
     sample_sums* all             // output: sums of all replicates
   )
 {
+  const int is_long = (CUDEFT_PMM_2LOOP == f->term && !do_adapt);
+  const int nparts  = is_long ? NPARTS_2LOOP : NPARTS;  // of a replicate
+
   // --- 1. THE SUMS OF EVERY PART, ON ALL THREADS ---
   // One iteration computes part p of replicate r, from zero, and stores it
   // at its own place.
   #pragma omp parallel for collapse(2) schedule(dynamic,1)
   for (int r=0; r<CUDEFT_NREP; r++) {
-    for (int p=0; p<NPARTS; p++) {
-      const uint64_t begin = first + (last - first)*(uint64_t) p/NPARTS;
-      const uint64_t end   = first + (last - first)*(uint64_t) (p + 1)/NPARTS;
+    for (int p=0; p<nparts; p++) {
+      const uint64_t begin = first + (last - first)*(uint64_t) p/nparts;
+      const uint64_t end   = first + (last - first)*(uint64_t) (p + 1)/nparts;
       sample_sums part;
       memset(&part, 0, sizeof(part));
       add_samples(f, r, begin, end, do_adapt, &part);
-      parts[r*NPARTS + p] = part;
+      parts[r*nparts + p] = part;
     }
   }
 
   // --- 2. THE PARTS IN A FIXED ORDER, ON ONE THREAD ---
-  // One iteration of the outer loop adds the 16 parts of replicate r into
+  // One iteration of the outer loop adds the parts of replicate r into
   // its row of sums; in an adaptation round it also adds their cells to
   // all.
   memset(all, 0, sizeof(*all));
@@ -2053,8 +2067,8 @@ static void add_round(
     for (int j=0; j<f->n; j++) {
       sum[j] = 0.0;
     }
-    for (int p=0; p<NPARTS; p++) {
-      const sample_sums* part = &parts[r*NPARTS + p];
+    for (int p=0; p<nparts; p++) {
+      const sample_sums* part = &parts[r*nparts + p];
       for (int j=0; j<f->n; j++) {
         sum[j] += part->sum[j];
       }
@@ -2075,7 +2089,8 @@ static void add_round(
 //
 // What it owns. The lattice, the grid and the bucket of the calculation
 // live on the stack of this function, and f points to them. The sums of the
-// parts of a round take 256 x 3 KB = 768 KB, from malloc.
+// parts of a round come from malloc, 3 KB for each part: 3 MB for two loops,
+// 768 KB for the other integrals.
 //
 // Two stages:
 //   1. The adaptation rounds move the importance grid. Their samples do not
@@ -2142,7 +2157,9 @@ static int integrate(
   cudeft_bucket bucket;
   cudeft_grid grid;
   cudeft_lattice lattice;
-  const size_t nparts = CUDEFT_NREP*NPARTS;
+  // The main rounds of two loops have the most parts.
+  const size_t nparts = CUDEFT_NREP*((CUDEFT_PMM_2LOOP == f->term)
+                                     ? NPARTS_2LOOP : NPARTS);
   sample_sums* parts  = (sample_sums*) malloc(nparts*sizeof(sample_sums));
   if (NULL == parts) {
     log_error("cudeft: no memory for the sums of %zu parts", nparts);
@@ -2494,8 +2511,8 @@ static int pmm_buckets(
 // Side effects: writes results. Nothing is remembered between calls.
 // Thread safety: several threads of the caller may call it at the same
 // time, because the calls share no memory. It starts its own OpenMP threads
-// (add_round, or the workers of the GPU): do not call it from inside an
-// OpenMP parallel region, where it would run on one thread.
+// (add_round): do not call it from inside an OpenMP parallel region, where
+// it would run on one thread.
 //
 // Parameters:
 //   request - what to compute

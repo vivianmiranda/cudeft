@@ -495,6 +495,41 @@ def test_more_wavenumbers_than_one_bucket_holds():
     assert np.array_equal(together[64:], alone)
 
 
+# A program for a new Python process. It imports the packages in the order of
+# its arguments. Then it prints, for each OpenMP library of the process, the
+# number of places that it can use: cores, with OMP_PLACES=cores.
+PLACES = """
+import ctypes, importlib, sys
+for name in sys.argv[1:]:
+    importlib.import_module(name)
+files = set(line.split(maxsplit=5)[-1].strip() for line in open("/proc/self/maps"))
+for file in files:
+    if file.split("/")[-1].startswith("libgomp"):
+        print(ctypes.CDLL(file).omp_get_num_places())
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="threads are not bound here")
+@pytest.mark.parametrize("order", [["cudeft", "camb"], ["camb", "cudeft"]], ids="-".join)
+def test_bound_threads_next_to_camb(order):
+    """With OMP_PROC_BIND, cudeft and CAMB can both use all cores.
+
+    The pip package of CAMB brings its own OpenMP library. The library that
+    loads first binds the main thread to one core. Without the step of
+    _load_compiled_module, the library that loads second sees this core only
+    and prints 1. The right number is that of cudeft alone.
+    """
+    pytest.importorskip("camb")
+
+    def cores(names):
+        environment = dict(os.environ, OMP_PLACES="cores", OMP_PROC_BIND="close")
+        process = subprocess.run([sys.executable, "-c", PLACES, *names], env=environment,
+                                 capture_output=True, text=True, check=True)
+        return set(process.stdout.split())
+
+    assert cores(order) == cores(["cudeft"])
+
+
 # ---------------------------------------------------------------------------
 # Arguments
 # ---------------------------------------------------------------------------
@@ -574,7 +609,13 @@ def test_spectrum_that_climbs_beyond_its_rows(capfd):
     check, the calls return infinite numbers or NaN.
 
     The tree level reads the spectrum at the three sides only. A triangle
-    inside the rows is therefore valid, also for the table "falls".
+    inside the rows is therefore valid, also for the table "falls". If its
+    third side is short and lies below the rows, it is refused. An empty list
+    reads nothing and gives an empty result.
+
+    The last table has one long interval, 40 in ln k. Its line reaches
+    ln P = 49 at the smallest momentum of the calculation, so it is valid. The
+    table of the code must stop there: a whole interval lower, ln P is 776.
     """
     falls = dict(log_klin=[0.0, 1.0], log_plin=[50.0, -50.0])
     rises = dict(log_klin=[-9.0, -8.0], log_plin=[-50.0, 0.0])
@@ -590,6 +631,13 @@ def test_spectrum_that_climbs_beyond_its_rows(capfd):
             assert message in capfd.readouterr().err, term
     side = np.log([1.2])
     assert np.isfinite(cudeft.b_mmm(side, side, [2.0*np.pi/3.0], term="0", **falls)).all()
+    with pytest.raises(ValueError):
+        cudeft.b_mmm(side, side, [np.pi - 1.0e-5], term="0", **falls)
+    assert 0 == cudeft.p_mm([], term="1", device="cpu", **falls).size
+    assert 0 == cudeft.b_mmm([], [], [], term="1", device="cpu", **falls).size
+    value = cudeft.p_mm(k, [38.0, -700.0], [-10.0, 30.0], CUTOFF, "2", epsrel=1.0e-2,
+                        n_calls=1000, device="cpu")
+    assert np.isfinite(value).all(), value
 
 
 def test_compiled_module_checks_the_lengths():

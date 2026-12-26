@@ -79,8 +79,8 @@ int cudeft_has_batch_gpu(void);  // 1 if a GPU can be used, else 0
 // Side effects: writes results. Nothing is remembered between calls.
 // Thread safety: several threads of the caller may call it at the same
 // time, because the calls share no memory. It starts its own OpenMP threads
-// (add_round in batch.c, or the workers of the GPU): do not call it from
-// inside an OpenMP parallel region, where it would run on one thread.
+// (add_round in batch.c): do not call it from inside an OpenMP parallel
+// region, where it would run on one thread.
 //
 // Parameters:
 //   request - what to compute (cudeft_pmm_request); only read

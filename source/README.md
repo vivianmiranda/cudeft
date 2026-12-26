@@ -1074,11 +1074,12 @@ because every addition rounds. If threads added their samples into one sum in
 the order they finish, the last digits would change from run to run.
 
 **Parts in a fixed order.** `add_round` of [batch.c](batch.c) divides the samples
-of each replicate into 16 parts (`NPARTS`), fixed by the sample numbers alone.
+of each replicate into parts, fixed by the sample numbers alone: 64 parts in the
+main rounds of two loops (`NPARTS_2LOOP`), and 16 in the other rounds (`NPARTS`).
 Threads are paths through the program that run at the same time on different
 cores; OpenMP, a standard of compiler directives (`#pragma omp`) and a run-time
-library, divides a loop among them. The threads share the 16 x 16 parts of all
-replicates, the next part to the first free thread (`schedule(dynamic,1)`), and
+library, divides a loop among them. The threads share the parts of all 16
+replicates, 1,024 or 256, the next part to the first free thread (`schedule(dynamic,1)`), and
 each part has its own sums.
 Afterwards one thread adds the parts in a fixed order: replicate by replicate,
 part by part. So the same request gives the same bits on any number of threads
@@ -1110,9 +1111,7 @@ the importance grid, with the functions that the CPU path uses (the shared part 
 - it reads the spectrum from the rows of the input, with the straight lines of
   equation (35), not from the finer table of the processor;
 - on a GPU that is slow in 64 bits, a two-loop bucket returns to 64 bits when more
-  than 55% of the samples of its first main round need a 64-bit value;
-- the power spectrum spreads its buckets over all GPUs that CUDA shows; the
-  bispectrum uses the first GPU.
+  than 55% of the samples of its first main round need a 64-bit value.
 
 Both devices compute the same integrals, and their results agree within the
 errors. [cuda/README.md](cuda/README.md) explains the stages, the 32-bit
@@ -1199,7 +1198,7 @@ them as well.
 | point | a number $`i`$ of the lattice; point $`i`$ gives 16 samples, one in each replicate, and the numbers of points of the rounds count the points of one replicate | `lattice_points`, `cudeft_rounds` |
 | sample | point $`i`$ of one replicate, mapped through the importance grid: one choice of the variables of the integral | `fill_one_loop`, `place_two_loops`, `add_bispectrum` |
 | round | the points that the code adds before it checks the errors again; a main round continues the lattice where the last one ended, and each adaptation round uses its own shifts | `add_round`, `cudeft_rounds` |
-| part | one of the 16 fixed pieces of the points of a replicate in one round, with sums of its own; the parts are added in a fixed order | `NPARTS`, `add_round` |
+| part | one of the fixed pieces of the points of a replicate in one round, 64 in the main rounds of two loops and 16 in the others, with sums of its own; the parts are added in a fixed order | `NPARTS`, `add_round` |
 | bucket | up to 64 wavenumbers that share every sample | `cudeft_bucket`, `cudeft_make_buckets` |
 | closed pair | two loop momenta $`\mathbf{q}`$ and $`-\mathbf{q}`$ inside one kernel, such as $`F_3(\mathbf{k}, \mathbf{q}, -\mathbf{q})`$ of $`P_{13}`$; a term with a closed pair is a closed term | `SPT(leg)` |
 | open | an open momentum is the argument of a linear spectrum that is not a loop momentum, such as $`\mathbf{s} = \mathbf{k} - \mathbf{q}`$ of $`P_{22}`$; the code computes each open term only in a region ([Open momenta and their regions](#regions)) | `entry_P42`, `entry_P33`, `open_side` |

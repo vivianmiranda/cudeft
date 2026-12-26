@@ -27,7 +27,7 @@ of the folder, for a reader who knows C but not CUDA. The main page
     3. [The hard samples and their list](#hard)
     4. [The 64-bit correction](#correction)
 6. [Memory and launches](#memory)
-    1. [The memory of a worker](#worker_memory)
+    1. [The memory of a call](#call_memory)
     2. [The blocks of a launch](#launches)
     3. [Sums in a block](#block_sums)
 7. [Reproducibility](#reproducible)
@@ -154,7 +154,6 @@ a short definition of each.
 | global memory | the main memory of the GPU | `cudaMalloc` |
 | atomic addition | an addition that no other thread can interrupt, so that the additions of many threads all count | `atomicAdd` |
 | occupancy | the number of threads that one SM keeps in progress at once | `__launch_bounds__` |
-| worker | a thread of the processor that drives one stream of one GPU | `gpu_state` |
 | slot | one replicate of one active triangle, a row of blocks of the bispectrum | `blockIdx.y` |
 | chunk | the points of a round that one pass of the mixed calculation holds | `max_chunk` |
 
@@ -229,15 +228,14 @@ A call of `p_mm` with `device="gpu"` passes through these steps:
    `choose_device` sends it to `cudeft_gpu_pmm_batch`.
 2. `cudeft_gpu_pmm_batch` stores the input spectrum, builds its rows for the
    GPU (`make_spectrum_rows`), and sorts the wavenumbers into buckets.
-3. `integrate_buckets` starts two workers for each GPU, with OpenMP, but no
-   more workers than buckets. Each worker opens its stream and memory
-   (`open_state`).
-4. The workers take the buckets one at a time. `integrate_bucket` adapts the
+3. `integrate_buckets` opens the stream and the memory of the call (`open_state`)
+   on the first GPU that CUDA shows.
+4. It computes the buckets one after the other. `integrate_bucket` adapts the
    grid of a bucket, then adds rounds until every error is allowed.
-5. Each worker releases its stream and memory (`close_state`).
+5. `close_state` releases the stream and the memory.
 
 A call of `b_mmm` with the term `"1"` goes from `cudeft_bispec_batch` to
-`cudeft_gpu_bispec_1loop_batch`. One worker on GPU 0 computes the triangles in
+`cudeft_gpu_bispec_1loop_batch`, which computes the triangles in
 groups of up to 512 (`MAX_TRIANGLES`), one group after the other
 (`integrate_triangles`). All active triangles of a group share each launch.
 
@@ -248,7 +246,7 @@ active wavenumbers of a bucket, and `n` the triangles of a group.
 
 | What | Struct | When |
 | --- | --- | --- |
-| the rows of the linear spectrum | `spectrum_double`, `spectrum_float` | once for each worker (`open_state`) |
+| the rows of the linear spectrum | `spectrum_double`, `spectrum_float` | once for each call (`open_state`) |
 | the active wavenumbers: $`\ln k`$, $`k^3`$, $`k^6`$, $`P(k)`$, the weights of the grid, the range of $`\ln r`$ | `gpu_bucket` | every round |
 | the importance grid, 64 cells on each axis | `cudeft_grid` | every adaptation round, and once after them |
 | the same grid in 32 bits | `grid_float` | once, after the adaptation |
@@ -287,7 +285,7 @@ active triangle: slot $`16a + r`$ is replicate $`r`$ of active triangle $`a`$.
 
 **In the mixed calculation** ([The arithmetic](#arithmetic)), a round is cut
 into chunks, so that the list of points for 64 bits holds every sample of a
-chunk. Each chunk passes through four steps, all in the stream of the worker:
+chunk. Each chunk passes through four steps, all in the stream of the call:
 
 1. clear the length of the list (`nlisted`);
 2. `sum_two_loops_32bit` or `sum_bispectrum_32bit`: every point in 32 bits;
@@ -297,7 +295,7 @@ chunk. Each chunk passes through four steps, all in the stream of the worker:
 4. `sum_two_loops_listed` or `sum_bispectrum_listed`: the listed points in 64
    bits.
 
-**No waiting between stages.** All copies and launches of a worker go into
+**No waiting between stages.** All copies and launches of a call go into
 its stream, and the GPU executes the stream in order. A stage therefore finds
 the finished results of the stages before it. The processor waits only where
 it needs a number from the GPU (`wait_for`):
@@ -306,10 +304,10 @@ it needs a number from the GPU (`wait_for`):
   of step 4;
 - at the end of each round, for the sums.
 
-**Two workers on one GPU.** While one worker waits, or adapts its grid on the
-processor, the stages of the other keep the GPU busy. Each stream is created
-with `cudaStreamNonBlocking`, so it does not wait for the default stream of
-CUDA, the stream that a launch or a copy uses when it names none.
+**A stream for each call.** Several threads of a program can call the package at the
+same time, and each call has its own stream. The stream is created with
+`cudaStreamNonBlocking`, so it does not wait for the default stream of CUDA, the
+stream that a launch or a copy uses when it names none.
 
 ## What comes back <a name="back"></a>
 
@@ -519,10 +517,10 @@ The bispectrum uses the same sums, with `sum_bispectrum_32bit` and
 
 # Memory and launches <a name="memory"></a>
 
-## The memory of a worker <a name="worker_memory"></a>
+## The memory of a call <a name="call_memory"></a>
 
-Asking the GPU for memory takes time, so each worker makes one allocation
-(`cudaMalloc`) for a whole call, in `open_state`. Its layout:
+Asking the GPU for memory takes time, so a call makes one allocation
+(`cudaMalloc`), in `open_state`. Its layout:
 
 - first the struct `bucket_arrays` (power spectrum) or `bispectrum_arrays`
   (bispectrum): the bucket or the triangles, the grids, the sums, the cells,
@@ -533,7 +531,7 @@ Asking the GPU for memory takes time, so each worker makes one allocation
 The processor never reads the members of these structs: they lie in the memory
 of the GPU, and the processor only computes their addresses for its copies.
 
-**Table 8.** The GPU memory of one worker, from the sizes of the structs of
+**Table 8.** The GPU memory of one call, from the sizes of the structs of
 [structs_cuda.h](structs_cuda.h).
 
 | Request | Struct | Bytes, about |
@@ -542,9 +540,8 @@ of the GPU, and the processor only computes their addresses for its copies.
 | `p_mm`, term `"2"` | `bucket_arrays` | 16.8 MB |
 | `b_mmm`, term `"1"` | `bispectrum_arrays` | 19.8 MB |
 
-Add 24 bytes for each row of the spectrum: 28.8 kB for 1200 rows. The power
-spectrum has two workers for each GPU, the bispectrum one worker on GPU 0. On
-the processor, the bispectrum also needs a workspace of about 3 MB
+Add 24 bytes for each row of the spectrum: 28.8 kB for 1200 rows. On the
+processor, the bispectrum also needs a workspace of about 3 MB
 (`bispectrum_host`), which `cudeft_gpu_bispec_1loop_batch` allocates once.
 
 ## The blocks of a launch <a name="launches"></a>
@@ -660,10 +657,7 @@ is `ON`. It runs these steps:
 5. `add_library(cudeft_cuda STATIC source/cuda/cuda_batch.cu)` compiles the
    one CUDA file into a static library. [batch_stages.h](batch_stages.h) and
    [structs_cuda.h](structs_cuda.h) enter it by `#include`.
-6. `-Xcompiler=-fopenmp` hands `-fopenmp` to the C++ compiler that nvcc uses
-   for the code of the processor, because `integrate_buckets` starts its
-   workers with OpenMP. The library links `OpenMP::OpenMP_CXX`.
-7. The library defines `CUDEFT_HAS_BATCH_GPU` for itself and for the module
+6. The library defines `CUDEFT_HAS_BATCH_GPU` for itself and for the module
    (`PUBLIC`), so [../batch_gpu.h](../batch_gpu.h) declares the functions of
    this folder instead of the versions that refuse. The Python module
    `_cudeft` links the library.
@@ -680,8 +674,7 @@ of the main page lists the values of `CUDAARCHS`. The stages add doubles with
 - **Four integrals.** The GPU computes the terms `"1"`, `"quad"` and `"2"` of
   `p_mm`, and the term `"1"` of `b_mmm`. The other terms of `b_mmm` have no
   integral and run on the processor.
-- **The GPUs of a request.** `p_mm` spreads its buckets over all GPUs that CUDA
-  shows, with two workers each. `b_mmm` uses GPU 0 only
+- **One GPU for each process.** A call uses the first GPU that CUDA shows
   ([FAQ: How is the GPU chosen?](#choose_gpu)).
 - **No choice of the arithmetic.** The ratio of the GPU decides between 64 bits
   and the mixed calculation ([Which GPU is slow in 64 bits](#slow_double)).
@@ -694,7 +687,7 @@ of the main page lists the values of `CUDAARCHS`. The stages add doubles with
 - **No errors, one warning.** As on the processor, the functions return the
   values only. One line on the standard error stream counts the integrals of a
   call that do not reach their allowed error before the cap of the rounds
-  ([Known limits](../../README.md#limits)).
+  ([FAQ: What are the known limits?](../../README.md#limits)).
 - **The architectures of the build.** The module runs only on the GPU
   generations that the build named ([How CMake builds the folder](#cmake)),
   from the architecture 60 on.
@@ -707,10 +700,9 @@ CUDA numbers the GPUs that a program can see, from 0. The environment variable
 `CUDA_VISIBLE_DEVICES` sets which GPUs these are. For example,
 `CUDA_VISIBLE_DEVICES=2` shows only the third GPU, which is then number 0.
 
-- `p_mm` uses every GPU that CUDA shows: worker $`w`$ uses GPU
-  $`w \bmod n_\mathrm{GPU}`$, with two workers for each GPU. With 2 GPUs,
-  workers 0 and 2 use GPU 0, and workers 1 and 3 GPU 1.
-- `b_mmm` uses GPU 0.
+Every call of `p_mm` and `b_mmm` computes on GPU 0. An MPI program can give each of
+its processes a GPU of its own
+([FAQ: How can each walker of an MCMC use its own GPU?](../../README.md#mpi)).
 
 We assume the active conda environment of the
 [Installation](../../README.md#install) of the main page, in a terminal opened
@@ -799,7 +791,6 @@ that concern the GPU, with a possible cause of each.
 | Message | A possible cause |
 | --- | --- |
 | `cudeft: device = 'gpu', but there is no GPU, or the package was installed without CUDEFT_GPU=ON` | no GPU, no NVIDIA driver, a `CUDA_VISIBLE_DEVICES` that hides every GPU, or an installation without GPU code |
-| `counting the GPUs failed: ...` | the driver of NVIDIA does not answer |
 | `selecting the GPU failed: ...` | the GPU is not available to this program |
 | `allocating the memory failed: ...` | other programs use the memory of the GPU |
 | `opening a stream failed: ...` | the GPU has no resources left |

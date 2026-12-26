@@ -61,7 +61,7 @@ once therefore passes in every run on that installation.
 Table 1 lists the tests in the order of the file. Some tests have several
 **cases**: the line `@pytest.mark.parametrize` above such a test gives a list
 of arguments, and pytest runs the test once for each entry. pytest counts each
-case as one test, so the file has 48 tests.
+case as one test, so the file has 50 tests.
 
 **Table 1.** The tests of `test_cudeft.py`.
 
@@ -76,6 +76,7 @@ case as one test, so the file has 48 tests.
 | `test_threads_and_repeated_calls` | [Digit by digit](#digit_by_digit) | 1 | every digit |
 | `test_order_and_types_of_the_inputs` | [Digit by digit](#digit_by_digit) | 1 | every digit |
 | `test_more_wavenumbers_than_one_bucket_holds` | [Digit by digit](#digit_by_digit) | 1 | every digit |
+| `test_bound_threads_next_to_camb` | [Digit by digit](#digit_by_digit) | 2 | the number of cores of each OpenMP library |
 | `test_wrong_arguments` | [Arguments](#arguments) | 14 | the text of the message or of stderr |
 | `test_tables_with_steep_rows` | [Arguments](#arguments) | 1 | relative $`10^{-8}`$ (one loop) and $`10^{-4}`$ (two loops) between two tables |
 | `test_spectrum_that_climbs_beyond_its_rows` | [Arguments](#arguments) | 1 | the text of stderr |
@@ -128,7 +129,7 @@ python -m pytest tests
 While the tests run, pytest prints one character for each test: a dot for a
 test that passes, `s` for a skipped test and `F` for a test that fails. The
 last line counts the results and gives the time of the run, between lines of
-`=` signs, such as `43 passed, 5 skipped in 3.50s` on the 24 cores of an Intel
+`=` signs, such as `45 passed, 5 skipped in 5.19s` on the 24 cores of an Intel
 Xeon 6527P without a GPU, with `OMP_NUM_THREADS=24`. No test may fail. The
 words of the last line mean:
 
@@ -411,6 +412,17 @@ Results that must agree in every bit.
 - A failure means: a bucket after the first one is lost, or writes its values to
   the wrong places.
 
+**`test_bound_threads_next_to_camb`** (2 cases: `cudeft` or CAMB imported first)
+
+- What it proves: with `OMP_PROC_BIND`, `cudeft` and CAMB can both use every core
+  ([FAQ: How does cudeft share the cores with CAMB?](../README.md#bound_threads)).
+- How: a new Python process with `OMP_PLACES=cores` and `OMP_PROC_BIND=close`
+  imports both packages and asks each OpenMP library for its number of places. Both
+  must give the number that `cudeft` alone gives.
+- pytest skips it without CAMB, and on a Mac, where threads are not bound.
+- A failure means: one of the two packages would run all its threads on one core
+  (`_load_compiled_module` of `python/cudeft/__init__.py`).
+
 ## Arguments <a name="arguments"></a>
 
 **`test_wrong_arguments`** (14 cases)
@@ -469,9 +481,12 @@ Results that must agree in every bit.
   momentum, where $`P`$ is infinite for a 64-bit number. A second table rises in
   the same way at large $`k`$. Every loop term, and the tree level at sides outside
   the rows, must raise a `ValueError`. The tree level at sides inside the rows
-  must give a finite number.
+  must give a finite number, and an empty list an empty result. A third table has
+  one interval of 40 in $`\ln k`$ and stays below $`\ln P = 50`$ at every momentum
+  of the calculation. Its two-loop term must be finite.
 - A failure means: a call can return infinite numbers or NaN
-  (`check_continuation` of `source/structs.c`).
+  (`check_continuation` of `source/structs.c`, or the rows before the input in
+  `table_init` of `source/batch.c`).
 
 **`test_compiled_module_checks_the_lengths`** (1 case)
 
@@ -729,6 +744,7 @@ python -m pytest tests/test_cudeft.py::test_bispectrum_at_tree_level -l
 | `test_threads_and_repeated_calls` | the order of a sum, a value kept from one call to the next, memory read before it is written, or a crash at the exit of Python |
 | `test_order_and_types_of_the_inputs` | the buckets, the copies of the inputs in `python/cudeft/__init__.py`, or the copy of the result |
 | `test_more_wavenumbers_than_one_bucket_holds` | the division into buckets (`cudeft_make_buckets` of `source/batch.c`), or the places of their results |
+| `test_bound_threads_next_to_camb` | `_load_compiled_module` or `_openmp_cores` of `python/cudeft/__init__.py` |
 | `test_wrong_arguments` | a check of `python/cudeft/__init__.py`, `source/structs.c` or `source/batch.c`, or the text of its message |
 | `test_tables_with_steep_rows` | `check_spectrum` of `source/structs.c` or `table_init` of `source/batch.c` |
 | `test_spectrum_that_climbs_beyond_its_rows` | `check_continuation` of `source/structs.c`, or the momenta that the checks of a request give it |
@@ -744,7 +760,10 @@ The four cases of `test_reference_values_on_the_gpu` and
 `True`. It needs two things: the package was
 installed with `CUDEFT_GPU=ON`, and CUDA finds a GPU when pytest starts.
 Otherwise pytest skips the five tests with the reason `no GPU`, and the last
-line counts `43 passed, 5 skipped`.
+line counts `45 passed, 5 skipped`.
+
+Without CAMB, and on a Mac, pytest also skips the two cases of
+`test_bound_threads_next_to_camb`.
 
 **Step :one:** List the GPUs that the computer has. The program `nvidia-smi`
 comes with the NVIDIA driver.

@@ -100,11 +100,94 @@ linear spectrum from CAMB and writes tables and a figure.
 # Type hints such as "-> np.ndarray" stay text and are not evaluated.
 from __future__ import annotations
 
+import ctypes
+import importlib
+import os
+import re
+
 import numpy as np
 
-# The compiled module of source/interface.cpp, installed next to this file
-# (CMakeLists.txt).
-from . import _cudeft
+
+# ---------------------------------------------------------------------------
+# The compiled module, and threads that are bound to cores
+#
+# The problem. With OMP_PROC_BIND or OMP_PLACES, OpenMP binds each thread to a
+# place, for example one core. A program can hold two copies of the OpenMP
+# library: the pip package of CAMB brings its own, and cudeft uses that of the
+# system or of conda. The copy that Python loads first binds the main thread
+# to one core. The second copy asks Linux which cores the main thread may use,
+# finds this one core only, and later runs all its threads there.
+#
+# The solution. _load_compiled_module gives the main thread all its cores
+# while the compiled module loads, and puts it back as it was afterwards.
+#   - cudeft first: the main thread has all its cores again after the import,
+#     so a copy that loads later finds them.
+#   - cudeft second: the copy that is there already knows all the cores, as its
+#     list of places. _openmp_cores reads them, so cudeft finds them as well.
+#
+# CPUs. Linux gives each thread a set of CPU numbers on which it may run.
+# os.sched_getaffinity(0) and os.sched_setaffinity(0, cpus) read and change
+# the set of the calling thread. MPI gives each process a part of the CPUs in
+# the same way, and the functions below never add a CPU to this part.
+# ---------------------------------------------------------------------------
+
+
+# The file name of an OpenMP library at the end of a path. The files
+# libgomp-plugin-* of GCC are not OpenMP libraries.
+_OPENMP_FILE = re.compile(r"/lib(gomp(?!-plugin)|omp|iomp5)([-.][^/]*)?\.so[^/]*$")
+
+
+def _openmp_cores() -> set:
+    """Return the CPUs of all places of the OpenMP libraries in this process.
+
+    /proc/self/maps lists the files that Linux has loaded for the process, one
+    in the sixth column of each line. The OpenMP libraries are libgomp (GCC),
+    libomp (LLVM) and libiomp5 (Intel), with an optional version or number
+    after the name, such as libgomp-e985bcbb.so.1. ctypes.CDLL of a loaded file
+    gives access to its functions. The three functions used here are part of
+    the OpenMP standard.
+
+    Returns:
+      set of CPU numbers. It is empty if no OpenMP library is loaded, or if
+      its threads are not bound.
+    """
+    files = set()
+    with open("/proc/self/maps") as maps:
+        for line in maps:
+            columns = line.rstrip("\n").split(maxsplit=5)
+            if 6 == len(columns) and _OPENMP_FILE.search(columns[5]):
+                files.add(columns[5])
+    cpus = set()
+    for file in files:
+        library = ctypes.CDLL(file)
+        for place in range(library.omp_get_num_places()):
+            numbers = (ctypes.c_int*library.omp_get_place_num_procs(place))()
+            library.omp_get_place_proc_ids(place, numbers)
+            cpus.update(numbers)
+    return cpus
+
+
+def _load_compiled_module():
+    """Import _cudeft while the main thread may use all its cores.
+
+    The text above explains why. macOS has no sets of CPUs for a thread, and
+    does not bind threads, so the module is imported there without this step.
+
+    Returns:
+      the compiled module of source/interface.cpp, installed next to this
+      file (CMakeLists.txt).
+    """
+    if not hasattr(os, "sched_getaffinity"):
+        return importlib.import_module("._cudeft", __name__)
+    before = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, before | _openmp_cores())
+    try:
+        return importlib.import_module("._cudeft", __name__)
+    finally:
+        os.sched_setaffinity(0, before)
+
+
+_cudeft = _load_compiled_module()
 
 __all__ = ["p_mm", "b_mmm", "has_gpu", "set_log_level_debug"]
 __version__ = "0.2.0"
@@ -350,7 +433,8 @@ def p_mm(
                      and "quad". A number is used as given.
       device       = "auto": the GPU if has_gpu() is True, else the
                      processor. "cpu": the processor. "gpu": the GPU, an
-                     error if there is none.
+                     error if there is none. The GPU is the first one that
+                     CUDA shows (CUDA_VISIBLE_DEVICES chooses it).
 
                      The processor computes with OpenMP, a standard of
                      compiler directives and a run-time library that divides

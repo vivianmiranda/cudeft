@@ -450,7 +450,8 @@ int cudeft_check_pmm_request(
     logk_low = fmin(logk_low, request->logk_eval[i]);
     k_last   = fmax(k_last, exp(request->logk_eval[i]));
   }
-  if (CUDEFT_OK != check_continuation(request->nrows, request->log_klin,
+  if (request->nk > 0 &&
+      CUDEFT_OK != check_continuation(request->nrows, request->log_klin,
         request->log_plin, logk_low - LN_REACH,
         log(k_last + 2.0*request->lambda) + LN_REACH)) {
     return CUDEFT_ERROR;
@@ -467,9 +468,10 @@ int cudeft_check_pmm_request(
 // them. An empty list (ntri = 0) passes, and may have NULL arrays.
 //
 // The momenta that the calculation reads, for check_continuation. Every term
-// reads the spectrum at the sides, from the shorter of k1 and k2 up to
-// k3 <= k1 + k2. The one-loop term also reads it from q_min to
-// k1 + k2 + lambda. A side k3 below k1, k2 and q_min is not tested.
+// reads the spectrum at the three sides, up to k3 <= k1 + k2. The one-loop
+// term also reads it from q_min to k1 + k2 + lambda. A side k3 with
+// k3^2 <= SPT_MIN_NORM2 counts as 0 in the kernels, so SPT_MIN_NORM2 is the
+// smallest square that the test takes.
 //
 // Side effects: a message with log_error for a refused request.
 // Thread safety: any number of threads.
@@ -514,8 +516,15 @@ int cudeft_check_bispec_request(
   for (int i=0; i<request->ntri; i++) {
     const double logk1 = request->logk1_eval[i];
     const double logk2 = request->logk2_eval[i];
+    const double k1    = exp(logk1);
+    const double k2    = exp(logk2);
+    // k3 = -k1 - k2 as vectors, with k1 along z (cudeft_make_triangle)
+    const double k3x   = k2*sin(request->k2_theta_eval[i]);
+    const double k3z   = k1 + k2*cos(request->k2_theta_eval[i]);
+    const double k3_2  = fmax(k3x*k3x + k3z*k3z, SPT_MIN_NORM2);
     logk_low = fmin(logk_low, fmin(logk1, logk2));
-    k_last   = fmax(k_last, exp(logk1) + exp(logk2));
+    logk_low = fmin(logk_low, 0.5*log(k3_2));
+    k_last   = fmax(k_last, k1 + k2);
   }
   const double longest = k_last + (has_loop ? request->lambda : 0.0);
   if (request->ntri > 0 &&
