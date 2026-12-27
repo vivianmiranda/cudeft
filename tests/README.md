@@ -60,11 +60,11 @@ test needs is missing, or if the system cannot run it.
 | File | What it tests | Tests | Needs, besides cudeft, NumPy and pytest |
 | --- | --- | --- | --- |
 | [test_cudeft.py](test_cudeft.py) | the functions `p_mm` and `b_mmm` | 52 | a GPU for 5 tests; CAMB and Linux for 2 |
-| [test_theory_eft_pk.py](test_theory_eft_pk.py) | the power spectrum block `cudeft_pk` of `python/cudeft/theory` | 3 | SciPy for all; Cobaya and CAMB for 1 |
-| [test_theory_bispectrum.py](test_theory_bispectrum.py) | the bispectrum block `cudeft_bispectrum` of `python/cudeft/theory` | 3 | Cobaya and CAMB for 1; cosmolike-core for the last part of that test |
-| [test_roman_eft_helpers.py](test_roman_eft_helpers.py) | the functions of `ir_resummation.py`, which the blocks and the Roman example use, and the Fisher and shear helpers of the Roman example `python/examples/roman_eft` | 6 | SciPy |
+| [test_theory_eft_pk.py](test_theory_eft_pk.py) | the power spectrum block `cudeft_pk` of `python/cudeft/theory` | 5 | SciPy for all; Cobaya for 3; CAMB for 2 |
+| [test_theory_bispectrum.py](test_theory_bispectrum.py) | the bispectrum block `cudeft_bispectrum` of `python/cudeft/theory` | 5 | Cobaya for 3; CAMB for 2; cosmolike-core for 1 |
+| [test_roman_eft_helpers.py](test_roman_eft_helpers.py) | the functions of `ir_resummation.py`, which the blocks and the Roman example use, and the Fisher and shear helpers of the Roman example `python/examples/roman_eft` | 8 | SciPy |
 
-The folder has 64 tests. The packages of the last column are optional:
+The folder has 70 tests. The packages of the last column are optional:
 
 - CAMB computes the linear power spectrum of a cosmology;
 - Cobaya is a Python framework that samples cosmological parameters and
@@ -172,11 +172,12 @@ of the two commands.
   python -m pip install ".[test]"
   ```
 
-Optional: the two Cobaya tests also need Cobaya, with the bounds of the extra
+Optional: the Cobaya tests also need Cobaya, with the bounds of the extra
 `theory` of `pyproject.toml`, and CAMB, which the extra `examples` of the
 Installation adds. The command below installs Cobaya and SciPy alone, so pip
-does not build `cudeft` again. Without Cobaya, pytest skips the two Cobaya
-tests. Without SciPy, it also skips the files `test_theory_eft_pk.py` and
+does not build `cudeft` again. Without Cobaya, pytest skips the 6 Cobaya tests
+(3 in `test_theory_eft_pk.py` and 3 in `test_theory_bispectrum.py`). Without
+SciPy, it also skips the files `test_theory_eft_pk.py` and
 `test_roman_eft_helpers.py` (Table 7).
 
 ```bash
@@ -400,15 +401,17 @@ every term against the reference values, and the values of fixed samples.
 
 **`test_bispectrum_at_tree_level`**
 
-- What it proves: the terms `"0"` and `"soundspeed"` of `b_mmm` follow the
-  formulas
-  $`B_\mathrm{tree} = 2 [F_2(\mathbf{k}_1, \mathbf{k}_2) P_1 P_2 + 2\ \mathrm{perms}]`$
-  and $`(k_1^2 + k_2^2 + k_3^2) [F_2(\mathbf{k}_1, \mathbf{k}_2) P_1 P_2 + 2\ \mathrm{perms}]`$,
+- What it proves: the terms `"0"`, `"soundspeed"` and `"quad1"` to `"quad3"` of
+  `b_mmm` follow their formulas independently of `reference.txt`:
+  $`B_\mathrm{tree} = 2 [F_2(\mathbf{k}_1, \mathbf{k}_2) P_1 P_2 + 2\ \mathrm{perms}]`$,
+  $`(k_1^2 + k_2^2 + k_3^2) [F_2(\mathbf{k}_1, \mathbf{k}_2) P_1 P_2 + 2\ \mathrm{perms}]`$,
+  and equations (19) to (21) of [source/README.md](../source/README.md#bispectrum),
   with $`P_i = P_\mathrm{lin}(k_i)`$. "2 perms" are the pairs
   $`(\mathbf{k}_1, \mathbf{k}_3)`$ and $`(\mathbf{k}_2, \mathbf{k}_3)`$.
 - How: the triangle $`k_1 = 0.08`$, $`k_2 = 0.15`$ h/Mpc at the angle 1.8 rad
-  between the vectors has $`k_3 = 0.153`$ h/Mpc. The test computes $`F_2`$ of
-  the three pairs of sides and compares with the relative limit $`10^{-4}`$.
+  between the vectors has $`k_3 = 0.153`$ h/Mpc. The test constructs the 3D
+  wavevectors, computes $`F_2`$ and the three quadratic counterterm shapes
+  independently, and compares with the relative limit $`10^{-4}`$.
 
 **`test_reference_values`** (9 cases, one for each function and term of
 `reference.txt`)
@@ -422,9 +425,8 @@ every term against the reference values, and the values of fixed samples.
   $`10^{-9}`$ of [Agreement up to rounding](#rounding).
 - What it does not cover: an error that the code already had when the file
   was written, because `cudeft` itself computed the values of `reference.txt`.
-  The test finds a change of the results. The two-loop spectrum, the one-loop
-  bispectrum and the shapes `"quad1"` to `"quad3"` have no test against an
-  independent calculation.
+  The test finds a change of the results. The two-loop spectrum and the
+  one-loop bispectrum have no test against an independent calculation.
 
 **`test_values_at_a_fixed_number_of_samples`** (4 cases: the terms `"1"`,
 `"quad"` and `"2"` of `p_mm`, and `"1"` of `b_mmm`)
@@ -489,9 +491,10 @@ Results that must agree in every bit, and the cores that OpenMP may use.
 - What it proves: with `OMP_PROC_BIND`, `cudeft` and CAMB can both use every
   core ([FAQ: How does cudeft share the cores with CAMB?](../README.md#bound_threads)).
 - How: a new Python process with `OMP_PLACES=cores` and `OMP_PROC_BIND=close`
-  imports both packages. It then asks each copy of the OpenMP library of GCC
-  (`libgomp`) in the process for its number of places, here cores. Both must
-  give the number that `cudeft` alone gives.
+  imports both packages. It finds each loaded OpenMP library using
+  `cudeft._OPENMP_FILE` (matching `libgomp`, `libomp` and `libiomp5` while
+  ignoring plugin libraries) and asks each one for its number of places, here
+  cores. Both must give the number that `cudeft` alone gives.
 - pytest skips it without CAMB, and on a Mac, where threads are not bound.
 
 ## Arguments <a name="arguments"></a>
@@ -558,6 +561,10 @@ integrals, and the defaults.
 - A third table has one interval of 40 in $`\ln k`$. Its line reaches
   $`\ln P = 49`$ at $`2.5 \times 10^{-5}`$ h/Mpc, so it is valid, and its
   two-loop term, with `epsrel=1e-2` and `n_calls=1000`, must be finite.
+- A fourth table rises steeply toward small $`k`$ to $`\ln P = 49`$ at
+  $`10^{-6}`$ h/Mpc (passing the $`10^{-6}`$ bound), with a nearly closed
+  triangle $`k_1 = k_2 = 10^{-3}`$ h/Mpc at angle $`\pi`$: the unfloored
+  $`k_3`$ check catches the overflow and raises `ValueError`.
 - $`2.5 \times 10^{-5}`$ h/Mpc is the lowest momentum that the check reads: a
   quarter of the smallest loop momentum, because the wavenumbers of a bucket
   differ by up to a factor 4 (`LN_REACH` of `source/structs.c`).
@@ -606,8 +613,8 @@ integrals, and the defaults.
   before the limit of `n_calls=20000000`, every `n_calls` that lets it finish
   gives the same bits, and the test cannot tell 20,000,000 from them either.
 - `test_defaults_are_the_chosen_settings` checks the 20,000,000 of `"2"` and the
-  100,000 of `b_mmm` exactly. No test checks the 100,000 of `"1"` and `"quad"`
-  exactly.
+  100,000 of `b_mmm` exactly, and `test_default_number_of_samples` pins
+  `100000 == cudeft._N_CALLS_1LOOP` directly.
 
 **`test_defaults_are_the_chosen_settings`**
 
@@ -690,13 +697,11 @@ The words of these tests:
   reads the predictions from the **provider**, the object that hands the
   results of each block to the others. `get_model` builds the components from
   a dictionary of settings, and `model.loglike` runs them at one point.
-- **Errors inside Cobaya.** Cobaya catches most errors inside a component,
-  among them a failed `assert` and a `ValueError`, and gives the point the
-  log-likelihood −∞. Errors such as `KeyError`, `TypeError` or
-  `AttributeError` still stop the run with their traceback.
-- So the two Cobaya tests end with `assert np.isfinite(logp[0])`, and a failed
-  check inside shows there, without its reason. To see the reason, call
-  `get_model(info, stop_at_error=True)` in a copy of the test.
+- **Errors inside Cobaya.** By default Cobaya catches most exceptions inside a
+  component (such as a failed `assert` or a `ValueError`) and returns
+  $`\ln L = -\infty`$. All Cobaya tests in this folder set
+  `"stop_at_error": True` on both the theory block and the likelihood so any
+  assertion failure reaches pytest directly with its message.
 - **Producer.** The class that computes the tables of a block without Cobaya:
   `EFTPowerProducer` for `cudeft_pk`, and `TreeBispectrumProducer` for
   `cudeft_bispectrum`. Its method `prepare` computes the tables of one set of
@@ -740,78 +745,57 @@ formulas for $`D(z)`$ and $`P_\mathrm{UV}`$.
 
 **`test_eft_power_producer_1loop_2loop_and_two_level_cache`**
 
-- What it proves: the one-loop producer gives positive spectra. A call with the
-  inputs of a kept result is a hit and returns a copy, and a new counterterm
-  reuses the loops and changes the result. Despite its name, the test runs one
-  loop only.
-- The producer: one loop, the constant counterterm `c_s1_sq`, no IR
-  resummation, UV completion above $`k_\mathrm{UV} = 0.25`$ h/Mpc, 24
-  wavenumbers from $`10^{-3}`$ to 1 h/Mpc and 6 redshifts from 0 to 2. Its
-  **loop cache** keeps the loops of a linear spectrum, and its **output cache**
-  the final spectra of all inputs, 8 entries each.
-- The steps:
-  - A, `c_s1_sq` = 0.03: an array [6, 24] of positive values, and no hit;
-  - the test writes −999 into the result and calls A again: a hit of the
-    output cache with a positive value, so the caller got a copy;
-  - B, `c_s1_sq` = 0.05: a hit of the loop cache, because the loops do not
-    depend on the counterterm, a miss of the output cache, and other values;
-  - A again: the bits of the second A. The output cache holds up to 8
-    entries, so this call should be a hit, but the test does not read
-    `output_cache_hit` at this step. A new calculation from the loops of the
-    loop cache would give the same bits;
-  - `c_s1_sq` = 500 makes the spectrum negative, and `prepare` must raise
-    `NonPositivePowerError`, a `ValueError` with which a sampler can reject
-    the point.
-- What it does not cover: the second A is a copy of the kept first A, and
-  the test does not show whether the last A is a copy or a new calculation.
-  It checks the sign of the spectra, not their values.
+- What it proves: one-loop and two-loop `EFTPowerProducer` calls produce
+  positive spectra, match direct `cudeft.p_mm` calls on non-uniform `k_eval_h`,
+  isolate cached arrays and nested metadata dicts from caller edits, miss both
+  caches on a cosmology change, consult the output cache before the loop cache
+  (evicting loops with `loop_cache_size=1, output_cache_size=4` still returns
+  an output hit without increasing `loop_misses`), reject cumulative `k_lin_h`
+  step drift matching `source/structs.c`, reject `k_uv` without `p_uv_zk`, and
+  raise `NonPositivePowerError` when a large counterterm drives
+  $`P_\mathrm{EFT} \le 0`$.
 
 **`test_eft_power_producer_2loop_spline_and_pca`**
 
-- The mode `"pca"`. Each of the 5 two-loop counterterms is its background
-  value plus a sum of 9 B-splines in redshift (smooth cubic pieces, see
-  `test_bspline_partition_of_unity_and_invertibility`). A basis of a few
-  columns of 45 = 5 × 9 rows gives these 45 coefficients, and one free
-  amplitude multiplies each column.
-- In the Roman example, a principal component analysis (PCA) of the Fisher
-  matrix of the 45 coefficients chooses the columns, hence the name
-  ([python/cudeft/theory/README.md](../python/cudeft/theory/README.md#pk_modes),
-  section Counterterm modes and parameter names). Here the basis is 3
-  orthonormal columns from seeded random numbers, and the amplitudes are 0.
-- What it proves: a two-loop producer with IR resummation, the mode `"pca"` and
-  the fit of the background counterterms to $`P_\mathrm{UV}`$
-  (`calibrate_background=True`) gives positive spectra at 16 wavenumbers and 6
-  redshifts. It runs with `device="auto"`, the GPU if `cudeft.has_gpu()` is
-  `True`, and `n_calls` = 200,000.
-- It also proves that a `PowerSpectrumInterpolator` in 1/Mpc and Mpc³ gives its
-  table at the nodes within $`10^{-10}`$ relative, and finite positive values
-  at $`k = 10^{-4}`$ and 20 1/Mpc, outside its table.
-- What it does not cover: the values of the spectrum, of which it checks the
-  sign only. Nor the basis: with the amplitudes 0 the deviation from the
-  background is 0, so a wrong or an ignored basis also passes. Nor the mode
-  `"spline"`, with one free coefficient for each B-spline of each
-  counterterm, which no test calls.
+- What it proves: at two loops with IR resummation and
+  `calibrate_background=True`, non-zero PCA amplitudes
+  $`\vec{\gamma} = (5 \times 10^{-3}, -4 \times 10^{-3}, 3 \times 10^{-3})`$
+  shift `counterterms` by exactly `bspline_basis(z) @ (U @ gamma).reshape(5, 9).T`
+  and agree within $`10^{-12}`$ with `counterterm_mode="spline"` (both array
+  and dictionary inputs). Constant spline coefficients reproduce
+  `counterterm_mode="constant"` via the B-spline partition of unity.
+- It also checks `build_interpolator` unit conversion (`h=None` in h-units vs
+  `h=0.662` in 1/Mpc and Mpc³) and power-law continuation at $`10^{-4}`$ and
+  20 1/Mpc.
+
+**`test_cudeft_pk_get_cobaya_class_does_not_shadow_import`**
+
+- What it proves: in a fresh Python subprocess, calling
+  `cudeft.theory.cudeft_pk.get_cobaya_class()` leaves the package attribute
+  `cudeft_pk` bound to the class itself rather than the submodule, so a
+  subsequent `from cudeft.theory.cudeft_pk import cudeft_pk` returns the class.
+  pytest skips it without Cobaya.
 
 **`test_cobaya_cudeft_pk_eft_power_and_baryon_suppression`**
 
-- What it proves: Cobaya runs `cudeft_pk` with the linear spectrum of CAMB, and
-  a likelihood receives both products of the block. pytest skips it without
-  Cobaya or CAMB.
-- How: `get_model` builds CAMB, `cudeft_pk` and the likelihood `_Consumer`, at
-  one flat ΛCDM cosmology with one massive neutrino of 0.06 eV. `cudeft_pk`
-  runs one loop on the processor, with `cudeft_c_s1_sq` = 0.005, IR
-  resummation, the fit of the background and $`k_\mathrm{UV} = 0.25`$ h/Mpc.
-- The likelihood reads the products at 12 redshifts from 0 to 2 and 48
-  wavenumbers from $`10^{-4}`$ to 10 1/Mpc. `eft_matter_power` must give finite
-  positive values. `baryon_suppression`, the ratio of the EFT spectrum to the
-  nonlinear spectrum of CAMB, must be finite and positive.
-- What it does not cover: the agreement of the two spectra at small $`k`$. The
-  test asks for the ratio 1 within $`10^{-3}`$ at $`z = 0`$ and
-  $`k = 10^{-4}`$ 1/Mpc ($`1.5 \times 10^{-4}`$ h/Mpc).
-- Below the smallest wavenumber of the table of the block, `eval_kmin`
-  ($`10^{-3}`$ h/Mpc by default), the block sets the ratio to exactly 1
-  (`_compute_baryon_suppression` of `cudeft_pk.py`), so this check tests that
-  rule only.
+- What it proves: Cobaya runs one-loop `cudeft_pk` with CAMB (`stop_at_error:
+  True`) and delivers `eft_matter_power`, `eft_Pk_interpolator` (via both
+  `provider.get_eft_Pk_interpolator()`, custom continuation limits, and
+  `provider.get_result("eft_Pk_interpolator")`), and `baryon_suppression`.
+- At exact grid nodes below $`k_\mathrm{UV}`$, `baryon_suppression` equals
+  $`P_\mathrm{EFT}/P_\mathrm{NL,base}`$ within $`10^{-8}`$ relative; across
+  interior off-node points within $`5 \times 10^{-3}`$; and below
+  $`0.1 \times`$ `eval_kmin` it tapers to 1. pytest skips it without Cobaya or
+  CAMB.
+
+**`test_cobaya_cudeft_pk_2loop_class_route_and_multi_likelihood`**
+
+- What it proves: Cobaya loads two-loop `cudeft_pk` via the YAML `class:`
+  import path with all five two-loop constant parameters, merges the union of
+  `z` grids across two likelihoods sharing `k` for `baryon_suppression`, raises
+  `LoggedError` when two likelihoods request conflicting `k` grids, and raises
+  `LoggedError` when `zmax > spline_zmax` in `"spline"` mode. pytest skips it
+  without Cobaya or CAMB.
 
 ## The bispectrum block: test_theory_bispectrum.py <a name="bispectrum_tests"></a>
 
@@ -853,25 +837,13 @@ The first two tests need NumPy and `cudeft` only.
     $`10^{-11}`$ relative;
   - $`\ln B(z) - \ln B(0) = 4 \ln D(z)`$ within $`10^{-12}`$, with
     $`\ln D`$ interpolated linearly in $`z`$;
-  - the cache: A again returns the same object, a hit. B, with
-    $`1.25\, P_\mathrm{lin}`$, gives $`\ln B`$ larger by $`2 \ln 1.25`$
-    within $`10^{-11}`$, because $`B_\mathrm{tree}`$ is quadratic in
-    $`P_\mathrm{lin}`$. A again must give the bits of the first A.
-- What it does not cover: that the last A is a miss. The producer keeps the
-  last result only, so it computes A anew, but the test does not check it.
-- Nor `b_mmm` itself: the producer calls `b_mmm` for these 315 triangles, so
-  the check tests the triangles, their angles and the layout of the table.
-- Nor the other points of the grid against `b_mmm`. There the test checks
-  that the values are finite, that they follow the two rules of scale above
-  ($`4 \ln D(z)`$ in $`z`$, and $`2 \ln 1.25`$ for $`1.25\, P_\mathrm{lin}`$),
-  and that the last A repeats their bits. Some of them also go to `b_mmm`,
-  outside the box of the check. The producer computes the rest with a
-  formula in logarithms.
-- These are the triangles with $`u < 10^{-4}`$, a short side of $`10^{-5}`$
-  h/Mpc or less, a side with $`|\ln k| > 40`$, or $`\ln P`$ outside
-  [−300, 48]
-  ([python/cudeft/theory/README.md](../python/cudeft/theory/README.md#faq_squeezed),
-  section FAQ: How does cudeft_bispectrum handle ultra-squeezed triangles?).
+  - the cache: mutating `log_bispectrum` and `metadata` of A does not affect a
+    second call of A, which returns a fresh copy (`hits == 1`) matching the
+    original bits. B, with $`1.25\, P_\mathrm{lin}`$, is a miss (`misses == 2`)
+    and gives $`\ln B`$ larger by $`2 \ln 1.25`$ within $`10^{-11}`$. A again
+    recomputes (`misses == 3`) identically to the first A;
+  - the log-space corner evaluator `_eval_corner_chunk` agrees within
+    $`10^{-11}`$ with `b_mmm` on 24 moderate triangles.
 
 **`test_tree_bispectrum_evolving_matches_factorized`**
 
@@ -882,21 +854,28 @@ The first two tests need NumPy and `cudeft` only.
   16 redshifts, and a grid of 5 redshifts from 0 to 1.5. The two tables of
   $`\ln B`$ must agree within $`10^{-11}`$.
 
+**`test_cudeft_bispectrum_get_cobaya_class_does_not_shadow_import`**
+
+- What it proves: in a fresh Python subprocess, calling
+  `cudeft.theory.cudeft_bispectrum.get_cobaya_class()` leaves the package
+  attribute `cudeft_bispectrum` bound to the class itself rather than the
+  submodule. pytest skips it without Cobaya.
+
+**`test_cobaya_cudeft_bispectrum_class_route`**
+
+- What it proves: Cobaya loads `cudeft_bispectrum` via the YAML `class:` import
+  path with `stop_at_error: True` and delivers finite `matter_bispectrum` and
+  `matter_bispectrum_background` products. pytest skips it without Cobaya or
+  CAMB.
+
 **`test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf`**
 
-- What it proves: Cobaya runs `cudeft_bispectrum` with CAMB, and its products
-  are finite. If cosmolike-core is installed, its three-point code also accepts
-  the table. pytest skips the test without Cobaya or CAMB.
-- How: `get_model` builds CAMB, `cudeft_bispectrum` on a grid of 8 × 24 × 16
-  × 9, and a likelihood. The likelihood checks that `matter_bispectrum` holds
-  the table `native["log_bispectrum"]` with finite values, and that
-  `matter_bispectrum_background` has finite values of the matter density
-  fraction $`\Omega_m(z)`$ at each redshift (`omega_m_z`).
-- The last part runs only if `import cosmolike_core` works. It builds a
-  physics model of `cosmolike_core.raw.threepcf` from the table, a toy
-  distribution of sources and the distances of a flat universe. Its matter
-  bispectrum of two triangles must be two finite positive numbers. Without
-  cosmolike-core, the test passes without this part, and pytest shows no skip.
+- What it proves: Cobaya runs `cudeft_bispectrum` with CAMB (`stop_at_error:
+  True`) and hands its `native` table directly to
+  `cosmolike_core.raw.threepcf.physics_model_notebook_with_bispectrum`,
+  checking that `matter_notebook(component=0)` returns finite positive values
+  on two triangles. pytest skips the test cleanly without Cobaya, CAMB or
+  `cosmolike_core`.
 
 ## The Roman helpers: test_roman_eft_helpers.py <a name="roman_tests"></a>
 
@@ -907,8 +886,8 @@ which the blocks and the Roman example use, and the Fisher and shear helpers
 of `python/examples/roman_eft/roman_eft_common.py`, which the Roman example
 uses. Without SciPy, pytest skips the whole file. It calls no loop integral.
 
-This section explains the four tests of `ir_resummation.py`, and the next one
-the two of `roman_eft_common.py`.
+This section explains the five tests of `ir_resummation.py`, and the next one
+the three of `roman_eft_common.py`.
 
 **`test_bspline_partition_of_unity_and_invertibility`**
 
@@ -920,43 +899,36 @@ the two of `roman_eft_common.py`.
   number (largest over smallest singular value) below 100. So the values of a
   sum $`\sum_j c_j B_j(z)`$ at these redshifts fix its coefficients.
 
+**`test_eh_nowiggle_independent_and_units`**
+
+- What it proves: `eh_nowiggle` matches an independent implementation of
+  Eisenstein & Hu (1998) Eqs. (26)–(31) within $`10^{-13}`$ relative, with
+  $`0.43\, k_\mathrm{phys}\, s_\mathrm{Mpc} = 0.43\, k_h\, h\, s_\mathrm{Mpc}`$
+  placing the $`\Gamma_\mathrm{eff}`$ bend at $`k = 0.0230`$ h/Mpc (not
+  $`0.0155`$ h/Mpc).
+
 **`test_nowiggle_and_ir_damping_behavior`**
 
-- What it proves: `nowiggle_spectrum` removes most of an oscillation of 6% with
-  the period $`2\pi/105`$ h/Mpc, an imitation of the BAO, from a smooth
-  spectrum. Between 0.04 and 0.25 h/Mpc the largest deviation falls below a
-  quarter. The smooth spectrum is `eh_nowiggle`, the formula without BAO of
-  arXiv:astro-ph/9709112, "Baryonic features in the matter transfer function".
-- For the IR damping it checks three properties only. $`\Sigma`$, the typical
-  distance by which the flows of large scales move matter
-  (`ir_damping_sigma2`), has $`0 < \Sigma^2 < 200`$ (Mpc/h)². `ir_resum_piece`
-  leaves a spectrum without wiggles unchanged, which holds for any damping
-  factor.
-- And the damping factors $`e^{-S}`$, $`e^{-S}(1 + S)`$ and
-  $`e^{-S}(1 + S + S^2/2)`$, with $`S = k^2 \Sigma^2`$, grow with their order.
-- What it does not cover: the values of $`\Sigma^2`$ and of the damping
-  factors. Nor a spectrum whose broad shape differs from `eh_nowiggle`: the
-  test builds its smooth spectrum with `eh_nowiggle` and the same four
-  parameters by which `nowiggle_spectrum` divides, so the ratio that the
-  filter sees is flat apart from the wiggles.
+- What it proves: `nowiggle_spectrum` suppresses 6% BAO wiggles on three
+  distinct smooth baselines — `eh_nowiggle`, a warped non-EH spectrum
+  $`P_\mathrm{EH}(k)\,[1 + 0.12\,k/(0.15 + k)]`$ (both below 0.25 of the input
+  amplitude), and an independent BBKS+Sugiyama spectrum (below 0.40) — and
+  joins $`P_\mathrm{lin}`$ continuously at $`k = 1.0`$ h/Mpc without a step.
+- For `ir_damping_sigma2`, it verifies $`\Sigma^2(0)`$ against a 50,000-point
+  trapezoidal quadrature using `scipy.special.spherical_jn` within $`10^{-6}`$
+  relative, and checks the small-$`x`$ Taylor branch ($`r_\mathrm{BAO} = 0.01`$
+  Mpc/h) against `spherical_jn` within $`10^{-9}`$ relative. It also checks
+  `ir_resum_piece` on a wiggle-free spectrum and monotonic damping
+  $`\mathcal{D}_0 \le \mathcal{D}_1 \le \mathcal{D}_2`$.
 
 **`test_counterterm_exact_linear_recovery`**
 
-- What it proves: `fit_background_counterterms` recovers known coefficients.
-  The loop spectra are powers of $`k`$ times $`P_\mathrm{lin}(k, 0)`$, times
-  $`D(z)^4`$ or $`D(z)^6`$, and the reference spectrum comes from known
-  coefficients. The EFT spectrum is linear in them, so the fit without its
-  penalty of smoothness (`lam=0`) must find them: within $`10^{-10}`$ for the
-  one coefficient of one loop, and $`10^{-8}`$ for the five of two loops.
-- It also checks that `assemble_eft_pk` adds $`\sum_a c_a T_a`$ to the loops,
-  with the templates $`T_a`$ of `counterterm_templates`, within $`10^{-14}`$.
-- What it does not cover: a wrong factor of a template $`T_a`$, because the
-  reference, the fit and the last check all take `counterterm_templates`.
-- An example is the factor 0.5 that turns the term quad of `p_mm`,
-  $`2\int_{\mathbf{q}} F_2 P P`$ with $`\int_{\mathbf{q}} = \int d^3q/(2\pi)^3`$,
-  into the $`P_\mathrm{quad}`$ of the EFT
-  ([python/cudeft/theory/README.md](../python/cudeft/theory/README.md#eft_equations),
-  section The EFT matter power spectrum and counterterms).
+- What it proves: `fit_background_counterterms` with `lam=0` recovers known
+  counterterms within $`10^{-10}`$ at one loop and $`10^{-8}`$ at two loops,
+  each of the five templates of `counterterm_templates` matches its explicit
+  closed-form formula within $`10^{-14}`$ (including the factor 0.5 on
+  `p_quad_cudeft` and the factor $`10^3`$ on `c_bar_stoch`), and
+  `assemble_eft_pk` matches the explicit linear combination within $`10^{-14}`$.
 
 **`test_uv_completion_continuity`**
 
@@ -968,8 +940,8 @@ the two of `roman_eft_common.py`.
 
 ## The Fisher and shear helpers: test_roman_eft_helpers.py <a name="fisher_tests"></a>
 
-The last two tests of `test_roman_eft_helpers.py` check the Fisher and shear
-helpers of `python/examples/roman_eft/roman_eft_common.py`.
+The last three tests of `test_roman_eft_helpers.py` check the Fisher, shear and
+covariance-cache helpers of `python/examples/roman_eft/roman_eft_common.py`.
 
 **`test_eq86_fom_diagnostic_exact_small_noise`**
 
@@ -993,16 +965,15 @@ helpers of `python/examples/roman_eft/roman_eft_common.py`.
   its equation (5)
   ([Estimating derivative noise and FoM inflation](../python/examples/roman_eft/README.md#fom_math)).
 - What it proves: for 4 parameters with the pair $`(w_0, w_a)`$, named `w` and
-  `wa` in the test, the first-order estimate equals the exact
+  `wa` in the test, each column's $`a_j`$ equals
+  $`(130/144)(\hat\sigma_j/s_j)^2`$ for the five-point stencil and
+  $`(1/2)(\hat\sigma_j/s_j)^2`$ for the three-point stencil within $`10^{-13}`$
+  relative, and the first-order estimate equals the exact
   $`\ln[\mathrm{FoM}(F + \mathrm{diag}(a))/\mathrm{FoM}(F)]`$ within
-  $`10^{-3}`$ relative, for the $`a_j`$ that the function computes. The 86 in
-  the name of the test is a label only.
+  $`10^{-3}`$ relative.
 - It also checks that $`R_j^2 = 1`$ for `w` and `wa`, that every $`R_j^2`$
   lies in [0, 1], that the column of `m1` (no noise, as an analytic
   derivative) has $`a_j = 0`$, and that the criterion passes.
-- What it does not cover: the value of $`a_j`$. The exact ratio uses the same
-  $`a_j`$, and the test also passes with the weight 0.5 or 1 in place of
-  130/144.
 
 **`test_stencils_and_shear_calibration_jacobian`**
 
@@ -1028,6 +999,13 @@ helpers of `python/examples/roman_eft/roman_eft_common.py`.
   must agree within $`10^{-9}`$ relative with central differences of step
   $`10^{-6}`$, exact up to rounding because the data are quadratic in the
   biases.
+
+**`test_covariance_cache_rejects_stale_or_untagged_file`**
+
+- What it proves: `compute_roman_shear_covariance` raises `ValueError` when a
+  cached `.npz` file lacks `cache_meta_sha256` or holds a digest that does not
+  match the requested cosmology, survey constants, angular binning and
+  `source_nz`.
 
 # The data of the tests <a name="data"></a>
 
@@ -1207,8 +1185,7 @@ main README explains the choice.
   only. It needs CAMB, from the extra `examples`.
 - `mcmc_settings.py` runs on the GPU by default, because it computes many
   two-loop spectra; the option `--device cpu` runs it on the processor. It
-  writes its results into the folder where it starts, so start it in
-  `tests/settings/`.
+  writes `candidates.txt` and `points.txt` directly into `tests/settings/`.
 - [candidates.txt](settings/candidates.txt), one row for each candidate, and
   [points.txt](settings/points.txt), one row for each cosmology, are its
   results. The chosen rows of `candidates.txt` have 1 in the last column.
@@ -1331,18 +1308,24 @@ python -m pytest tests/test_cudeft.py::test_bispectrum_at_tree_level -l
 | `test_defaults_are_the_chosen_settings` | a default of the accuracy in `python/cudeft/__init__.py`, without a new run of `settings/mcmc_settings.py` |
 | `test_default_accuracy_at_a_zero` | the default `epsabs` of `p_mm`, the allowed error in `source/batch.c`, or a change of the two-loop term that moved its zero away from 0.5672 h/Mpc |
 | `test_squeezed_triangle_on_the_gpu` | the limits of the hard samples of the bispectrum (`HARD_*` of `source/cuda/structs_cuda.h`) |
-| `test_eft_power_producer_1loop_2loop_and_two_level_cache` | the keys or the copies of the two caches of `EFTPowerProducer`, the one-loop path, or the check of the sign (`python/cudeft/theory/cudeft_pk/model.py`) |
-| `test_eft_power_producer_2loop_spline_and_pca` | the two-loop path, the IR resummation, the mode `"pca"`, the fit of the background, or `PowerSpectrumInterpolator` |
-| `test_cobaya_cudeft_pk_eft_power_and_baryon_suppression` | the requirements, units or products of `python/cudeft/theory/cudeft_pk/cudeft_pk.py` |
-| `test_tree_bispectrum_matches_cudeft_and_caches` | the triangles of the grid, the layout of the table, the growth factor, or the cache of `TreeBispectrumProducer` (`python/cudeft/theory/cudeft_bispectrum/model.py`) |
+| `test_eft_power_producer_1loop_2loop_and_two_level_cache` | the keys, lookup order or copies of the two caches of `EFTPowerProducer`, the one- or two-loop path, direct `p_mm` parity, `k_lin_h` step-drift or `k_uv` checks, or the check of the sign (`python/cudeft/theory/cudeft_pk/model.py`) |
+| `test_eft_power_producer_2loop_spline_and_pca` | the two-loop path, IR resummation, `"spline"` or `"pca"` mode, background fit, or `PowerSpectrumInterpolator` unit conversion |
+| `test_cudeft_pk_get_cobaya_class_does_not_shadow_import` | `get_cobaya_class()` attribute binding in `python/cudeft/theory/cudeft_pk/__init__.py` |
+| `test_cobaya_cudeft_pk_eft_power_and_baryon_suppression` | the requirements, units, `eft_Pk_interpolator` or `baryon_suppression` products of `python/cudeft/theory/cudeft_pk/cudeft_pk.py` |
+| `test_cobaya_cudeft_pk_2loop_class_route_and_multi_likelihood` | two-loop `class:` loading, multi-likelihood `baryon_suppression` merging/conflict checks, or `zmax > spline_zmax` rejection in `cudeft_pk.py` |
+| `test_tree_bispectrum_matches_cudeft_and_caches` | the triangles of the grid, the log-space corner evaluator, the layout of the table, the growth factor, or the cache isolation of `TreeBispectrumProducer` (`python/cudeft/theory/cudeft_bispectrum/model.py`) |
 | `test_tree_bispectrum_evolving_matches_factorized` | the rows of P_lin(z, k) that the mode `"evolving"` reads |
+| `test_cudeft_bispectrum_get_cobaya_class_does_not_shadow_import` | `get_cobaya_class()` attribute binding in `python/cudeft/theory/cudeft_bispectrum/__init__.py` |
+| `test_cobaya_cudeft_bispectrum_class_route` | `class:` loading of `python/cudeft/theory/cudeft_bispectrum/cudeft_bispectrum.py` |
 | `test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf` | `python/cudeft/theory/cudeft_bispectrum/cudeft_bispectrum.py`, or the table that cosmolike-core reads |
 | `test_bspline_partition_of_unity_and_invertibility` | `bspline_basis` of `python/cudeft/theory/ir_resummation.py` |
+| `test_eh_nowiggle_independent_and_units` | `eh_nowiggle` or its sound-horizon unit conversion in `python/cudeft/theory/ir_resummation.py` |
 | `test_nowiggle_and_ir_damping_behavior` | `nowiggle_spectrum`, `ir_damping_sigma2`, `ir_damping_factor` or `ir_resum_piece` of the same file |
 | `test_counterterm_exact_linear_recovery` | `fit_background_counterterms`, `counterterm_templates` or `assemble_eft_pk` of the same file |
 | `test_uv_completion_continuity` | `apply_uv_completion` of the same file |
 | `test_eq86_fom_diagnostic_exact_small_noise` | `eq86_fom_diagnostic` of `python/examples/roman_eft/roman_eft_common.py` |
 | `test_stencils_and_shear_calibration_jacobian` | `five_point_derivative`, `fourth_difference`, `whitened_fourth_diff_noise` or `shear_calibration_jacobian` of the same file |
+| `test_covariance_cache_rejects_stale_or_untagged_file` | `cache_meta_sha256` verification in `compute_roman_shear_covariance` of the same file |
 
 ## :interrobang: FAQ: Why does pytest skip some tests? <a name="skipped"></a>
 
@@ -1358,16 +1341,18 @@ option `-rs` of [Running some tests](#some_tests) prints the reasons.
 | --- | --- | --- |
 | no GPU, or no GPU code | the 4 cases of `test_reference_values_on_the_gpu` and `test_squeezed_triangle_on_the_gpu` | `no GPU` |
 | a Mac | the 2 cases of `test_bound_threads_next_to_camb` | `threads are not bound here` |
-| no CAMB | the 2 cases of `test_bound_threads_next_to_camb`, and the 2 Cobaya tests | `could not import 'camb'` |
-| no Cobaya | `test_cobaya_cudeft_pk_eft_power_and_baryon_suppression` and `test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf` | `could not import 'cobaya'` |
+| no CAMB | the 2 cases of `test_bound_threads_next_to_camb`, and the 4 Cobaya+CAMB tests | `could not import 'camb'` |
+| no Cobaya | the 3 Cobaya tests of `test_theory_eft_pk.py` and the 3 of `test_theory_bispectrum.py` | `could not import 'cobaya'` |
+| no `cosmolike_core` | `test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf` | `could not import 'cosmolike_core'` |
 | no SciPy | the files `test_theory_eft_pk.py` and `test_roman_eft_helpers.py`, one entry each | `could not import 'scipy'` |
 
 **Example.** The installation of the main README adds CAMB and SciPy, with the
-extra `examples`, but not Cobaya. On Linux without a GPU, pytest then skips the
-5 GPU tests and the 2 Cobaya tests, and runs the other 57 of the 64. With
-Cobaya as well (Step :one: of [Running the tests](#running)), it skips the 5
-GPU tests only. On a Mac without a GPU and without Cobaya, it also skips the 2
-cases of `test_bound_threads_next_to_camb`, and runs 55.
+extra `examples`, but not Cobaya or `cosmolike_core`. On Linux without a GPU,
+pytest then skips the 5 GPU tests and the 6 Cobaya tests, and runs the other 59
+of the 70. With Cobaya as well (Step :one: of [Running the tests](#running)),
+it skips the 5 GPU tests and the 1 `cosmolike_core` test. On a Mac without a
+GPU and without Cobaya, it also skips the 2 cases of
+`test_bound_threads_next_to_camb`, and runs 57.
 
 The GPU tests run only if `cudeft.has_gpu()` returns `True`. It needs two
 things: the package was installed with `CUDEFT_GPU=ON`, and CUDA finds a GPU

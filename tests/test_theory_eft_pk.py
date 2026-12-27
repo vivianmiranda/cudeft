@@ -24,23 +24,30 @@ cosmology, in h/Mpc and (Mpc/h)^3. PowerSpectrumInterpolator turns a table
 of them into a function of z and k. The tests:
 
   test_eft_power_producer_1loop_2loop_and_two_level_cache
-      one loop only, despite its name: positive spectra, the two caches
-      and NonPositivePowerError;
+      one-loop and two-loop producer paths, two-level caching (including
+      output-before-loop lookup order, cosmology-change misses, and nested
+      metadata isolation), direct cudeft.p_mm parity on non-uniform k_eval_h,
+      k_lin_h step-drift rejection, k_uv without p_uv_zk rejection, and
+      NonPositivePowerError;
   test_eft_power_producer_2loop_spline_and_pca
-      two loops with IR resummation and the counterterm mode "pca" only,
-      despite its name. It runs the fit of the background counterterms
-      but checks only the sign of the result, and it checks
-      PowerSpectrumInterpolator;
+      two loops with IR resummation, background calibration, non-zero PCA
+      amplitudes against bspline_basis and counterterm_mode="spline", constant
+      spline parity with counterterm_mode="constant", and
+      PowerSpectrumInterpolator unit conversion;
+  test_cudeft_pk_get_cobaya_class_does_not_shadow_import
+      get_cobaya_class() leaves package attribute bound to the class;
   test_cobaya_cudeft_pk_eft_power_and_baryon_suppression
-      Cobaya runs CAMB and cudeft_pk, and a likelihood reads the products
-      eft_matter_power and baryon_suppression. pytest skips it without
-      Cobaya or CAMB.
+      Cobaya runs CAMB and one-loop cudeft_pk (stop_at_error: True), checking
+      eft_matter_power, eft_Pk_interpolator, and exact node parity of
+      baryon_suppression;
+  test_cobaya_cudeft_pk_2loop_class_route_and_multi_likelihood
+      Cobaya loads two-loop cudeft_pk via class:, merges multi-likelihood
+      baryon_suppression z grids, rejects conflicting k grids, and rejects
+      zmax > spline_zmax in spline mode.
 
-No test runs the counterterm mode "spline", and no test compares the loops
-of EFTPowerProducer with direct calls of cudeft.p_mm
-(python/cudeft/theory/README.md, section Verification tests). The section
-The power spectrum block: test_theory_eft_pk.py of tests/README.md explains
-each test. Without SciPy, pytest.importorskip below skips the whole file.
+The section The power spectrum block: test_theory_eft_pk.py of tests/README.md
+explains each test. Without SciPy, pytest.importorskip below skips the whole
+file.
 """
 
 from __future__ import annotations
@@ -81,47 +88,7 @@ def _toy_linear_spectrum(k_h: np.ndarray, amp: float = 2.0e4) -> np.ndarray:
 
 
 def test_eft_power_producer_1loop_2loop_and_two_level_cache():
-    """The one-loop producer gives positive spectra, and its two caches work.
-
-    Despite its name, the test runs one loop only; the next test runs two
-    loops. The producer has the counterterm mode "constant" (one
-    coefficient c_s1_sq, the same at every redshift), no IR resummation,
-    and the UV completion above k_UV/D(z) with k_UV = 0.25 h/Mpc.
-
-    It computes 24 wavenumbers from 1e-3 to 1 h/Mpc at 6 redshifts from 0
-    to 2, with D(z) = 1/(1 + 0.6 z) and P_UV = D^2 P_lin (1 + 0.5 k^2), k
-    in h/Mpc.
-
-    The two caches (python/cudeft/theory/README.md, section Two-level
-    caching and negative-power rejection). A cache keeps recent results
-    under a SHA-256 hash of their inputs, a fingerprint of the bytes that
-    changes when any input changes. A call with the inputs of a kept result
-    is a hit and returns a copy of it without a calculation; otherwise it
-    is a miss.
-      - The loop cache keeps the results of cudeft.p_mm at z = 0, under the
-        linear spectrum, the wavenumbers and the settings of the loops.
-      - The output cache keeps the final spectra, under all inputs.
-    metadata["loop_cache_hit"] and metadata["output_cache_hit"] of a result
-    tell whether the call found its key in each cache.
-
-    The steps, with A and B two sets of inputs:
-      - A, c_s1_sq = 0.03: an array [6, 24] of positive values, and no hit;
-      - the test writes -999 into the result and calls A again: a hit of the
-        output cache with a positive value, so the caller got a copy;
-      - B, c_s1_sq = 0.05: a hit of the loop cache, because the loops do
-        not depend on the counterterm, a miss of the output cache, and other
-        values;
-      - A again: the bits of the second A. The output cache holds up to 8
-        results, so this call should be a hit, but the test does not read
-        its metadata: a new calculation on the processor, from the loops
-        of the loop cache, would give the same bits;
-      - c_s1_sq = 500 makes the spectrum negative, and prepare must raise
-        NonPositivePowerError, a ValueError with which a sampler can reject
-        the point.
-    The second A is a copy of the kept first A. The test does not show
-    whether the last A is a copy or a new calculation, and it checks the
-    sign of the spectra, not their values.
-    """
+    """One-loop and two-loop producers: p_mm parity, two-level caching, and checks."""
     # The linear spectrum at z = 0 on 256 rows evenly spaced in ln k, the
     # growth factor D(z) on 6 redshifts, and the 24 wavenumbers [h/Mpc] of
     # the results.
@@ -344,38 +311,7 @@ def test_eft_power_producer_1loop_2loop_and_two_level_cache():
 
 
 def test_eft_power_producer_2loop_spline_and_pca():
-    """The two-loop producer in the mode "pca" gives positive spectra.
-
-    Despite its name, the test runs the counterterm mode "pca" only; no
-    test runs the mode "spline". The producer computes two loops with IR
-    resummation, the fit of the background counterterms to P_UV
-    (calibrate_background=True), and the UV completion above k_UV/D(z)
-    with k_UV = 0.5 h/Mpc.
-
-    It computes 16 wavenumbers from 5e-3 to 0.8 h/Mpc at 6 redshifts from 0
-    to 3, with D(z) = 1/(1 + 0.55 z) and P_UV = D^2 P_lin (1 + 0.4 k^2), k
-    in h/Mpc. device="auto" takes the GPU if cudeft.has_gpu() is True, and
-    n_calls is 200,000.
-
-    The mode "pca" (python/cudeft/theory/README.md, section Counterterm
-    modes and parameter names). Each of the 5 two-loop counterterms is its
-    background value plus a sum of 9 B-splines in redshift: smooth
-    functions made of cubic pieces. A matrix U of 45 = 5 x 9 rows and a few
-    columns gives the 45 coefficients of the B-splines, and one free
-    amplitude multiplies each column.
-
-    In the Roman example a principal component analysis (PCA) chooses the
-    columns. Here U has 3 orthonormal columns from seeded random numbers,
-    and the 3 amplitudes are 0. The deviation from the background is
-    therefore 0: the test checks that the mode runs and gives positive
-    spectra, not the values of the spectra or of the deviation.
-
-    PowerSpectrumInterpolator. Built from the result in 1/Mpc and Mpc^3,
-    with h = 0.662, it must return its table at the nodes within 1e-10
-    relative, and finite positive values at k = 1e-4 and 20 1/Mpc. These
-    lie outside the table and inside the limits of its continuation as a
-    power law, extrap_kmin = 1e-5 and extrap_kmax = 50 1/Mpc.
-    """
+    """Two-loop producer: non-zero PCA, spline mode parity, and unit conversion."""
     # The linear spectrum at z = 0, D(z) on 6 redshifts from 0 to 3, the 16
     # wavenumbers [h/Mpc] of the results, and P_UV [6, 16].
     k_lin = np.geomspace(1.0e-4, 40.0, 256)
@@ -578,42 +514,7 @@ def test_cudeft_pk_get_cobaya_class_does_not_shadow_import():
 
 
 def test_cobaya_cudeft_pk_eft_power_and_baryon_suppression():
-    """Cobaya runs cudeft_pk with CAMB, and a likelihood reads both products.
-
-    get_model of Cobaya builds the blocks from the dictionary info: CAMB,
-    which computes the linear spectrum and the nonlinear one of HMCode2020
-    (halofit_version mead2020), cudeft_pk, and the likelihood _Consumer.
-    model.loglike runs them at one point of the parameters: flat LambdaCDM
-    with one massive neutrino of 0.06 eV.
-
-    cudeft_pk runs one loop on the processor, with IR resummation, the fit
-    of the background counterterm c_bg(z), and the UV completion with
-    k_UV = 0.25 h/Mpc. The parameter cudeft_c_s1_sq = 0.005 is the constant
-    deviation that the block adds to c_bg(z).
-
-    _Consumer reads two products at 12 redshifts from 0 to 2 and 48
-    wavenumbers from 1e-4 to 10 1/Mpc:
-      - eft_matter_power, whose Pk_interpolator must give an array [12, 48]
-        of finite positive values. The wavenumbers reach beyond the 24 of
-        the block, 1e-3 to 5 h/Mpc, so there the interpolator continues the
-        table as a power law;
-      - baryon_suppression, the ratio S of the EFT spectrum to the nonlinear
-        spectrum of CAMB: one array [48] for each requested redshift, which
-        must be finite and positive. At z = 0 and k = 1e-4 1/Mpc it must be
-        1 within 1e-3. This wavenumber lies below eval_kmin = 1e-3 h/Mpc,
-        where the block sets S = 1 (_compute_baryon_suppression of
-        cudeft_pk/cudeft_pk.py), so this check tests that rule.
-
-    Cobaya catches most exceptions of a block or of a likelihood, such as a
-    failed assert inside logp, and gives the point zero likelihood,
-    ln L = -inf, unless the component sets stop_at_error: True. A few
-    kinds, such as KeyError, TypeError and AttributeError, still stop the
-    run (tests/README.md, section The tests of the theory blocks and of the
-    Roman helpers, entry Errors inside Cobaya).
-
-    The test therefore asserts at the end that the log-likelihood is
-    finite. pytest skips the test without Cobaya or CAMB.
-    """
+    """Cobaya runs cudeft_pk with CAMB (stop_at_error: True) and checks all products."""
     pytest.importorskip("cobaya")
     pytest.importorskip("camb")
     from cobaya.likelihood import Likelihood

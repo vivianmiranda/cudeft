@@ -222,9 +222,10 @@ test may fail. pytest skips the tests that this installation cannot run, and
 the option `-rs` prints the reason of each:
 
 - the five GPU tests, without a GPU or without the GPU code;
-- the two tests of the Cobaya theory blocks, without Cobaya. The command
-  `python -m pip install "cobaya>=3.5,<4"` installs it alone, with the bounds
-  of the extra `theory`; SciPy and CAMB come with the extra `examples`
+- the six tests of the Cobaya theory blocks, without Cobaya (and the one
+  CosmoLike 3PCF handoff test, without `cosmolike_core`). The command
+  `python -m pip install "cobaya>=3.5,<4"` installs Cobaya alone, with the
+  bounds of the extra `theory`; SciPy and CAMB come with the extra `examples`
   ([tests/README.md](tests/README.md), section
   [Running the tests](tests/README.md#running));
 - on a Mac, the two cases of the test of threads bound to cores.
@@ -1129,7 +1130,11 @@ python -m pip install ".[examples]"
 ```
 
 The package uses the OpenMP library of the conda environment `cocoa`, so keep that
-environment installed.
+environment installed. To install `cudeft` directly into Cocoa's own
+`${ROOTDIR}/.local` environment for running the Cobaya theory blocks inside
+Cocoa, see
+[Using the theory blocks in Cobaya and Cocoa](python/cudeft/theory/README.md#discovery)
+in the theory README.
 
 ## :interrobang: FAQ: What does pip do during the build? <a name="build"></a>
 

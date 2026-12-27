@@ -32,17 +32,19 @@ does cudeft_bispectrum handle ultra-squeezed triangles?).
 The tests:
 
   test_tree_bispectrum_matches_cudeft_and_caches
-      the table against b_mmm, the growth as D(z)^4, and the cache;
+      the table and log-space corner evaluator against b_mmm, the growth as
+      D(z)^4, and cache hit/miss counting and mutation isolation;
   test_tree_bispectrum_evolving_matches_factorized
       the two growth modes agree when P_lin grows as D(z)^2;
+  test_cudeft_bispectrum_get_cobaya_class_does_not_shadow_import
+      get_cobaya_class() leaves the package attribute bound to the class;
+  test_cobaya_cudeft_bispectrum_class_route
+      Cobaya loads cudeft_bispectrum via class: with stop_at_error: True;
   test_cobaya_cudeft_bispectrum_and_cosmolike_threepcf
-      Cobaya runs CAMB and cudeft_bispectrum, and a likelihood reads the
-      products matter_bispectrum and matter_bispectrum_background. pytest
-      skips it without Cobaya or CAMB. If cosmolike_core is installed, the
-      test also builds a model of its three-point code from the table, with
-      cosmolike_core.raw.threepcf.physics_model_notebook_with_bispectrum.
-      Without cosmolike_core the test returns before that part, and pytest
-      reports it as passed, not as skipped.
+      Cobaya runs CAMB and cudeft_bispectrum and hands the native table to
+      cosmolike_core.raw.threepcf.physics_model_notebook_with_bispectrum;
+      skips cleanly via pytest.importorskip without Cobaya, CAMB, or
+      cosmolike_core.
 
 The first two tests need NumPy and cudeft only. The section The bispectrum
 block: test_theory_bispectrum.py of tests/README.md explains each test.
@@ -97,18 +99,12 @@ def test_tree_bispectrum_matches_cudeft_and_caches():
         the check tests the triangles, their angles and the layout of the
         table, not the formula in logarithms;
       - ln B(z) - ln B(0) = 4 ln D(z) within 1e-12;
-      - the cache: A again returns the same object. B, with 1.25 P_lin, is
-        another object and gives ln B larger by 2 ln 1.25 within 1e-11,
-        because B_tree is quadratic in P_lin. A again must give the bits
-        of the first A. The cache keeps the last result only, so this A is
-        computed anew; the test does not check that it is a new object.
-
-    The rest of the grid is not compared with b_mmm. There the test checks
-    that the values are finite, that they follow the two rules of scale
-    above (4 ln D(z) in z, and 2 ln 1.25 for 1.25 P_lin), and that A again
-    repeats their bits. Part of it also goes to b_mmm; the producer
-    computes the squeezed and extreme triangles with the formula in
-    logarithms, which no test compares with b_mmm.
+      - the cache: mutating res_a1 arrays and metadata does not alter the
+        cached entry returned by res_a2 (a fresh copy with hits == 1). B,
+        with 1.25 P_lin, is a miss (misses == 2) and gives ln B larger by
+        2 ln 1.25 within 1e-11. A again recomputes (misses == 3) bit for bit;
+      - the log-space corner evaluator _eval_corner_chunk agrees directly
+        with cudeft.b_mmm within 1e-11 on 24 moderate triangles.
     """
     # The linear spectrum at z = 0 on 256 rows evenly spaced in ln k from
     # 1e-5 to 1e3 h/Mpc, and the background: D(z) and Omega_m(z) on 25

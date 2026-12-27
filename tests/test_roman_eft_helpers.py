@@ -252,12 +252,10 @@ def test_counterterm_exact_linear_recovery():
       - two loops, the 5 coefficients at each redshift, with
         k_c0 = 0.70 h/Mpc: within 1e-8 of the value, plus 1e-10.
 
-    Then the test checks that assemble_eft_pk forms
-    P_lin + P_1loop + P_2loop + sum_a c_a(z) T_a(k, z), with the templates
-    T_a of counterterm_templates, within 1e-14. What it does not cover: the
-    reference, the fit and this last check all take the templates of
-    counterterm_templates, so the test cannot see a wrong factor in a
-    template, such as the factor 0.5 of the term quad.
+    Then the test independently verifies every template of
+    counterterm_templates against its closed-form formula (including the 0.5
+    factor on p_quad_cudeft and the 10^3 scaling of c_bar_stoch) within 1e-14,
+    and checks assemble_eft_pk against the explicit sum within 1e-14.
     """
     # Toy spectra [4, 200]: P_lin grows as D^2, the one-loop terms as D^4
     # and the two-loop term as D^6, as the loops of p_mm do.
@@ -402,15 +400,13 @@ def test_eq86_fom_diagnostic_exact_small_noise():
       - a_j = 0 for m1;
       - every R_j^2 lies in [0, 1], and R_j^2 = 1 for w and wa, within
         1e-12;
+      - each column's a_j equals (130/144) (sigma_hat_j / eps_j)^2 for the
+        five-point stencil and (1/2) (sigma_hat_j / eps_j)^2 for the
+        three-point stencil within 1e-13 relative;
       - the first-order delta ln FoM equals the exact
         ln[FoM(F + diag(a))/FoM(F)] within 1e-3 relative.
     Example: for w, sigma_hat = 1e-4 and eps = 0.02 give
     a = (130/144) (1e-4/0.02)^2 = 2.26e-5.
-
-    What it does not cover: the values of a_j other than 0. The exact ratio
-    takes the same a_j as the estimate, so the test also passes with
-    another weight of moderate size, such as 0.5 or 1, in place of the
-    130/144 of the five-point derivative.
     """
     # F = M^T M is symmetric and positive definite: every row of M has a
     # diagonal element larger than the sum of the sizes of the others, so M

@@ -107,6 +107,7 @@ from cudeft.theory.ir_resummation import (
     apply_uv_completion,
     assemble_eft_pk,
     bspline_basis,
+    counterterm_templates,
     fit_background_counterterms,
     ir_damping_sigma2,
     ir_resum_piece,
@@ -157,6 +158,22 @@ STEP_DZ = 0.002  # step of each photo-z shift Delta z_i
 K_FIT_1LOOP_Z0 = 0.15  # k_fit(0) of the one-loop model [h/Mpc]
 K_FIT_2LOOP_Z0 = 0.70  # k_fit(0) of the two-loop model [h/Mpc]
 FIT_LAMBDA = 0.01  # weight lambda of |c(z_i) - c(z_{i-1})|^2
+
+# Redshift ceiling for EFT evaluation, matching the EuclidEmulator2 domain
+# z < 10.0 (compute_ee2_boost) and arXiv:2603.13031's [0, 10] calibration
+# range. Roman's source galaxies end at z = 4.0 (n_i(z) = 0 for z > 4.0), so
+# rows with z >= EFT_ZMAX carry zero lensing weight and keep the DMO reference.
+EFT_ZMAX = 10.0
+
+# Counterterm central-difference step bounds in _eft_spline_jacobian. Each
+# column (a, j) caps its step so the peak fractional shift |step B_j T_a| /
+# P_EFT0 across the EFT region stays <= CT_JAC_MAX_REL_SHIFT, keeping P_EFT
+# strictly positive and avoiding nonlinear ln(P) distortion for high-z k^4
+# counterterms. CT_JAC_KMATCH_PAD covers the upper grid node bracketing
+# k_UV / D(z) in apply_uv_completion's linear interpolation.
+CT_JAC_MAX_STEP = 1.0e-3
+CT_JAC_MAX_REL_SHIFT = 1.0e-2
+CT_JAC_KMATCH_PAD = 1.15
 
 # The numbers N_PC of free PC amplitudes of each EFT model: the curves of the
 # chi^2 figure of arXiv:2603.13031 (its Fig. 7).
@@ -700,6 +717,9 @@ def build_eft_lnp_kz(
         raise ValueError(f"loop_order must be 1 or 2, got {loop_order!r}")
 
     p_uv_done = apply_uv_completion(k_2d, p_eft, p_ee2, float(k_uv) / d_z)
+    high_z = z_2d >= EFT_ZMAX
+    if np.any(high_z):
+        p_uv_done[high_z, :] = p_ee2[high_z, :]
     if not np.all(np.isfinite(p_uv_done)) or np.any(0.0 >= p_uv_done):
         min_idx = np.unravel_index(int(np.argmin(p_uv_done)), p_uv_done.shape)
         raise ValueError(
@@ -1377,14 +1397,60 @@ def main():
         n_ct = 1 if 1 == loop_order else 5
         n_spl = n_ct * DEFAULT_SPLINE_NB
         jac_ct = np.zeros((1080, n_spl), dtype=np.float64)
-        # The change of each coefficient, a pure number and a choice of this
-        # script.
-        step_ct = 1.0e-3
+        k_2d = fid_bundle["k_2d"]
+        z_2d = fid_bundle["z_2d"]
+        d_z = fid_bundle["d_z"]
+        if 1 == loop_order:
+            p_eft0 = assemble_eft_pk(
+                k_2d,
+                fid_bundle["p_lin_ir1"],
+                fid_bundle["p_1_ir1"],
+                fid_bundle["c_bg_1l"],
+                loop_order=1,
+                k_nl=DEFAULT_K_NL,
+            )
+            tpl = counterterm_templates(
+                k_2d,
+                fid_bundle["p_lin_ir1"],
+                loop_order=1,
+                k_nl=DEFAULT_K_NL,
+            )
+        else:
+            p_eft0 = assemble_eft_pk(
+                k_2d,
+                fid_bundle["p_lin_ir2"],
+                fid_bundle["p_1_ir2"],
+                fid_bundle["c_bg_2l"],
+                p_2loop=fid_bundle["p_2_ir2"],
+                p_quad_cudeft=fid_bundle["p_q_ir2"],
+                loop_order=2,
+                k_nl=DEFAULT_K_NL,
+            )
+            tpl = counterterm_templates(
+                k_2d,
+                fid_bundle["p_lin_ir2"],
+                p_1loop=fid_bundle["p_1_ir2"],
+                p_quad_cudeft=fid_bundle["p_q_ir2"],
+                loop_order=2,
+                k_nl=DEFAULT_K_NL,
+            )
+        # Active EFT region inside the spline support (z <= DEFAULT_SPLINE_ZMAX
+        # and k up to the upper interpolation bracket of k_UV / D(z)).
+        k_match_pad = CT_JAC_KMATCH_PAD * (float(k_uv) / d_z)
+        eft_mask = (z_2d[:, None] <= DEFAULT_SPLINE_ZMAX) & (k_2d[None, :] <= k_match_pad[:, None])
+        denom = np.where(eft_mask & (p_eft0 > 0.0), p_eft0, np.inf)
+
         # One iteration: one coefficient (a, j); dc [nz, n_ct] is its change
-        # on the redshifts of the tables.
+        # on the redshifts of the tables, scaled so max |dc * T_a| / P_EFT0
+        # stays <= CT_JAC_MAX_REL_SHIFT.
         for a in range(n_ct):
             for j in range(DEFAULT_SPLINE_NB):
-                dc = np.zeros((fid_bundle["z_2d"].size, n_ct), dtype=np.float64)
+                max_unit_rel = float(np.max(np.abs(b_z2d[:, j : j + 1] * tpl[a]) / denom))
+                if 0.0 < max_unit_rel:
+                    step_ct = min(CT_JAC_MAX_STEP, CT_JAC_MAX_REL_SHIFT / max_unit_rel)
+                else:
+                    step_ct = CT_JAC_MAX_STEP
+                dc = np.zeros((z_2d.size, n_ct), dtype=np.float64)
                 dc[:, a] = step_ct * b_z2d[:, j]
                 lnp_p = build_eft_lnp_kz(fid_bundle, loop_order, k_uv, delta_c_zk=+dc)
                 engine.install_cosmology_tables(ROMAN_FIDUCIAL_COSMO, fid_bundle["tables"], ln_p_nonlinear_kz=lnp_p)
@@ -1661,7 +1727,11 @@ def main():
             "adopt_limber_ss": int(args.adopt_limber_ss),
             "lambda_cutoff": float(args.lambda_cutoff),
             "use_ir_resummation": bool(use_ir),
+            "reference": args.reference,
             "use_euclidemu2": bool(ee2_emu is not None),
+            "device_requested": args.device,
+            "has_gpu": bool(cudeft.has_gpu()),
+            "threads": int(args.threads),
             "hydro_sims": list(BUILTIN_HYDRO_SIMS),
             "n_spline": DEFAULT_SPLINE_NB,
         },
